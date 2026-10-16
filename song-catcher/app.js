@@ -1,7 +1,7 @@
 /* Song Catcher — Stage 1 prototype app. No build step, no dependencies. */
 (() => {
   'use strict';
-  const VERSION = '0.4.0';
+  const VERSION = '0.5.0';
   const $ = (s) => document.querySelector(s);
   const fmtTime = (s) => { s = Math.max(0, s || 0); const m = Math.floor(s / 60); const r = s - m * 60; return m + ':' + (r < 10 ? '0' : '') + r.toFixed(r < 60 && s < 600 ? 1 : 0); };
   const fmtClock = (s) => { s = Math.floor(s); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
@@ -533,13 +533,19 @@
     const back = await storedAudio(id, crc, audio.buf.byteLength);
     if (back.state !== 'ok') throw new Error('the saved recording did not match when read back');
   }
+  /* Packs an idea and its stored recording for a copy or backup. A check value is only filled in
+     where an older version never recorded one. A stored recording that no longer matches its
+     check value has been damaged on this device: it is still packed (it is all there is), but
+     reported, and its check value is never quietly replaced, so the damage stays visible. */
   async function packIdea(idea) {
     const au = await store.get('audio', idea.id);
     if (!au) return { idea, audio: null };
     const crc = SC.crc32(new Uint8Array(au.buf));
-    if (idea.audioCrc !== crc) { idea.audioCrc = crc; idea.audioSize = au.buf.byteLength; await store.put('ideas', idea); }
-    return { idea, key: contentKey(idea), audio: { name: au.name, mime: au.mime, size: au.buf.byteLength, crc, data: b64(au.buf) } };
+    if (idea.audioCrc == null) { idea.audioCrc = crc; idea.audioSize = au.buf.byteLength; await store.put('ideas', idea); }
+    const damaged = (idea.audioCrc >>> 0) !== crc;
+    return { idea, key: contentKey(idea), damaged, audio: { name: au.name, mime: au.mime, size: au.buf.byteLength, crc, data: b64(au.buf) } };
   }
+  const damagedText = 'The recording stored on this device no longer matches the check value it was saved with, so it may be damaged. The copy holds the recording exactly as it is stored now. If you have an earlier Song Catcher copy or backup of this idea, keep it: “Restore a backup or copy” can put the original recording back.';
   async function updateIdeaFields(id, fields) {
     const target = (cur && cur.idea.id === id) ? cur.idea : await store.get('ideas', id);
     if (!target) return;
@@ -552,18 +558,21 @@
     if (!p.audio) { notice('The original recording for this idea is missing from this device, so a complete copy cannot be made.', true); return; }
     const file = { format: 'song-catcher', kind: 'idea', version: FILE_VERSION, app: VERSION, exportedAt: Date.now(), items: [{ idea: p.idea, audio: p.audio }] };
     const blob = new Blob([JSON.stringify(file)], { type: 'application/json' });
+    const name = safeName(cur.idea.title) + ' - Song Catcher copy.json';
+    if (p.damaged) { deliver(blob, name, 'Download requested. ' + damagedText, true); return; }
     await updateIdeaFields(cur.idea.id, { exportRequestedAt: Date.now(), exportRequestedKey: p.key });
     renderSaveState();
-    deliver(blob, safeName(cur.idea.title) + ' - Song Catcher copy.json', 'Download requested. Song Catcher cannot see whether the file finished saving. To confirm it, go to the home screen, choose \u201cCheck a saved file,\u201d and pick the downloaded copy.');
+    deliver(blob, name, 'Download requested. Song Catcher cannot see whether the file finished saving. To confirm it, go to the home screen, choose \u201cCheck a saved file,\u201d and pick the downloaded copy.');
   }
   async function exportBackup() {
     const ideas = await store.all('ideas');
     if (!ideas.length) { notice('There is nothing to back up yet.'); return; }
-    const items = [], keys = [], missing = [];
+    const items = [], keys = [], missing = [], damaged = [];
     for (const i of ideas) {
       const p = await packIdea(i);
       if (!p.audio) { missing.push(i.title); continue; }
-      items.push({ idea: p.idea, audio: p.audio }); keys.push([i.id, p.key]);
+      items.push({ idea: p.idea, audio: p.audio });
+      if (p.damaged) damaged.push(i.title); else keys.push([i.id, p.key]);
     }
     if (!items.length) { notice('None of the ideas here has its recording stored, so there is nothing complete to back up.', true); return; }
     const d = new Date();
@@ -575,6 +584,7 @@
     await renderHome();
     let msg = `Backup download requested with ${items.length} idea${items.length > 1 ? 's' : ''}. Song Catcher cannot see whether the file finished saving. After it downloads, use “Check a saved file” to confirm it, then keep it somewhere outside this browser.`;
     if (missing.length) msg += ` Left out because their recordings are missing from this device: ${missing.map((t) => '“' + t + '”').join(', ')}.`;
+    if (damaged.length) msg += ` Included, but their stored recordings no longer match the check values they were saved with and may be damaged: ${quoteList(damaged)}. Keep any earlier copy or backup of ${damaged.length > 1 ? 'them' : 'it'}.`;
     deliver(backupBlob, backupName, msg, true);
   }
 
@@ -914,11 +924,13 @@
   const HIT = touchDevice ? 8 : 2;    // extra room around a note that still counts as touching it
   let range = { lo: 48, hi: 72 };
   function pitchRange() {
-    const ms = cur.idea.notes.map((n) => n.midi);
+    let lo = Infinity, hi = -Infinity; // a plain loop: a long recording has too many readings for Math.min(...)
+    const see = (m) => { if (m < lo) lo = m; if (m > hi) hi = m; };
+    cur.idea.notes.forEach((n) => see(n.midi));
     const off = cur.idea.tuningCents / 100;
-    if (cur.idea.line && $('#showLine').checked) for (const v of cur.idea.line.m) if (v != null) ms.push(Math.round(v - off));
-    if (!ms.length) return { lo: 48, hi: 72 };
-    let lo = Math.min.apply(null, ms) - 3, hi = Math.max.apply(null, ms) + 3;
+    if (cur.idea.line && $('#showLine').checked) for (const v of cur.idea.line.m) if (v != null) see(Math.round(v - off));
+    if (lo > hi) return { lo: 48, hi: 72 };
+    lo -= 3; hi += 3;
     if (hi - lo < 16) { const mid = (lo + hi) / 2; lo = Math.floor(mid - 8); hi = Math.ceil(mid + 8); }
     return { lo: Math.max(0, lo), hi: Math.min(127, hi) };
   }
@@ -944,30 +956,43 @@
       m.textContent = 'No clear notes were found. Your recording is saved. Try moving the detection slider toward “More notes” and detecting again, or record closer to the microphone.';
     } else m.hidden = true;
   }
+  /* Sizes a canvas to w x h screen pixels, sharp on high-resolution screens but never larger than
+     browsers allow (Safari on iPhone refuses canvases over about 16 million pixels). */
   function sizeCanvas(cv, w, h) {
     const dpr = window.devicePixelRatio || 1;
-    cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
-    cv.style.width = w + 'px'; cv.style.height = h + 'px';
-    const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const scale = Math.min(dpr, Math.sqrt(16e6 / Math.max(1, w * h)), 16000 / Math.max(1, w, h));
+    const pw = Math.max(1, Math.round(w * scale)), ph = Math.max(1, Math.round(h * scale));
+    if (cv.width !== pw || cv.height !== ph) { cv.width = pw; cv.height = ph; }
+    if (cv.style.width !== w + 'px') cv.style.width = w + 'px';
+    if (cv.style.height !== h + 'px') cv.style.height = h + 'px';
+    const g = cv.getContext('2d'); g.setTransform(pw / w, 0, 0, ph / h, 0, 0);
     return g;
   }
-  function rollWidth() {
-    const box = $('#rollScroll').clientWidth || 600;
-    return Math.min(30000, Math.max(box, (cur.idea.duration || 1) * zoom() + 60));
+  /* The note grid scrolls over the whole recording, but only the visible window is drawn. The
+     space it scrolls over is as wide as the recording; returns that width, the window's width
+     and where the window starts. Drawing then uses positions along the whole recording. */
+  function rollView() {
+    const sc = $('#rollScroll'), vw = sc.clientWidth || 600;
+    const full = Math.max(vw, (cur.idea.duration || 1) * zoom() + 60);
+    const space = $('#rollSpace');
+    if (space.style.width !== full + 'px') space.style.width = full + 'px';
+    return { full, vw, sl: Math.max(0, Math.min(sc.scrollLeft, full - vw)) };
   }
   function drawRoll() {
     const cv = $('#roll');
-    const w = rollWidth(), h = (range.hi - range.lo + 1) * ROW;
-    const g = sizeCanvas(cv, w, h);
+    const { vw, sl } = rollView(), h = (range.hi - range.lo + 1) * ROW;
+    const g = sizeCanvas(cv, vw, h);
+    g.translate(-sl, 0);
+    const x0 = sl, x1 = sl + vw;
     const sharp = [1, 3, 6, 8, 10];
-    g.fillStyle = css('--roll-bg'); g.fillRect(0, 0, w, h);
+    g.fillStyle = css('--roll-bg'); g.fillRect(x0, 0, vw, h);
     for (let m = range.lo; m <= range.hi; m++) {
       const y = yOf(m) - ROW / 2;
-      if (sharp.includes(((m % 12) + 12) % 12)) { g.fillStyle = css('--roll-sharp'); g.fillRect(0, y, w, ROW); }
-      if (m % 12 === 0) { g.fillStyle = css('--roll-grid'); g.fillRect(0, y + ROW - 1, w, 1); }
+      if (sharp.includes(((m % 12) + 12) % 12)) { g.fillStyle = css('--roll-sharp'); g.fillRect(x0, y, vw, ROW); }
+      if (m % 12 === 0) { g.fillStyle = css('--roll-grid'); g.fillRect(x0, y + ROW - 1, vw, 1); }
     }
     g.fillStyle = css('--roll-grid');
-    for (let s = 0; s * zoom() < w; s++) g.fillRect(s * zoom(), 0, 1, h);
+    for (let s = Math.floor(x0 / zoom()); s * zoom() <= x1; s++) g.fillRect(s * zoom(), 0, 1, h);
     if (cur.region) {
       g.fillStyle = 'rgba(46,94,78,0.13)';
       g.fillRect(cur.region.a * zoom(), 0, (cur.region.b - cur.region.a) * zoom(), h);
@@ -977,7 +1002,9 @@
     if (line && $('#showLine').checked) {
       g.strokeStyle = css('--line-pitch'); g.lineWidth = 1.6; g.beginPath();
       let pen = false; const off = cur.idea.tuningCents / 100;
-      for (let i = 0; i < line.m.length; i++) {
+      const i0 = Math.max(0, Math.floor((x0 / zoom() - line.t0) / line.hop) - 1);
+      const i1 = Math.min(line.m.length - 1, Math.ceil((x1 / zoom() - line.t0) / line.hop) + 1);
+      for (let i = i0; i <= i1; i++) {
         const v = line.m[i];
         if (v == null) { pen = false; continue; }
         const x = (line.t0 + i * line.hop) * zoom(), y = yOf(v - off);
@@ -989,6 +1016,7 @@
     const acc = css('--accent'), chk = css('--checked');
     for (const n of cur.idea.notes) {
       const x = n.start * zoom(), nw = Math.max(3, (n.end - n.start) * zoom()), y = yOf(n.midi) - ROW / 2 + 1;
+      if (x + nw < x0 - 4 || x > x1 + 4) continue;
       g.globalAlpha = n.edited ? 0.95 : (n.conf < 0.6 ? 0.55 : 0.85);
       g.fillStyle = n.edited ? chk : acc;
       roundRect(g, x, y, nw, ROW - 2, 4); g.fill();
@@ -997,11 +1025,10 @@
       if (nw > 26) { g.fillStyle = '#fff'; g.font = '600 10px system-ui, sans-serif'; g.fillText(SC.midiName(n.midi), x + 4, y + ROW - 5); }
     }
     // labels at the left edge of the visible area
-    const sl = $('#rollScroll').scrollLeft;
     g.font = '10px system-ui, sans-serif';
     for (let m = range.lo; m <= range.hi; m++) {
       if (m % 12 !== 0 && m % 12 !== 7) continue;
-      g.fillStyle = css('--muted'); g.fillText(SC.midiName(m), sl + 3, yOf(m) + 4);
+      g.fillStyle = css('--muted'); g.fillText(SC.midiName(m), x0 + 3, yOf(m) + 4);
     }
     drawHeads(g, h);
   }
@@ -1016,14 +1043,16 @@
     g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath();
   }
   function drawRuler() {
-    const cv = $('#ruler'); const w = rollWidth();
-    const g = sizeCanvas(cv, w, 24);
-    g.fillStyle = css('--card'); g.fillRect(0, 0, w, 24);
-    g.fillStyle = css('--line'); g.fillRect(0, 23, w, 1);
+    const cv = $('#ruler');
+    const { vw, sl } = rollView();
+    const g = sizeCanvas(cv, vw, 24);
+    g.translate(-sl, 0);
+    g.fillStyle = css('--card'); g.fillRect(sl, 0, vw, 24);
+    g.fillStyle = css('--line'); g.fillRect(sl, 23, vw, 1);
     if (cur.region) { g.fillStyle = 'rgba(46,94,78,0.35)'; g.fillRect(cur.region.a * zoom(), 0, (cur.region.b - cur.region.a) * zoom(), 23); }
     g.fillStyle = css('--muted'); g.font = '10px system-ui, sans-serif';
     const step = zoom() < 70 ? 2 : 1;
-    for (let s = 0; s * zoom() < w; s += step) { g.fillRect(s * zoom(), 14, 1, 9); g.fillText(fmtClock(s), s * zoom() + 3, 12); }
+    for (let s = Math.max(0, (Math.floor(sl / zoom() / step) - 1) * step); s * zoom() < sl + vw; s += step) { g.fillRect(s * zoom(), 14, 1, 9); g.fillText(fmtClock(s), s * zoom() + 3, 12); }
     const cx = (cur.idea.view.cursor || 0) * zoom();
     g.fillStyle = css('--ink'); g.fillRect(cx - 1, 0, 2, 23);
     if (play.on) { g.fillStyle = css('--rec'); g.fillRect(play.t * zoom() - 1, 0, 2, 23); }
@@ -1194,7 +1223,9 @@
   function setupRoll() {
     const cv = $('#roll'), sc = $('#rollScroll');
     let drag = null;
-    const pos = (e) => { const r = cv.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+    // positions along the whole recording: the space scrolls, the canvas stays pinned in view
+    const spaceX = (e) => e.clientX - $('#rollSpace').getBoundingClientRect().left;
+    const pos = (e) => ({ x: spaceX(e), y: e.clientY - cv.getBoundingClientRect().top });
     // Finds the note under the finger or pointer; when touch areas overlap, the nearest note wins.
     const hit = (p) => {
       let best = null, bestD = Infinity;
@@ -1277,25 +1308,25 @@
       const p = pos(e);
       if (!hit(p)) addNoteAt(Math.max(0, p.x / zoom()), Math.round(range.hi - (p.y - ROW / 2) / ROW));
     });
-    sc.addEventListener('scroll', () => { drawRoll(); }, { passive: true });
+    sc.addEventListener('scroll', () => { if (cur && !$('#edit').hidden) { drawRoll(); drawRuler(); } }, { passive: true });
 
     // time strip: tap to place the cursor, drag to select a phrase
     const ru = $('#ruler');
     let rd = null;
     ru.addEventListener('pointerdown', (e) => {
       ru.setPointerCapture(e.pointerId);
-      const t = Math.max(0, (e.clientX - ru.getBoundingClientRect().left) / zoom());
+      const t = Math.max(0, Math.min(cur.idea.duration, spaceX(e) / zoom()));
       rd = { t0: t };
     });
     ru.addEventListener('pointermove', (e) => {
       if (!rd) return;
-      const t = Math.max(0, Math.min(cur.idea.duration, (e.clientX - ru.getBoundingClientRect().left) / zoom()));
+      const t = Math.max(0, Math.min(cur.idea.duration, spaceX(e) / zoom()));
       if (Math.abs(t - rd.t0) * zoom() > 5) { cur.region = { a: Math.min(rd.t0, t), b: Math.max(rd.t0, t) }; drawRuler(); drawRoll(); updateTimeRead(); }
     });
     const rend = (e) => {
       if (!rd) return;
-      const t = Math.max(0, Math.min(cur.idea.duration, (e.clientX - ru.getBoundingClientRect().left) / zoom()));
-      if (Math.abs(t - rd.t0) * zoom() <= 5) { cur.region = null; cur.idea.view.cursor = t; }
+      const t = Math.max(0, Math.min(cur.idea.duration, spaceX(e) / zoom()));
+      if (Math.abs(t - rd.t0) * zoom() <= 5 || !cur.region) { cur.region = null; cur.idea.view.cursor = t; }
       else cur.idea.view.cursor = cur.region.a;
       rd = null; drawRuler(); drawRoll(); updateTimeRead();
     };
@@ -1477,8 +1508,11 @@
         cur.idea.view.cursor = ns[i].start; select(ns[i].id, true); drawRuler();
       } else if (k === ' ') { e.preventDefault(); play.on ? stopPlayback() : startPlayback('both'); }
     });
-    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveNow(); });
-    window.addEventListener('pagehide', () => saveNow());
+    // Leaving the page (switching apps, locking the phone): store what is held in memory at once,
+    // because a phone may close a page in the background without warning.
+    const leaving = () => { if (Rec.active) flushRec(); saveNow(); };
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') leaving(); });
+    window.addEventListener('pagehide', leaving);
     window.addEventListener('resize', () => { if (cur && !$('#edit').hidden) renderAll(); });
     setupRoll();
   }
@@ -1523,13 +1557,32 @@
     await renderHome();
     show('home');
     if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
-      navigator.serviceWorker.register('sw.js').catch(() => {});
+      // Song Catcher opens from its saved copy. When a newer version has been fetched in the
+      // background, say so in a small bar of its own (never in place of an important message).
+      const hadVersion = !!navigator.serviceWorker.controller;
+      navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadVersion) showUpdate(); });
+      navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => {
+        document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => {}); });
+      }).catch(() => {});
     }
+  }
+  function showUpdate() {
+    const bar = $('#update');
+    bar.innerHTML = '';
+    const s = document.createElement('span'); s.textContent = 'A new version of Song Catcher is ready. It will be used the next time you open Song Catcher.';
+    const b = document.createElement('button'); b.className = 'primary'; b.textContent = 'Use it now';
+    b.onclick = async () => {
+      if (Rec.active) { notice('Finish the recording first; the new version can wait.'); return; }
+      await saveNow();
+      location.reload();
+    };
+    bar.append(s, b);
+    bar.hidden = false;
   }
   window.SongCatcher = {
     get cur() { return cur; }, get rec() { return Rec; }, get rescues() { return rescues; }, get audio() { return actx; }, get rowHeight() { return ROW; }, act, startPlayback, stopPlayback, contentKey, exportStatus,
     // where a note sits on screen (used by automated tests)
-    noteBox(i) { const n = cur.idea.notes[i]; const r = $('#roll').getBoundingClientRect(); return { x0: r.left + n.start * zoom(), x1: r.left + n.end * zoom(), y: r.top + yOf(n.midi) }; },
+    noteBox(i) { const n = cur.idea.notes[i]; const s = $('#rollSpace').getBoundingClientRect(), r = $('#roll').getBoundingClientRect(); return { x0: s.left + n.start * zoom(), x1: s.left + n.end * zoom(), y: r.top + yOf(n.midi) }; },
   };
   boot();
 })();

@@ -21,6 +21,7 @@
   <span class="tag">Hum it. See it. Play it.</span>
 </header>
 
+<div id="update" class="update" hidden></div>
 <div id="notice" class="notice" hidden role="alert"></div>
 <section id="rescue" class="rescue" hidden aria-live="polite"></section>
 
@@ -113,8 +114,10 @@
 
     <div class="roll-wrap">
       <div id="rollScroll" class="roll-scroll">
-        <canvas id="ruler" height="24"></canvas>
-        <canvas id="roll"></canvas>
+        <div id="rollSpace" class="roll-space">
+          <canvas id="ruler" height="24"></canvas>
+          <canvas id="roll"></canvas>
+        </div>
       </div>
     </div>
     <div class="legend muted small">

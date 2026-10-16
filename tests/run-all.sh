@@ -5,7 +5,7 @@ set -u -o pipefail
 cd "$(dirname "$0")/.."
 fail=0
 echo "== unit tests"
-for t in test-detect test-merge test-legacy test-voice; do
+for t in test-detect test-merge test-legacy test-voice test-singing; do
   echo "-- $t"
   node "tests/$t.js" | tail -1 || fail=1
 done
@@ -17,7 +17,7 @@ if ! curl -s -o /dev/null http://localhost:8765/; then
   trap 'kill $SERVER 2>/dev/null' EXIT
   sleep 1
 fi
-for t in e2e e2e-v2 e2e-v3 e2e-v4; do
+for t in e2e e2e-v2 e2e-v3 e2e-v4 e2e-v5; do
   echo "-- $t"
   node "tests/$t.js" 2>&1 | grep -E "^FAIL|ALL PASSED|FAILED|Error" || fail=1
 done

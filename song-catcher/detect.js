@@ -98,7 +98,7 @@
     opts = opts || {};
     const N = opts.frame || 1024;
     const hop = opts.hop || 256;
-    const minF = opts.minF || 60, maxF = opts.maxF || 2400;
+    const minF = opts.minF || 60, maxF = opts.maxF || 3400; // up to a high whistle (G#7)
     const tauMin = Math.max(2, Math.floor(sr / maxF));
     const tauMax = Math.min(N - 64, Math.ceil(sr / minF));
     const nFrames = Math.max(0, Math.floor((x.length - N) / hop) + 1);
@@ -154,44 +154,151 @@
       }
     }
     if (s >= 0) runs.push([s, lastV]);
-    // 3. split each run where pitch moves away and stays away
+    // 3. split each run where the pitch moves to a new note. Singers move the pitch without
+    //    starting a new note all the time: vibrato (often half a semitone or more each way),
+    //    scooping up into a note, sliding between notes, falling off the end of one. So a split
+    //    needs the pitch to leave the current note AND settle on a level at least 3/4 of a
+    //    semitone away, judged over about one vibrato cycle. The cut goes where the singer
+    //    re-attacked during the move, or else halfway through it.
+    const W = 7; // frames each side, about 170 ms: one vibrato cycle
+    const sm = new Float32Array(n); // loudness, lightly smoothed
+    for (let i = 0; i < n; i++) sm[i] = (rms[Math.max(0, i - 1)] + rms[i] + rms[Math.min(n - 1, i + 1)]) / 3;
+    const span = Math.max(4, Math.round(0.15 / hop));
+    const minFrames = Math.max(2, Math.round(minDur / hop));
+    // How clear a dip in loudness frame k is, compared with the loudest moments around it
+    // (between frames lo and hi): 0 when it is not a re-attack.
+    const dipDepth = (k, lo, hi) => {
+      if (k <= lo || k >= hi || !(sm[k] <= sm[k - 1] && sm[k] <= sm[k + 1])) return 0;
+      let mb = 0, ma = 0;
+      for (let j = Math.max(lo, k - span); j < k; j++) mb = Math.max(mb, sm[j]);
+      for (let j = k + 1; j <= Math.min(hi, k + span); j++) ma = Math.max(ma, sm[j]);
+      const r = Math.min(mb, ma);
+      return r > 0 && sm[k] < 0.55 * r ? 1 - sm[k] / r : 0;
+    };
     let segs = [];
     for (const [a, b] of runs) {
-      let start = a, vals = [], dev = 0, devStart = -1;
+      const ps = new Float32Array(b - a + 1).fill(NaN); // pitch with vibrato smoothed out
       for (let i = a; i <= b; i++) {
-        const v = mf[i];
-        if (isNaN(v)) continue;
-        const refv = vals.length >= 3 ? median(vals.slice(-30)) : NaN;
-        if (!isNaN(refv) && Math.abs(v - refv) > 0.75) {
-          if (dev === 0) devStart = i;
-          dev++;
-          if (dev >= 4) {
-            segs.push({ a: start, b: devStart - 1, why: 'pitch' });
-            start = devStart; vals = [];
-            for (let k = devStart; k <= i; k++) if (!isNaN(mf[k])) vals.push(mf[k]);
-            dev = 0;
-            continue;
+        if (isNaN(mf[i])) continue;
+        let sum = 0, c = 0;
+        for (let k = Math.max(a, i - W); k <= Math.min(b, i + W); k++) if (!isNaN(mf[k])) { sum += mf[k]; c++; }
+        ps[i - a] = sum / c;
+      }
+      const P = (i) => ps[i - a];
+      const pc = new Float32Array(b - a + 1).fill(NaN); // lightly smoothed pitch (about 80 ms), to place cuts
+      for (let i = a; i <= b; i++) {
+        if (isNaN(mf[i])) continue;
+        let sum = 0, c = 0;
+        for (let k = Math.max(a, i - 3); k <= Math.min(b, i + 3); k++) if (!isNaN(mf[k])) { sum += mf[k]; c++; }
+        pc[i - a] = sum / c;
+      }
+      // Does arr (the pitch, or the smoothed pitch) stay within tol of frame k for the next `count`
+      // readings, up to frame lim? A held note does, in the pitch itself or, with wide vibrato, in
+      // the smoothed pitch. Scoops and slides move too fast for either.
+      const still = (arr, k, lim, tol, count) => {
+        count = count || 4;
+        if (isNaN(arr(k))) return false;
+        let c = 0;
+        for (let j = k + 1; j <= lim && c < count; j++) { if (isNaN(arr(j))) continue; c++; if (Math.abs(arr(j) - arr(k)) > tol) return false; }
+        return c === count;
+      };
+      const M = (i) => mf[i];
+      // the first moment from i0 on where the pitch holds still at least half a semitone away from L1
+      const settle = (i0, L1) => {
+        for (let k = i0; k <= b; k++) {
+          if ((still(M, k, b, 0.2) && Math.abs(mf[k] - L1) >= 0.5) || (still(P, k, b, 0.12) && Math.abs(P(k) - L1) >= 0.5)) return k;
+        }
+        return -1;
+      };
+      // Does the stretch from s to e (exclusive) hold one pitch for as long as the shortest note?
+      // The smoothed pitch only counts where its whole window lies inside the stretch, so a
+      // neighbouring note cannot help.
+      const hc = minFrames - 1;
+      const heldBetween = (s, e) => {
+        for (let k = s; k < e; k++) if (still(M, k, e - 1, 0.2, hc) || (k - W >= s && k + hc + W < e && still(P, k, e - 1, 0.12, hc))) return true;
+        return false;
+      };
+      // The level the pitch settles on from frame k: normally the median over the next vibrato
+      // cycle. But a quick note, held steady for at least the shortest note and followed by another
+      // steady pitch that it does not come back from, is a note of its own and must not be mixed
+      // with the next one. (Vibrato swings to the other side and comes back within a cycle.)
+      const levelFrom = (k) => {
+        const held = []; let e = k;
+        for (let j = k; j <= b && held.length <= 2 * W; j++) { if (isNaN(mf[j])) continue; if (Math.abs(mf[j] - mf[k]) > 0.25) break; held.push(mf[j]); e = j; }
+        if (held.length > hc) {
+          const h = median(held);
+          let other = -1;
+          for (let j = e + 1; j <= Math.min(b, k + 2 * W + hc) && other < 0; j++) if (still(M, j, b, 0.2, hc) && Math.abs(mf[j] - h) >= 0.5) other = j;
+          if (other >= 0) {
+            let back = false;
+            for (let j = other + hc; j <= Math.min(b, k + 3 * W + hc) && !back; j++) back = !isNaN(mf[j]) && Math.abs(mf[j] - h) <= 0.25;
+            if (!back) return h;
           }
-        } else dev = 0;
-        vals.push(v);
+        }
+        const w = []; for (let j = k; j <= Math.min(b, k + 2 * W); j++) if (!isNaN(mf[j])) w.push(mf[j]);
+        return median(w);
+      };
+      // The current note: its pitch readings (vals) and smoothed readings (valsP). Readings away
+      // from the note are left out, so the first moments of a new note cannot drag its level
+      // towards the new one before the move is confirmed.
+      let start = a, vals = [], valsP = [], dev = 0, devStart = -1;
+      const add = (j) => { if (!isNaN(mf[j])) { vals.push(mf[j]); valsP.push(P(j)); } };
+      for (let i = a; i <= b; i++) {
+        if (isNaN(mf[i])) continue;
+        const refP = valsP.length >= 3 ? median(valsP.slice(-30)) : NaN, refM = vals.length >= 3 ? median(vals.slice(-30)) : NaN;
+        // Away from the note: the smoothed pitch has moved half a semitone, or (for a quick note,
+        // which smoothing blurs) the pitch has moved 3/4 of a semitone and the smoothed pitch has
+        // started to follow. A vibrato swing never moves the smoothed pitch, so it never counts.
+        const dP = P(i) - refP, dM = mf[i] - refM;
+        const away = !isNaN(refP) && (Math.abs(dP) > 0.5 || (Math.abs(dM) > 0.75 && Math.abs(dP) > 0.3 && dM * dP > 0));
+        if (away) { if (dev === 0) devStart = i; dev++; } else { dev = 0; add(i); }
+        if (dev < 4) continue;
+        dev = 0;
+        // The current note's level. Until a whole vibrato cycle of it has been heard, the first
+        // readings may all sit on one side of a swing, so judge it over its first cycle instead.
+        let L1 = median(vals.slice(-30));
+        if (vals.length <= 2 * W) { const w = []; for (let j = start; j <= Math.min(b, start + 2 * W); j++) if (!isNaN(mf[j])) w.push(mf[j]); L1 = median(w); }
+        const k = settle(devStart, L1);
+        const keep = (to) => { for (let j = devStart; j <= to; j++) add(j); i = to; };
+        if (k < 0) { keep(i); continue; } // never settles anywhere else: a fall-off or a wobble, part of this note
+        const L2 = levelFrom(k);
+        if (Math.abs(L2 - L1) < 0.75) { keep(Math.max(i, k)); continue; } // came back: vibrato or a wobble
+        // the cut: where the fewest readings would fall on the wrong side (halfway through a slide)
+        const lo = Math.max(start + 1, devStart - 2 * W), hi = Math.max(devStart, k);
+        const nearNew = (j) => Math.abs(pc[j - a] - L2) < Math.abs(pc[j - a] - L1);
+        let err = 0, cut = lo, least = Infinity;
+        for (let j = lo; j <= hi; j++) if (!isNaN(mf[j]) && !nearNew(j)) err++;
+        for (let j = lo; j <= hi; j++) {
+          if (err < least) { least = err; cut = j; }
+          if (!isNaN(mf[j])) err += nearNew(j) ? 1 : -1;
+        }
+        // A re-attack shortly before the cut is where the new note began (a scoop into it), unless
+        // the old note was held on after it for over a tenth of a second: then it was sung again.
+        let dip = -1, deepest = 0;
+        for (let j = lo; j < cut; j++) { const d = dipDepth(j, start, b); if (d > deepest) { deepest = d; dip = j; } }
+        if (dip >= 0) {
+          let oldHeld = false;
+          for (let j = dip; j < cut && !oldHeld; j++) {
+            oldHeld = (still(M, j, cut - 1, 0.2, 9) && Math.abs(mf[j] - L1) < 0.5) ||
+              (j - W >= dip && j + hc + W < cut && still(P, j, cut - 1, 0.12, hc) && Math.abs(P(j) - L1) < 0.5);
+          }
+          if (!oldHeld) cut = dip;
+        }
+        // what came before the move never held a pitch: a scoop into this note, not a note of its own
+        if (heldBetween(start, cut)) { segs.push({ a: start, b: cut - 1, why: 'pitch' }); start = cut; }
+        vals = []; valsP = [];
+        for (let j = k; j <= Math.max(i, k); j++) if (Math.abs(mf[j] - L2) <= 0.75) add(j);
+        i = Math.max(i, k);
       }
       segs.push({ a: start, b: b, why: 'end' });
     }
     // 4. split repeated notes at clear dips in loudness
-    const sm = new Float32Array(n);
-    for (let i = 0; i < n; i++) sm[i] = (rms[Math.max(0, i - 1)] + rms[i] + rms[Math.min(n - 1, i + 1)]) / 3;
-    const span = Math.max(4, Math.round(0.15 / hop));
-    const minFrames = Math.max(2, Math.round(minDur / hop));
     const split2 = [];
     for (const sg of segs) {
       let cur = sg.a;
       for (let k = sg.a + minFrames; k <= sg.b - minFrames; k++) {
         if (k - cur < minFrames) continue;
-        if (!(sm[k] <= sm[k - 1] && sm[k] <= sm[k + 1])) continue;
-        let mb = 0, ma = 0;
-        for (let j = Math.max(cur, k - span); j < k; j++) mb = Math.max(mb, sm[j]);
-        for (let j = k + 1; j <= Math.min(sg.b, k + span); j++) ma = Math.max(ma, sm[j]);
-        if (sm[k] < 0.55 * Math.min(mb, ma)) {
+        if (dipDepth(k, cur, sg.b) > 0) {
           split2.push({ a: cur, b: k - 1, why: 'artic' });
           cur = k + 1;
         }
@@ -206,13 +313,35 @@
       for (let k = sg.a; k <= sg.b; k++) if (!isNaN(mf[k])) { vals.push(mf[k]); conf += 1 - ap[k]; cn++; }
       let core = vals;
       if (vals.length >= 6) core = vals.slice(Math.floor(vals.length * 0.2), Math.ceil(vals.length * 0.85));
+      // does it hold one pitch anywhere for as long as the shortest note, or only glide?
+      let held = false;
+      for (let k = 0; k + minFrames - 1 < vals.length && !held; k++) {
+        held = true;
+        for (let j = k + 1; j < k + minFrames; j++) if (Math.abs(vals[j] - vals[k]) > 0.2) { held = false; break; }
+      }
       return {
         a: sg.a, b: sg.b, why: sg.why,
         start: t[sg.a] - hop / 2, end: t[sg.b] + hop / 2,
-        raw: median(core), conf: cn ? conf / cn : 0, nv: vals.length,
+        raw: median(core), conf: cn ? conf / cn : 0, nv: vals.length, held,
+        first: median(vals.slice(0, 3)), last: median(vals.slice(-3)),
+        lo: vals.reduce((x, v) => Math.min(x, v), Infinity), hi: vals.reduce((x, v) => Math.max(x, v), -Infinity),
       };
     };
     let notes = segs.filter((sg) => sg.b >= sg.a).map(describe).filter((x) => x.nv > 0);
+    // 5b. A short piece that never holds a pitch, only glides steadily, belongs to the note it
+    //     glides into (a scoop, even with a fresh attack after it) or away from (a fall-off).
+    for (let i = 0; i < notes.length; i++) {
+      const g = notes[i], prev = notes[i - 1], next = notes[i + 1];
+      if (g.held || g.end - g.start > 0.25) continue;
+      const move = Math.abs(g.last - g.first);
+      if (move < 0.4 || g.hi - g.lo > move + 0.3) continue; // not a steady glide
+      const close = (o, gap) => o && gap < 0.08 + 1e-6;
+      if (close(next, next && next.start - g.end) && Math.abs(g.last - next.raw) < 0.6 && Math.abs(g.first - next.raw) > Math.abs(g.last - next.raw)) {
+        next.start = g.start; notes.splice(i, 1); i--;
+      } else if (close(prev, prev && g.start - prev.end) && Math.abs(g.first - prev.raw) < 0.6 && Math.abs(g.last - prev.raw) > Math.abs(g.first - prev.raw)) {
+        prev.end = g.end; notes.splice(i, 1); i--;
+      }
+    }
     // 6. absorb very short pieces (slides, scoops) into a neighbour, or drop them
     let changed = true;
     while (changed) {

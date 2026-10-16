@@ -1,14 +1,26 @@
-/* Song Catcher offline support: keeps the app files available without a connection.
-   Recordings are never cached here; they live in the browser's own storage. */
-const CACHE = 'song-catcher-0.4.0';
+/* Song Catcher offline support. The app's files are kept together, one version at a time, so the
+   app opens at once even with no signal or a weak one. A new version is fetched in the background
+   and used the next time Song Catcher opens. Recordings are never stored here; they live in the
+   browser's own storage. */
+const CACHE = 'song-catcher-0.5.0';
 const FILES = ['./', 'index.html', 'style.css', 'detect.js', 'app.js', 'manifest.webmanifest', 'icon.svg', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
-self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting())); });
+self.addEventListener('install', (e) => {
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting()));
+});
 self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
 });
 self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET' || new URL(e.request.url).origin !== location.origin) return;
-  // network first so updates arrive; fall back to the saved copy when offline
-  e.respondWith(fetch(e.request).then((r) => { const copy = r.clone(); caches.open(CACHE).then((c) => c.put(e.request, copy)); return r; })
-    .catch(() => caches.match(e.request).then((r) => r || caches.match('index.html'))));
+  e.respondWith(caches.open(CACHE).then(async (c) => {
+    const saved = await c.match(e.request, { ignoreSearch: true });
+    if (saved) return saved;
+    try {
+      const r = await fetch(e.request);
+      if (r.ok) c.put(e.request, r.clone()); // never keep an error page in place of a working file
+      return r;
+    } catch (err) {
+      return (e.request.mode === 'navigate' && (await c.match('index.html'))) || Response.error();
+    }
+  }));
 });

@@ -4,7 +4,7 @@ Hum it. See it. Play it. Keep it.
 
 Sing, hum or whistle a melody into your phone or computer, or import a voice memo. Song Catcher finds the notes, lets you fix them, and shows where to play them on guitar. Everything runs in your browser, and your recordings stay on your device.
 
-**Version:** 0.4.0 (Stage 1 prototype)
+**Version:** 0.5.0 (Stage 1 prototype)
 
 ## Put it online (Netlify)
 
