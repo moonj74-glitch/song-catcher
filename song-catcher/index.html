@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Song Catcher</title>
+<meta name="description" content="Hum or sing a melody and see the notes and where to play them on guitar.">
+<meta name="theme-color" content="#2e5e4e">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Song Catcher">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <button class="brand" id="goHome" aria-label="Song Catcher home">
+    <img src="icon.svg" alt="" width="30" height="30"><span>Song Catcher</span>
+  </button>
+  <span class="tag">Hum it. See it. Play it.</span>
+</header>
+
+<div id="notice" class="notice" hidden role="alert"></div>
+<section id="rescue" class="rescue" hidden aria-live="polite"></section>
+
+<!-- HOME -->
+<main id="home" class="view">
+  <div id="iosNote" class="ios-note" hidden></div>
+  <div id="recovery" class="recovery" hidden></div>
+
+  <section class="hero">
+    <button id="btnRecord" class="big rec"><span class="dot"></span>Record a melody</button>
+    <label class="big alt">Import a recording
+      <input id="fileAudio" type="file" accept="audio/*,.m4a,.mp3,.wav,.aac,.ogg,.webm,.caf" hidden>
+    </label>
+  </section>
+
+  <div id="resume" class="resume" hidden></div>
+
+  <section class="card">
+    <div class="row-between"><h2>Your ideas</h2><span id="ideaCount" class="muted"></span></div>
+    <ul id="ideaList" class="ideas"></ul>
+    <p id="emptyList" class="muted">Nothing here yet. Record or import a melody to begin.</p>
+  </section>
+
+  <section class="card">
+    <h2>Keeping your recordings safe</h2>
+    <p id="storageNote" class="muted"></p>
+    <p id="unbacked" class="unbacked" hidden></p>
+    <p class="muted small">A download only counts as a checked copy after you choose it with “Check a saved file” and Song Catcher reads it back.</p>
+    <div class="buttons">
+      <button id="btnBackup">Download a backup of everything</button>
+      <label class="button">Check a saved file
+        <input id="fileCheck" type="file" accept=".json,application/json" hidden>
+      </label>
+      <label class="button">Restore a backup or copy
+        <input id="fileRestore" type="file" accept=".json,application/json" hidden>
+      </label>
+    </div>
+  </section>
+
+  <details class="card tips">
+    <summary>Tips for the best results</summary>
+    <ul>
+      <li>Sing or hum one note at a time, in a quiet room.</li>
+      <li>For repeated notes, a light "da" or "la" on each one helps the app hear them separately.</li>
+      <li>Hold the phone about a foot away. No need to be loud.</li>
+      <li>Whistling works too. The app moves very high or low melodies into guitar range and tells you when it does.</li>
+      <li>On iPhone, choose Share, then Add to Home Screen, to keep Song Catcher one tap away.</li>
+      <li>If you are away from Song Catcher, record in your phone's voice memo app and import the file later.</li>
+    </ul>
+  </details>
+  <p class="foot muted">Song Catcher prototype <span id="ver"></span>. Recordings stay on this device unless you export them.</p>
+</main>
+
+<!-- RECORDING -->
+<main id="rec" class="view" hidden>
+  <div class="rec-box">
+    <div class="rec-light" aria-hidden="true"></div>
+    <div class="rec-label">RECORDING</div>
+    <div id="recTime" class="rec-time">0:00</div>
+    <div class="meter"><div id="recLevel"></div></div>
+    <button id="btnStop" class="big stop">Stop and save</button>
+    <p class="muted small">Keep this screen open. Everything is saved every second, so if the recording is interrupted, what was captured up to that moment is kept.</p>
+  </div>
+</main>
+
+<!-- EDITOR -->
+<main id="edit" class="view" hidden>
+  <section class="card head">
+    <div class="row-between wrap">
+      <input id="title" class="title" aria-label="Title" maxlength="80">
+      <span id="saveState" class="save"></span>
+    </div>
+    <div id="exportState" class="export-state"></div>
+  </section>
+
+  <div id="analysisMsg" class="msg" hidden></div>
+
+  <section class="card">
+    <div class="transport">
+      <button id="pOrig" title="Play your recording">&#9654; Your recording</button>
+      <button id="pNotes" title="Play the detected notes">&#9654; Notes</button>
+      <button id="pBoth" title="Play both together">&#9654; Both</button>
+      <button id="pStop" title="Stop">&#9632; Stop</button>
+      <label class="inline">Speed
+        <select id="speed"><option value="1">100%</option><option value="0.75">75%</option><option value="0.5">50%</option></select>
+      </label>
+      <label class="inline"><input type="checkbox" id="loop"> Loop selection</label>
+      <span id="timeRead" class="muted mono"></span>
+    </div>
+
+    <div class="roll-wrap">
+      <div id="rollScroll" class="roll-scroll">
+        <canvas id="ruler" height="24"></canvas>
+        <canvas id="roll"></canvas>
+      </div>
+    </div>
+    <div class="legend muted small">
+      <span><i class="sw det"></i>Detected</span>
+      <span><i class="sw chk"></i>Checked by you</span>
+      <label class="inline"><input type="checkbox" id="showLine" checked> Show your sung pitch line</label>
+      <label class="inline">Zoom <input type="range" id="zoom" min="40" max="400" value="140"></label>
+    </div>
+    <p class="muted small hint">Tap a note to select and hear it. Drag a note up or down to change its pitch, or drag its ends to change its length. Drag along the time strip at the top to select a phrase to loop.</p>
+
+    <div class="notebar" id="notebar">
+      <span id="selInfo" class="sel-info">No note selected</span>
+      <button data-act="down" title="Down a half step (arrow down)">&#9660; Half step</button>
+      <button data-act="up" title="Up a half step (arrow up)">&#9650; Half step</button>
+      <button data-act="octdown" title="Down an octave">&#9660; Octave</button>
+      <button data-act="octup" title="Up an octave">&#9650; Octave</button>
+      <button data-act="split" title="Split at the spot you tapped (S)">Split</button>
+      <button data-act="merge" title="Join with the next note (M)">Merge with next</button>
+      <button data-act="delete" title="Delete (Delete key)">Delete</button>
+      <button data-act="add" id="btnAdd" title="Then tap an empty spot to add a note">+ Add note</button>
+      <button data-act="check" title="Mark every note as checked">Mark all checked</button>
+      <button data-act="undo" title="Undo (Ctrl+Z)">Undo</button>
+      <button data-act="redo" title="Redo (Ctrl+Y)">Redo</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="row-between wrap">
+      <h2>Guitar tab</h2>
+      <div class="buttons">
+        <label class="inline">Guitar plays
+          <select id="octave"></select>
+        </label>
+        <label class="inline">Spacing
+          <select id="spacing"><option value="even">Even</option><option value="timed">Your timing</option></select>
+        </label>
+      </div>
+    </div>
+    <p id="tabNote" class="muted small"></p>
+    <div class="tab-scroll" id="tabScroll"><svg id="tab"></svg></div>
+    <div class="fret-scroll"><svg id="fret"></svg></div>
+    <p id="noteText" class="note-text mono"></p>
+  </section>
+
+  <section class="card">
+    <h2>Detection</h2>
+    <p id="anaInfo" class="muted small"></p>
+    <div class="row wrap">
+      <label class="inline grow">Fewer notes <input type="range" id="sens" min="0" max="1" step="0.05" value="0.5"> More notes</label>
+      <button id="btnReanalyze">Detect again (keeps your corrections)</button>
+      <button id="btnStartOver">Start over</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Export</h2>
+    <div class="buttons">
+      <button id="xCopy" class="primary">Song Catcher copy (audio + notes)</button>
+      <button id="xAudio">Original recording</button>
+      <button id="xMidi">MIDI file</button>
+      <button id="xTab">Text tab</button>
+    </div>
+    <p class="muted small">The Song Catcher copy holds your untouched recording and your corrected notes in one file. After it downloads, use “Check a saved file” on the home screen to confirm the file is complete. Keep it somewhere outside this browser, and bring it back with “Restore a backup or copy.”</p>
+    <div class="row-between wrap danger-zone">
+      <span class="muted small">Recorded <span id="createdAt"></span></span>
+      <button id="btnDelete" class="danger">Delete this idea</button>
+    </div>
+  </section>
+</main>
+
+<div id="progress" class="progress" hidden><div class="pbox"><div class="pl">Finding the notes…</div><div class="pbar"><div id="pfill"></div></div></div></div>
+
+<script src="detect.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

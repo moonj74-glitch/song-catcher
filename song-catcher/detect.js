@@ -1,0 +1,560 @@
+/* Song Catcher — melody detection, guitar fingering and file helpers.
+   Plain JavaScript with no dependencies. Works in the browser (window.SC)
+   and in Node (module.exports) so it can be tested. */
+(function (root) {
+  'use strict';
+  const SC = {};
+  const NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+  SC.ANALYSIS_RATE = 22050;
+  SC.STANDARD_TUNING = [40, 45, 50, 55, 59, 64]; // E2 A2 D3 G3 B3 E4, low to high
+  SC.STRING_LABELS = ['E', 'A', 'D', 'G', 'B', 'e'];
+  SC.MAX_FRET = 15;
+
+  SC.midiName = function (m) {
+    if (m == null || !isFinite(m)) return '?';
+    const r = Math.round(m);
+    return NAMES[((r % 12) + 12) % 12] + (Math.floor(r / 12) - 1);
+  };
+  SC.pitchClass = function (m) { return NAMES[((Math.round(m) % 12) + 12) % 12]; };
+
+  /* ---------- audio preparation ---------- */
+  SC.resample = function (x, sr, target) {
+    if (Math.abs(sr - target) < 1) return Float32Array.from(x);
+    const ratio = sr / target;
+    let y = x;
+    const w = Math.max(1, Math.round(ratio));
+    if (w > 1) { // simple box low-pass before decimating
+      y = new Float32Array(x.length);
+      let acc = 0;
+      for (let i = 0; i < x.length; i++) {
+        acc += x[i];
+        if (i >= w) acc -= x[i - w];
+        y[i] = acc / Math.min(i + 1, w);
+      }
+    }
+    const n = Math.floor(x.length / ratio);
+    const out = new Float32Array(n);
+    const shift = (w - 1) / 2;
+    for (let i = 0; i < n; i++) {
+      const pos = Math.min(y.length - 1, i * ratio + shift);
+      const i0 = Math.floor(pos), f = pos - i0;
+      const a = y[i0], b = y[Math.min(y.length - 1, i0 + 1)];
+      out[i] = a + (b - a) * f;
+    }
+    return out;
+  };
+
+  SC.mixToMono = function (channels) {
+    if (channels.length === 1) return channels[0];
+    const n = channels[0].length, out = new Float32Array(n);
+    for (const ch of channels) for (let i = 0; i < n; i++) out[i] += ch[i] / channels.length;
+    return out;
+  };
+
+  /* ---------- pitch measurement (YIN) ---------- */
+  function yinFrame(buf, off, N, tauMin, tauMax, d, thresh) {
+    const W = N - tauMax;
+    d[0] = 1;
+    let running = 0;
+    for (let tau = 1; tau <= tauMax; tau++) {
+      let s = 0;
+      for (let j = 0; j < W; j++) { const v = buf[off + j] - buf[off + j + tau]; s += v * v; }
+      running += s;
+      d[tau] = running > 0 ? (s * tau) / running : 1;
+    }
+    let found = -1;
+    for (let tau = tauMin; tau <= tauMax; tau++) {
+      if (d[tau] < thresh) {
+        while (tau + 1 <= tauMax && d[tau + 1] < d[tau]) tau++;
+        found = tau; break;
+      }
+    }
+    if (found < 0) {
+      let mn = Infinity;
+      for (let t = tauMin; t <= tauMax; t++) if (d[t] < mn) { mn = d[t]; found = t; }
+    }
+    let tau = found;
+    if (found > 1 && found < tauMax) {
+      const a = d[found - 1], b = d[found], c = d[found + 1];
+      const den = a - 2 * b + c;
+      if (den !== 0) tau = found + (0.5 * (a - c)) / den;
+    }
+    return { tau: tau, ap: d[found] };
+  }
+
+  function median(arr) {
+    if (!arr.length) return NaN;
+    const s = Array.from(arr).sort((a, b) => a - b);
+    const k = s.length >> 1;
+    return s.length % 2 ? s[k] : (s[k - 1] + s[k]) / 2;
+  }
+  SC.median = median;
+
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+
+  /* Measure pitch over the whole recording.
+     Returns per-frame arrays: time, midi (NaN when unvoiced), rms, aperiodicity. */
+  SC.measure = async function (x, sr, opts, onProgress) {
+    opts = opts || {};
+    const N = opts.frame || 1024;
+    const hop = opts.hop || 256;
+    const minF = opts.minF || 60, maxF = opts.maxF || 2400;
+    const tauMin = Math.max(2, Math.floor(sr / maxF));
+    const tauMax = Math.min(N - 64, Math.ceil(sr / minF));
+    const nFrames = Math.max(0, Math.floor((x.length - N) / hop) + 1);
+    const t = new Float32Array(nFrames), m = new Float32Array(nFrames).fill(NaN);
+    const rms = new Float32Array(nFrames), ap = new Float32Array(nFrames).fill(1);
+    for (let i = 0; i < nFrames; i++) {
+      const off = i * hop;
+      let s = 0;
+      for (let j = 0; j < N; j++) s += x[off + j] * x[off + j];
+      rms[i] = Math.sqrt(s / N);
+      t[i] = (off + N / 2) / sr;
+    }
+    const ref = (function () { const s = Array.from(rms).sort((a, b) => a - b); return s.length ? s[Math.floor(s.length * 0.95)] : 0; })();
+    const gate = Math.max(0.0015, ref * (opts.gate || 0.07));
+    const d = new Float32Array(tauMax + 1);
+    for (let i = 0; i < nFrames; i++) {
+      if (rms[i] >= gate) {
+        const r = yinFrame(x, i * hop, N, tauMin, tauMax, d, 0.15);
+        ap[i] = r.ap;
+        if (r.ap < (opts.voicing || 0.3) && r.tau > 0) {
+          const f = sr / r.tau;
+          if (f >= minF && f <= maxF) m[i] = 69 + 12 * Math.log2(f / 440);
+        }
+      }
+      if (i % 150 === 149) { if (onProgress) onProgress(i / nFrames); await tick(); }
+    }
+    return { t, m, rms, ap, hop: hop / sr, frameLen: N / sr, gate };
+  };
+
+  /* ---------- turning pitch readings into notes ---------- */
+  SC.segment = function (meas, opts) {
+    opts = opts || {};
+    const { m, rms, ap, t } = meas;
+    const n = m.length;
+    const minDur = opts.minDur || 0.07;
+    const hop = meas.hop;
+    // 1. median-filter pitch inside voiced stretches to remove octave blips
+    const mf = new Float32Array(n).fill(NaN);
+    for (let i = 0; i < n; i++) {
+      if (isNaN(m[i])) continue;
+      const w = [];
+      for (let k = i - 2; k <= i + 2; k++) if (k >= 0 && k < n && !isNaN(m[k])) w.push(m[k]);
+      mf[i] = median(w);
+    }
+    // 2. voiced runs (bridge gaps of up to 2 frames)
+    const runs = [];
+    let s = -1, lastV = -10;
+    for (let i = 0; i < n; i++) {
+      if (!isNaN(mf[i])) {
+        if (s < 0) s = i;
+        else if (i - lastV > 3) { runs.push([s, lastV]); s = i; }
+        lastV = i;
+      }
+    }
+    if (s >= 0) runs.push([s, lastV]);
+    // 3. split each run where pitch moves away and stays away
+    let segs = [];
+    for (const [a, b] of runs) {
+      let start = a, vals = [], dev = 0, devStart = -1;
+      for (let i = a; i <= b; i++) {
+        const v = mf[i];
+        if (isNaN(v)) continue;
+        const refv = vals.length >= 3 ? median(vals.slice(-30)) : NaN;
+        if (!isNaN(refv) && Math.abs(v - refv) > 0.75) {
+          if (dev === 0) devStart = i;
+          dev++;
+          if (dev >= 4) {
+            segs.push({ a: start, b: devStart - 1, why: 'pitch' });
+            start = devStart; vals = [];
+            for (let k = devStart; k <= i; k++) if (!isNaN(mf[k])) vals.push(mf[k]);
+            dev = 0;
+            continue;
+          }
+        } else dev = 0;
+        vals.push(v);
+      }
+      segs.push({ a: start, b: b, why: 'end' });
+    }
+    // 4. split repeated notes at clear dips in loudness
+    const sm = new Float32Array(n);
+    for (let i = 0; i < n; i++) sm[i] = (rms[Math.max(0, i - 1)] + rms[i] + rms[Math.min(n - 1, i + 1)]) / 3;
+    const span = Math.max(4, Math.round(0.15 / hop));
+    const minFrames = Math.max(2, Math.round(minDur / hop));
+    const split2 = [];
+    for (const sg of segs) {
+      let cur = sg.a;
+      for (let k = sg.a + minFrames; k <= sg.b - minFrames; k++) {
+        if (k - cur < minFrames) continue;
+        if (!(sm[k] <= sm[k - 1] && sm[k] <= sm[k + 1])) continue;
+        let mb = 0, ma = 0;
+        for (let j = Math.max(cur, k - span); j < k; j++) mb = Math.max(mb, sm[j]);
+        for (let j = k + 1; j <= Math.min(sg.b, k + span); j++) ma = Math.max(ma, sm[j]);
+        if (sm[k] < 0.55 * Math.min(mb, ma)) {
+          split2.push({ a: cur, b: k - 1, why: 'artic' });
+          cur = k + 1;
+        }
+      }
+      split2.push({ a: cur, b: sg.b, why: sg.why });
+    }
+    segs = split2;
+    // 5. describe each segment
+    const describe = (sg) => {
+      const vals = [];
+      let conf = 0, cn = 0;
+      for (let k = sg.a; k <= sg.b; k++) if (!isNaN(mf[k])) { vals.push(mf[k]); conf += 1 - ap[k]; cn++; }
+      let core = vals;
+      if (vals.length >= 6) core = vals.slice(Math.floor(vals.length * 0.2), Math.ceil(vals.length * 0.85));
+      return {
+        a: sg.a, b: sg.b, why: sg.why,
+        start: t[sg.a] - hop / 2, end: t[sg.b] + hop / 2,
+        raw: median(core), conf: cn ? conf / cn : 0, nv: vals.length,
+      };
+    };
+    let notes = segs.filter((sg) => sg.b >= sg.a).map(describe).filter((x) => x.nv > 0);
+    // 6. absorb very short pieces (slides, scoops) into a neighbour, or drop them
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (let i = 0; i < notes.length; i++) {
+        const nt = notes[i];
+        if (nt.end - nt.start >= minDur) continue;
+        const prev = notes[i - 1], next = notes[i + 1];
+        const near = (o) => o && Math.abs(o.start - nt.end) < 3 * hop + 0.001 || (o && Math.abs(nt.start - o.end) < 3 * hop + 0.001);
+        let target = null;
+        if (near(prev) && Math.abs(prev.raw - nt.raw) < 1.5) target = prev;
+        if (near(next) && Math.abs(next.raw - nt.raw) < 1.5 && (!target || Math.abs(next.raw - nt.raw) < Math.abs(prev.raw - nt.raw))) target = next;
+        if (target) {
+          target.start = Math.min(target.start, nt.start);
+          target.end = Math.max(target.end, nt.end);
+        }
+        notes.splice(i, 1); changed = true; break;
+      }
+    }
+    // 7. tuning: how far the singer is from concert pitch. Unaccompanied singers often drift
+    //    slowly sharp or flat, so each note is judged against the singer's tuning around that
+    //    moment (notes within a few seconds), not one figure for the whole recording.
+    //    Offsets are averaged on a circle, so +45 and -45 cents are not mistaken for 0.
+    const tuning = SC.globalTuning(notes);
+    const local = SC.localTuning(notes);
+    notes.forEach((nt, i) => {
+      nt.midi = Math.round(nt.raw - local[i]);
+      nt.cents = Math.round((nt.raw - local[i] - nt.midi) * 100);
+    });
+    // 7b. brief octave mistakes: pitch trackers sometimes read a breathy moment an octave
+    //     too high or low. A very short piece exactly an octave away from the note it sits
+    //     inside (same note on both sides, no gap), or at the very start or end of a note,
+    //     is folded back to that note so it joins it.
+    const touching = (a, b) => a && b && b.start - a.end < 2 * hop + 0.001;
+    for (let i = 0; i < notes.length; i++) {
+      const b = notes[i], a = notes[i - 1], c = notes[i + 1];
+      if (b.end - b.start >= 0.2) continue;
+      const octaveFrom = (o) => o && Math.abs(b.midi - o.midi) % 12 === 0 && b.midi !== o.midi && Math.abs(b.midi - o.midi) <= 24;
+      const inside = touching(a, b) && touching(b, c) && a.midi === c.midi && octaveFrom(a);
+      const atStart = !touching(a, b) && touching(b, c) && octaveFrom(c) && b.end - b.start < 0.15 && c.end - c.start > b.end - b.start;
+      const atEnd = touching(a, b) && !touching(b, c) && octaveFrom(a) && b.end - b.start < 0.15 && a.end - a.start > b.end - b.start;
+      // Only the pitch is corrected. Whether pieces then join is left to step 8, which joins
+      // only across pitch changes, never across a re-attack, so repeated notes stay separate.
+      if (inside || atEnd) b.midi = a.midi;
+      else if (atStart) b.midi = c.midi;
+    }
+    // 8. join neighbours that ended up on the same note without a real re-attack.
+    //    A clear dip in loudness right at the join is a re-attack (a repeated note), so no join.
+    const t0 = t.length ? t[0] : 0;
+    const dipAt = (time) => {
+      const k = Math.round((time - t0) / hop);
+      let lo = Infinity, before = 0, after = 0;
+      for (let j = k - 2; j <= k + 2; j++) if (j >= 0 && j < n) lo = Math.min(lo, sm[j]);
+      for (let j = k - 13; j <= k - 4; j++) if (j >= 0 && j < n) before = Math.max(before, sm[j]);
+      for (let j = k + 4; j <= k + 13; j++) if (j >= 0 && j < n) after = Math.max(after, sm[j]);
+      return isFinite(lo) && before > 0 && after > 0 && lo < 0.55 * Math.min(before, after);
+    };
+    const out = [];
+    for (const nt of notes) {
+      const p = out[out.length - 1];
+      if (p && p.midi === nt.midi && nt.start - p.end < 2 * hop + 0.001 && p.why === 'pitch' && !dipAt(nt.start)) {
+        p.end = nt.end; p.why = nt.why; continue;
+      }
+      out.push(nt);
+    }
+    return {
+      notes: out.map((nt) => ({
+        start: +nt.start.toFixed(3), end: +nt.end.toFixed(3), midi: nt.midi,
+        cents: nt.cents, conf: +nt.conf.toFixed(2), edited: false,
+      })),
+      tuningCents: Math.round(tuning * 100),
+      driftCents: local.length ? Math.round((Math.max.apply(null, local) - Math.min.apply(null, local)) * 100) : 0,
+    };
+  };
+
+  /* Average of fractional offsets (in semitones, -0.5..0.5) on a circle, weighted. */
+  function circMean(items) {
+    let x = 0, y = 0;
+    for (const [o, w] of items) { x += w * Math.cos(2 * Math.PI * o); y += w * Math.sin(2 * Math.PI * o); }
+    if (Math.hypot(x, y) < 1e-9) return 0;
+    return Math.atan2(y, x) / (2 * Math.PI);
+  }
+  const fracOff = (raw) => raw - Math.round(raw);
+  const wrapOff = (d) => d - Math.round(d);
+  /* One tuning figure for the whole recording (shown to the person). */
+  SC.globalTuning = function (notes) {
+    if (!notes.length) return 0;
+    return circMean(notes.map((n) => [fracOff(n.raw), Math.max(0.01, n.end - n.start)]));
+  };
+  /* Tuning around each note. First the singer's offset is followed note by note in time order,
+     always taking the reading closest to the recent trend, so a slow drift of more than half a
+     semitone is followed instead of jumping a semitone. Then it is smoothed over about two
+     seconds either way, giving less say to notes far from the local average (slides, a bent
+     blue note), so one odd note does not pull its neighbours. */
+  SC.localTuning = function (notes, sigma) {
+    sigma = sigma || 2;
+    const n = notes.length;
+    if (!n) return [];
+    const mid = notes.map((x) => (x.start + x.end) / 2);
+    const dur = notes.map((x) => Math.max(0.01, x.end - x.start));
+    const off = notes.map((x) => fracOff(x.raw));
+    // starting point: the circular average of the first two seconds
+    let trend = circMean(notes.filter((x, i) => mid[i] - mid[0] < 2).map((x) => [fracOff(x.raw), Math.max(0.01, x.end - x.start)]));
+    const u = new Array(n);
+    for (let i = 0; i < n; i++) {
+      u[i] = trend + wrapOff(off[i] - trend);
+      const a = 1 - Math.exp(-dur[i] / 1.5);
+      trend += a * (u[i] - trend);
+    }
+    const smooth = (prev) => u.map((_, i) => {
+      let sw = 0, sv = 0;
+      for (let j = 0; j < n; j++) {
+        const dt = mid[j] - mid[i];
+        let w = dur[j] * Math.exp(-(dt * dt) / (2 * sigma * sigma));
+        if (prev && Math.abs(u[j] - prev[i]) > 0.25) w *= 0.15;
+        sw += w; sv += w * u[j];
+      }
+      return sw ? sv / sw : u[i];
+    });
+    const res = smooth(smooth(null));
+    // Anchor to where the singer started (the first two seconds): singers usually begin in the
+    // key they mean and drift from there. A steady singer is never moved by this.
+    let ws = 0, wm = 0;
+    res.forEach((v, i) => { if (mid[i] - mid[0] < 2) { wm += v * dur[i]; ws += dur[i]; } });
+    const k = ws ? Math.round(wm / ws) : 0;
+    return res.map((v) => v - k);
+  };
+
+  /* Full analysis: samples (mono Float32 at any rate) -> notes + pitch line */
+  SC.analyze = async function (samples, sr, opts, onProgress) {
+    opts = opts || {};
+    const x = SC.resample(samples, sr, SC.ANALYSIS_RATE);
+    const sens = opts.sensitivity == null ? 0.5 : opts.sensitivity; // 0..1
+    const meas = await SC.measure(x, SC.ANALYSIS_RATE, { voicing: 0.18 + sens * 0.24, gate: 0.11 - sens * 0.08 }, onProgress);
+    const seg = SC.segment(meas, {});
+    let id = 1;
+    seg.notes.forEach((nt) => { nt.id = 'n' + (id++) + '_' + Math.random().toString(36).slice(2, 7); nt.span = [nt.start, nt.end]; });
+    const line = [];
+    for (let i = 0; i < meas.m.length; i++) line.push(isNaN(meas.m[i]) ? null : Math.round(meas.m[i] * 100) / 100);
+    return {
+      notes: seg.notes, tuningCents: seg.tuningCents, driftCents: seg.driftCents,
+      line: { t0: meas.t.length ? +meas.t[0].toFixed(4) : 0, hop: meas.hop, m: line },
+      duration: samples.length / sr,
+    };
+  };
+
+  /* The stretch of time a corrected note protects: where the person put it now,
+     plus where it was first detected (so trimming a note clears the trimmed part). */
+  SC.protectedSpan = function (n) {
+    const s = SC.validSpan(n.span) ? n.span : [n.start, n.end];
+    return [+Math.min(n.start, s[0]).toFixed(3), +Math.max(n.end, s[1]).toFixed(3)];
+  };
+
+  SC.validSpan = function (s) {
+    return Array.isArray(s) && s.length === 2 && Number.isFinite(s[0]) && Number.isFinite(s[1]) && s[1] >= s[0];
+  };
+
+  /* Notes saved before version 0.2.0 have no record of where they were first detected.
+     This gives each one a protected span, once, before any further editing:
+     - a note the person never corrected: exactly where it is now;
+     - a corrected note: widened across the silent gap on each side, up to the
+       neighbouring note (at most 2 seconds each way), because version 0.1.0 did not
+       record how long a trimmed note originally was. Detect again then cannot refill
+       the part that was trimmed away.
+     Notes that already have a span are left untouched. Returns how many were given one. */
+  SC.ensureSpans = function (notes) {
+    if (!Array.isArray(notes)) return 0;
+    const sorted = notes.slice().sort((a, b) => a.start - b.start);
+    let given = 0;
+    sorted.forEach((n, i) => {
+      if (SC.validSpan(n.span)) return;
+      let a = n.start, b = n.end;
+      if (n.edited) {
+        const prev = sorted[i - 1], next = sorted[i + 1];
+        a = Math.max(prev ? Math.min(prev.end, n.start) : 0, n.start - 2);
+        b = Math.min(next ? Math.max(next.start, n.end) : n.end + 2, n.end + 2);
+      }
+      n.span = [+a.toFixed(3), +b.toFixed(3)];
+      given++;
+    });
+    return given;
+  };
+
+  /* Re-analysis: every checked note is kept exactly as the person left it.
+     Fresh notes are cut away from the time protected by checked notes and from
+     places where the person deleted a note ("cleared"), so deletions never return
+     and fresh notes never overlap corrections. Leftover slivers are dropped. */
+  SC.mergeKeepingEdits = function (fresh, old, cleared, minLen) {
+    minLen = minLen || 0.06;
+    const kept = old.filter((n) => n.edited);
+    const blocks = kept.map(SC.protectedSpan)
+      .concat((cleared || []).filter((c) => Array.isArray(c) && c.length === 2).map((c) => [c[0], c[1]]))
+      .sort((a, b) => a[0] - b[0]);
+    const out = kept.slice();
+    for (const f of fresh) {
+      let pieces = [[f.start, f.end]];
+      for (const [a, b] of blocks) {
+        const next = [];
+        for (const [s, e] of pieces) {
+          if (b <= s || a >= e) { next.push([s, e]); continue; }
+          if (a > s) next.push([s, a]);
+          if (b < e) next.push([b, e]);
+        }
+        pieces = next;
+      }
+      pieces.filter(([s, e]) => e - s >= minLen).forEach(([s, e], k) => {
+        const st = Math.ceil(s * 1000 - 1e-6) / 1000, en = Math.floor(e * 1000 + 1e-6) / 1000; // round inward, never into a correction
+        out.push(Object.assign({}, f, { id: k ? f.id + '_' + k : f.id, start: st, end: en, span: [st, en] }));
+      });
+    }
+    return out.sort((a, b) => a.start - b.start);
+  };
+
+  /* CRC-32 check value, used to prove a saved file holds the exact same recording. */
+  const CRC_TABLE = (() => {
+    const t = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; }
+    return t;
+  })();
+  SC.crc32 = function (bytes) {
+    let c = 0xffffffff;
+    for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+
+  /* ---------- guitar ---------- */
+  SC.positions = function (midi, tuning, maxFret) {
+    const c = [];
+    tuning.forEach((open, s) => { const f = midi - open; if (f >= 0 && f <= maxFret) c.push({ s, f }); });
+    return c;
+  };
+
+  SC.chooseOctaveShift = function (midis, tuning, maxFret) {
+    tuning = tuning || SC.STANDARD_TUNING; maxFret = maxFret == null ? SC.MAX_FRET : maxFret;
+    if (!midis.length) return 0;
+    let best = 0, bestScore = -Infinity;
+    for (const k of [0, 1, -1, 2, -2]) {
+      let inRange = 0, fretSum = 0;
+      for (const m of midis) {
+        const ps = SC.positions(m + 12 * k, tuning, maxFret);
+        if (ps.length) { inRange++; fretSum += Math.min.apply(null, ps.map((p) => p.f)); }
+      }
+      const score = inRange * 10 - (inRange ? (fretSum / inRange) * 0.3 : 0) - Math.abs(k);
+      if (score > bestScore) { bestScore = score; best = k; }
+    }
+    return best;
+  };
+
+  /* Chooses a playable string/fret for each note, keeping hand movement small. */
+  SC.fingerTab = function (midis, tuning, maxFret) {
+    tuning = tuning || SC.STANDARD_TUNING; maxFret = maxFret == null ? SC.MAX_FRET : maxFret;
+    const opts = midis.map((m) => SC.positions(m, tuning, maxFret));
+    const res = new Array(midis.length).fill(null);
+    const own = (p) => (p.f === 0 ? 0 : 0.12 * p.f);
+    const move = (a, b) => {
+      if (a.f === 0 || b.f === 0) return 0.4 + 0.05 * Math.abs(a.s - b.s);
+      const d = Math.abs(a.f - b.f);
+      return (d <= 3 ? d * 0.5 : 1.5 + (d - 3) * 1.2) + 0.15 * Math.abs(a.s - b.s);
+    };
+    let i = 0;
+    while (i < midis.length) {
+      if (!opts[i].length) { i++; continue; }
+      let j = i;
+      while (j + 1 < midis.length && opts[j + 1].length) j++;
+      // Viterbi over notes i..j
+      let cost = opts[i].map(own), back = [];
+      for (let k = i + 1; k <= j; k++) {
+        const nc = [], bk = [];
+        for (const b of opts[k]) {
+          let mn = Infinity, arg = 0;
+          opts[k - 1].forEach((a, ai) => { const c = cost[ai] + move(a, b); if (c < mn) { mn = c; arg = ai; } });
+          nc.push(mn + own(b)); bk.push(arg);
+        }
+        cost = nc; back.push(bk);
+      }
+      let idx = cost.indexOf(Math.min.apply(null, cost));
+      for (let k = j; k >= i; k--) {
+        res[k] = opts[k][idx];
+        if (k > i) idx = back[k - i - 1][idx];
+      }
+      i = j + 1;
+    }
+    return res;
+  };
+
+  SC.textTab = function (notes, frets, octaveShift) {
+    const rows = ['e', 'B', 'G', 'D', 'A', 'E'].map((l) => l + '|');
+    let names = '  ';
+    notes.forEach((nt, i) => {
+      const p = frets[i];
+      const w = Math.max(3, SC.midiName(nt.midi).length + 1);
+      names += SC.midiName(nt.midi).padEnd(w, ' ');
+      for (let r = 0; r < 6; r++) {
+        const s = 5 - r;
+        const cell = !p ? (r === 0 ? '?' : '-') : (p.s === s ? String(p.f) : '-');
+        rows[r] += cell.padEnd(w, '-');
+      }
+    });
+    const shiftNote = octaveShift ? `(Guitar plays ${Math.abs(octaveShift)} octave${Math.abs(octaveShift) > 1 ? 's' : ''} ${octaveShift > 0 ? 'higher' : 'lower'} than sung.)\n` : '';
+    return 'Standard tuning (E A D G B E)\n' + shiftNote + '\nSung notes:\n' + names.trimEnd() + '\n\n' + rows.map((r) => r + '|').join('\n') + '\n';
+  };
+
+  /* ---------- files ---------- */
+  SC.encodeWav = function (int16, sr) {
+    const buf = new ArrayBuffer(44 + int16.length * 2);
+    const v = new DataView(buf);
+    const w = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+    w(0, 'RIFF'); v.setUint32(4, 36 + int16.length * 2, true); w(8, 'WAVE');
+    w(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, sr, true); v.setUint32(28, sr * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+    w(36, 'data'); v.setUint32(40, int16.length * 2, true);
+    new Int16Array(buf, 44).set(int16);
+    return buf;
+  };
+  SC.floatToInt16 = function (f) {
+    const o = new Int16Array(f.length);
+    for (let i = 0; i < f.length; i++) { const s = Math.max(-1, Math.min(1, f[i])); o[i] = s < 0 ? s * 0x8000 : s * 0x7fff; }
+    return o;
+  };
+
+  SC.midiFile = function (notes, octaveShift) {
+    const tps = 960; // 120 bpm, 480 ticks per quarter -> 960 ticks per second
+    const ev = [];
+    for (const nt of notes) {
+      const p = Math.max(0, Math.min(127, nt.midi + 12 * (octaveShift || 0)));
+      ev.push({ t: Math.round(nt.start * tps), o: 1, b: [0x90, p, 90] });
+      ev.push({ t: Math.max(Math.round(nt.start * tps) + 1, Math.round(nt.end * tps)), o: 0, b: [0x80, p, 0] });
+    }
+    ev.sort((a, b) => a.t - b.t || a.o - b.o);
+    const vlq = (n) => { const out = [n & 0x7f]; while ((n >>= 7)) out.unshift((n & 0x7f) | 0x80); return out; };
+    const name = Array.from('Song Catcher melody').map((c) => c.charCodeAt(0));
+    let data = [0, 0xff, 0x03, name.length].concat(name);
+    data = data.concat([0, 0xff, 0x51, 3, 0x07, 0xa1, 0x20, 0, 0xc0, 25]);
+    let last = 0;
+    for (const e of ev) { data = data.concat(vlq(e.t - last), e.b); last = e.t; }
+    data = data.concat([0, 0xff, 0x2f, 0]);
+    const head = [0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 0x01, 0xe0];
+    const len = data.length;
+    const trk = [0x4d, 0x54, 0x72, 0x6b, (len >>> 24) & 255, (len >>> 16) & 255, (len >>> 8) & 255, len & 255];
+    return new Uint8Array(head.concat(trk, data));
+  };
+
+  if (typeof module !== 'undefined' && module.exports) module.exports = SC;
+  else root.SC = SC;
+})(typeof window !== 'undefined' ? window : this);

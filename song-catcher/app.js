@@ -1,0 +1,1535 @@
+/* Song Catcher — Stage 1 prototype app. No build step, no dependencies. */
+(() => {
+  'use strict';
+  const VERSION = '0.4.0';
+  const $ = (s) => document.querySelector(s);
+  const fmtTime = (s) => { s = Math.max(0, s || 0); const m = Math.floor(s / 60); const r = s - m * 60; return m + ':' + (r < 10 ? '0' : '') + r.toFixed(r < 60 && s < 600 ? 1 : 0); };
+  const fmtClock = (s) => { s = Math.floor(s); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+  const fmtDate = (ms) => new Date(ms).toLocaleString(undefined, { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+  const uid = (p) => p + '_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
+  const safeName = (s) => (s || 'Song idea').normalize('NFKC').replace(/[\u2013\u2014]/g, '-').replace(/[\\/:*?"<>|]+/g, '').replace(/\s+/g, ' ').trim().slice(0, 70) || 'Song idea';
+
+  /* ================= storage (IndexedDB) ================= */
+  let db;
+  function openDB() {
+    return new Promise((res, rej) => {
+      const rq = indexedDB.open('song-catcher', 1);
+      rq.onupgradeneeded = () => {
+        const d = rq.result;
+        d.createObjectStore('ideas', { keyPath: 'id' });
+        d.createObjectStore('audio');
+        d.createObjectStore('chunks');
+        d.createObjectStore('sessions', { keyPath: 'id' });
+      };
+      rq.onsuccess = () => { db = rq.result; res(); };
+      rq.onerror = () => rej(rq.error);
+    });
+  }
+  const req = (r) => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+  function txn(stores, fn) {
+    return new Promise((res, rej) => {
+      const t = db.transaction(stores, 'readwrite');
+      t.oncomplete = () => res(); t.onerror = () => rej(t.error); t.onabort = () => rej(t.error || new Error('Save was interrupted'));
+      fn(t);
+    });
+  }
+  const store = {
+    get: (s, k) => req(db.transaction(s).objectStore(s).get(k)),
+    all: (s) => req(db.transaction(s).objectStore(s).getAll()),
+    put: (s, v, k) => txn([s], (t) => (k === undefined ? t.objectStore(s).put(v) : t.objectStore(s).put(v, k))),
+    del: (s, k) => txn([s], (t) => t.objectStore(s).delete(k)),
+    range: (s, lo, hi) => req(db.transaction(s).objectStore(s).getAll(IDBKeyRange.bound(lo, hi))),
+    rangeKeys: (s, lo, hi) => req(db.transaction(s).objectStore(s).getAllKeys(IDBKeyRange.bound(lo, hi))),
+  };
+
+  async function askPersistence() {
+    try { if (navigator.storage && navigator.storage.persist && !(await navigator.storage.persisted())) await navigator.storage.persist(); } catch (e) { /* not supported */ }
+  }
+  async function storageText() {
+    let persisted = false, free = null;
+    try { persisted = navigator.storage && navigator.storage.persisted ? await navigator.storage.persisted() : false; } catch (e) {}
+    try { if (navigator.storage && navigator.storage.estimate) { const e = await navigator.storage.estimate(); free = e.quota - e.usage; } } catch (e) {}
+    let t = persisted
+      ? 'This browser has agreed to keep Song Catcher’s recordings rather than clearing them when space runs low. '
+      : 'This browser may clear stored recordings if the device runs low on space or if site data is cleared. ';
+    t += 'Saved here means saved on this device only. For anything you care about, download a Song Catcher copy or a full backup and keep it somewhere else.';
+    if (free != null && free < 200e6) t += ` Space available to Song Catcher is getting low (about ${Math.round(free / 1e6)} MB).`;
+    return t;
+  }
+
+  function newIdea(o) {
+    const now = Date.now();
+    return Object.assign({
+      id: uid('idea'), title: 'Song idea', createdAt: now, updatedAt: now, lastOpenedAt: now,
+      source: 'recording', audioName: '', audioMime: '', audioSize: 0, duration: 0,
+      notes: [], line: null, tuningCents: 0, sensitivity: 0.5, analyzedAt: 0, analysisError: '',
+      octaveMode: 'auto', spacing: 'even', view: { zoom: 140, scroll: 0, cursor: 0 },
+      cleared: [], audioCrc: null, keySchema: KEY_SCHEMA,
+      exportRequestedAt: 0, exportRequestedKey: '', verifiedAt: 0, verifiedKey: '',
+    }, o);
+  }
+  const errName = (e) => (e && (e.name || e.message)) || 'unknown error';
+  const defaultTitle = (ms) => 'Idea – ' + new Date(ms).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+
+  /* ================= notices ================= */
+  function notice(text, keep, actions) {
+    const n = $('#notice');
+    n.innerHTML = '';
+    const s = document.createElement('span'); s.textContent = text; s.style.flex = '1'; n.appendChild(s);
+    for (const a of actions || []) { const ab = document.createElement('button'); ab.className = 'primary'; ab.textContent = a.label; ab.onclick = a.fn; n.appendChild(ab); }
+    const b = document.createElement('button'); b.textContent = 'OK'; b.onclick = () => (n.hidden = true); n.appendChild(b);
+    n.hidden = false;
+    clearTimeout(notice._t);
+    if (!keep) notice._t = setTimeout(() => (n.hidden = true), 9000);
+  }
+
+  /* ================= audio context ================= */
+  let actx = null;
+  function ctx() {
+    if (!actx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      actx = new AC();
+      // Phones can pause audio for a moment (for example when the microphone switches on).
+      // Try to carry on; stop only if audio does not come back within 1.5 seconds.
+      actx.onstatechange = () => {
+        if (!Rec.active) return;
+        if (actx.state === 'running') {
+          if (Rec.interruptTimer) { clearTimeout(Rec.interruptTimer); Rec.interruptTimer = null; Rec.gaps = (Rec.gaps || 0) + 1; }
+          return;
+        }
+        actx.resume().catch(() => {});
+        if (!Rec.interruptTimer) {
+          Rec.interruptTimer = setTimeout(() => {
+            Rec.interruptTimer = null;
+            if (Rec.active && actx.state !== 'running') stopRecording('interrupted');
+          }, 1500);
+        }
+      };
+    }
+    if (actx.state === 'suspended' && !Rec.active) actx.resume().catch(() => {});
+    return actx;
+  }
+  /* Tells iPhone Safari what the audio is for (where supported): 'play-and-record' while
+     recording, 'playback' for listening, so playback uses the speaker, not the earpiece. */
+  function audioSession(type) { try { if (navigator.audioSession && navigator.audioSession.type !== type) navigator.audioSession.type = type; } catch (e) {} }
+
+  /* ================= recording ================= */
+  const Rec = { active: false };
+  const WORKLET = `class ScRec extends AudioWorkletProcessor{process(i){const c=i[0];if(c&&c[0])this.port.postMessage(c[0].slice(0));return true;}}registerProcessor('sc-rec',ScRec);`;
+
+  async function startRecording() {
+    if (Rec.active || Rec.starting) return;
+    Rec.starting = true;
+    // While the tap still counts as a tap: claim the audio for recording and wake the audio
+    // engine. iPhone Safari may refuse to start audio after the microphone prompt otherwise.
+    audioSession('play-and-record');
+    try { ctx().resume().catch(() => {}); } catch (e) {}
+    try { await startRecordingInner(); } finally { Rec.starting = false; }
+  }
+  async function startRecordingInner() {
+    stopPlayback();
+    try {
+      if (navigator.storage && navigator.storage.estimate) {
+        const e = await navigator.storage.estimate();
+        if (e.quota - e.usage < 30e6 && !confirm('This device is low on storage space for Song Catcher. A long recording might not fit. Record anyway?')) return;
+      }
+    } catch (e) {}
+    askPersistence();
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+    } catch (e) {
+      audioSession('playback');
+      notice('Song Catcher could not use the microphone (' + (e && e.name ? e.name : 'permission was not given') + '). Check the microphone permission for this site, or record in your phone’s voice memo app and use “Import a recording.”', true);
+      return;
+    }
+    const c = ctx();
+    try { await c.resume(); } catch (e) {}
+    const startedAt = Date.now();
+    const session = uid('rec');
+    // Prove this device can save before recording anything. If it cannot, release the microphone at once.
+    try {
+      await store.put('sessions', { id: session, startedAt, sampleRate: c.sampleRate, title: defaultTitle(startedAt) });
+    } catch (e) {
+      try { stream.getTracks().forEach((t) => t.stop()); } catch (x) {}
+      notice('Song Catcher could not start recording because it cannot save to this device right now (' + errName(e) + '). The microphone was turned off and nothing was recorded. Free up space, or record in your phone’s voice memo app and import the file.', true);
+      return;
+    }
+    Object.assign(Rec, {
+      active: true, stream, startedAt, sr: c.sampleRate, session, parts: [], partLen: 0, idx: 0,
+      captured: 0, saved: 0, held: [], memory: [], failed: false, failError: '',
+      zeroRun: 0, lastData: performance.now(), writing: Promise.resolve(), level: 0, src: null, node: null, sink: null, wake: null,
+      gaps: 0, interruptTimer: null,
+    });
+    try {
+      const src = c.createMediaStreamSource(stream);
+      const sink = c.createGain(); sink.gain.value = 0; sink.connect(c.destination);
+      let node;
+      try {
+        if (!c.audioWorklet) throw new Error('no worklet');
+        const url = URL.createObjectURL(new Blob([WORKLET], { type: 'application/javascript' }));
+        await c.audioWorklet.addModule(url);
+        node = new AudioWorkletNode(c, 'sc-rec');
+        node.port.onmessage = (e) => onRecData(e.data);
+      } catch (e) {
+        node = c.createScriptProcessor(4096, 1, 1);
+        node.onaudioprocess = (e) => onRecData(new Float32Array(e.inputBuffer.getChannelData(0)));
+      }
+      src.connect(node); node.connect(sink);
+      Object.assign(Rec, { src, node, sink });
+      stream.getAudioTracks().forEach((t) => { t.onended = () => stopRecording('mic'); });
+    } catch (e) {
+      await stopRecording('setup');
+      return;
+    }
+    try { if (navigator.wakeLock) Rec.wake = await navigator.wakeLock.request('screen'); } catch (e) {}
+    Rec.timer = setInterval(() => {
+      if (!Rec.active) return;
+      $('#recTime').textContent = fmtClock((Date.now() - startedAt) / 1000);
+      $('#recLevel').style.width = Math.min(100, Rec.level * 400) + '%';
+      if (performance.now() - Rec.lastData > 2500 || Rec.zeroRun > Rec.sr * 3) stopRecording('nodata');
+      else if (Rec.stream.getAudioTracks().some((t) => t.readyState === 'ended')) stopRecording('mic');
+    }, 200);
+    window.addEventListener('beforeunload', warnUnload);
+    show('rec');
+  }
+  function warnUnload(e) { if (Rec.active) { e.preventDefault(); e.returnValue = ''; } }
+
+  function onRecData(f) {
+    if (!Rec.active) return;
+    Rec.lastData = performance.now();
+    Rec.parts.push(f); Rec.partLen += f.length;
+    let s = 0, z = true; for (let i = 0; i < f.length; i += 4) { s += f[i] * f[i]; if (f[i] !== 0) z = false; }
+    Rec.zeroRun = z ? (Rec.zeroRun || 0) + f.length : 0;
+    Rec.level = Rec.level * 0.7 + Math.sqrt(s / (f.length / 4)) * 0.3;
+    if (Rec.partLen >= Rec.sr / 2) flushRec(); // saved every half second
+  }
+  /* Every half second of audio is kept in memory AND written to the device.
+     Rec.saved counts only pieces the device confirmed it stored. */
+  function flushRec() {
+    if (!Rec.partLen) return Rec.writing;
+    const all = new Float32Array(Rec.partLen);
+    let o = 0; for (const p of Rec.parts) { all.set(p, o); o += p.length; }
+    Rec.parts = []; Rec.partLen = 0;
+    const pcm = SC.floatToInt16(all);
+    Rec.memory.push(pcm);
+    Rec.captured += pcm.length;
+    const piece = { key: Rec.session + '|' + String(Rec.idx++).padStart(6, '0'), pcm };
+    Rec.writing = Rec.writing.then(() => writePiece(piece));
+    return Rec.writing;
+  }
+  async function writePiece(piece) {
+    if (Rec.failed) { Rec.held.push(piece); return; }
+    try {
+      await store.put('chunks', piece.pcm.buffer, piece.key);
+      Rec.saved += piece.pcm.length;
+    } catch (e) {
+      Rec.held.push(piece);
+      if (!Rec.failed) {
+        Rec.failed = true; Rec.failError = errName(e);
+        if (Rec.active) stopRecording('storage'); // not awaited: this runs inside the save queue
+      }
+    }
+  }
+  function memoryWav() {
+    let n = 0; for (const p of Rec.memory) n += p.length;
+    const all = new Int16Array(n);
+    let o = 0; for (const p of Rec.memory) { all.set(p, o); o += p.length; }
+    return SC.encodeWav(all, Rec.sr);
+  }
+
+  async function stopRecording(reason) {
+    if (!Rec.active) return;
+    Rec.active = false;
+    clearInterval(Rec.timer);
+    window.removeEventListener('beforeunload', warnUnload);
+    // Release the microphone first, whatever else happens.
+    try { if (Rec.src) Rec.src.disconnect(); } catch (e) {}
+    try { if (Rec.node) Rec.node.disconnect(); } catch (e) {}
+    try { if (Rec.sink) Rec.sink.disconnect(); } catch (e) {}
+    try { Rec.stream.getTracks().forEach((t) => t.stop()); } catch (e) {}
+    try { if (Rec.wake) Rec.wake.release(); } catch (e) {}
+    if (Rec.interruptTimer) { clearTimeout(Rec.interruptTimer); Rec.interruptTimer = null; }
+    audioSession('playback');
+    try { flushRec(); await Rec.writing; } catch (e) {}
+    // One more try for pieces the device refused during recording.
+    if (Rec.held.length) {
+      const still = [];
+      for (const p of Rec.held) {
+        try { await store.put('chunks', p.pcm.buffer, p.key); Rec.saved += p.pcm.length; } catch (e) { still.push(p); }
+      }
+      Rec.held = still;
+    }
+    const sr = Rec.sr, capturedSecs = Rec.captured / sr, savedSecs = Rec.saved / sr;
+    let idea = null, finalErr = null;
+    try { idea = await finalizeSession(Rec.session, Rec.held); } catch (e) { finalErr = e; }
+    const why = {
+      interrupted: 'The recording stopped because the device paused audio (a call, the screen locking, or another app using the microphone).',
+      mic: 'The recording stopped because the microphone was disconnected or turned off.',
+      nodata: 'The recording stopped because the microphone stopped sending sound.',
+      storage: 'The recording stopped because Song Catcher could not save audio to this device (' + Rec.failError + ').',
+      setup: 'The recording could not start in this browser.',
+    }[reason];
+    const startedAt = Rec.startedAt;
+    if (idea) {
+      Rec.memory = []; Rec.held = [];
+      const gapNote = Rec.gaps ? ` The recording was briefly interrupted ${Rec.gaps === 1 ? 'once' : Rec.gaps + ' times'} and carried on, so a moment of sound may be missing there.` : '';
+      if (why) notice(`${why} All ${fmtClock(idea.duration)} that was captured is saved on this device.${gapNote}`, true);
+      else if (gapNote) notice(gapNote.trim(), true);
+      await openIdea(idea.id, true);
+      return;
+    }
+    if (!finalErr) {
+      Rec.memory = []; Rec.held = [];
+      show('home'); await renderHome();
+      notice((why ? why + ' ' : '') + 'Nothing was captured.', true);
+      return;
+    }
+    // The device could not store the finished recording. Report only what was really kept,
+    // and keep the complete recording, still held in this page, in the rescue panel.
+    addRescue(memoryWav(), startedAt, capturedSecs, Rec.session);
+    Rec.memory = [];
+    show('home');
+    try { await renderHome(); } catch (e) {}
+    let msg = (why ? why + ' ' : '') + `Song Catcher could not save the finished recording on this device (${errName(finalErr)}). `;
+    msg += savedSecs > 0.05
+      ? `Only ${fmtClock(savedSecs)} of the ${fmtClock(capturedSecs)} captured is stored here, and it is kept as an unfinished recording you can recover from this screen later. `
+      : `None of the ${fmtClock(capturedSecs)} captured could be stored here. `;
+    msg += 'The complete recording is held in this page only. Use the red “Rescued recording” panel to download it now; it stays there until you download or discard it, but it will be lost if you close or reload this page.';
+    notice(msg, true);
+  }
+
+  /* ================= rescued recordings ================= */
+  /* A rescued recording exists only in this page's memory. It stays listed in its own panel,
+     whatever else happens on screen, until the person downloads it and removes it, saves it
+     into Song Catcher, or deliberately discards it. */
+  const rescues = [];
+  function addRescue(wav, startedAt, secs, session) {
+    const crc = SC.crc32(new Uint8Array(wav));
+    rescues.push({ id: uid('rescue'), wav, crc, startedAt, secs, session, name: safeName(defaultTitle(startedAt)) + ' - rescued.wav', requestedAt: 0, confirmedAt: 0 });
+    renderRescues();
+  }
+  function removeRescue(r) { const i = rescues.indexOf(r); if (i >= 0) rescues.splice(i, 1); renderRescues(); }
+  function warnRescue(e) { if (rescues.length) { e.preventDefault(); e.returnValue = ''; } }
+  function renderRescues() {
+    const box = $('#rescue');
+    box.innerHTML = '';
+    box.hidden = !rescues.length;
+    if (rescues.length) window.addEventListener('beforeunload', warnRescue);
+    else window.removeEventListener('beforeunload', warnRescue);
+    for (const r of rescues) {
+      const item = document.createElement('div'); item.className = 'item'; item.dataset.id = r.id;
+      const h = document.createElement('h3'); h.textContent = `Rescued recording: ${fmtClock(r.secs)} from ${fmtDate(r.startedAt)}`;
+      const p = document.createElement('p');
+      if (r.confirmedAt) p.textContent = `Confirmed: the file you chose holds this exact recording. You can remove it from this page now, or add it to Song Catcher.`;
+      else if (r.requestedAt) p.textContent = `Download requested at ${new Date(r.requestedAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}, but Song Catcher cannot see whether the file was saved. Keep this panel until you know you have the file. To confirm it, choose “Check the downloaded file” and pick it.`;
+      else p.textContent = 'This recording is held only in this page. It has NOT been saved on this device. Download it now: it will be lost if you close or reload this page.';
+      const bs = document.createElement('div'); bs.className = 'buttons';
+      const btn = (label, cls, fn, act) => { const b = document.createElement('button'); b.textContent = label; if (cls) b.className = cls; b.dataset.act = act; b.onclick = fn; bs.appendChild(b); return b; };
+      btn(r.requestedAt ? 'Download again' : 'Download it now', r.requestedAt ? '' : 'primary', () => {
+        download(new Blob([r.wav], { type: 'audio/wav' }), r.name);
+        r.requestedAt = Date.now(); renderRescues();
+      }, 'download');
+      const sh = shareAction(new Blob([r.wav], { type: 'audio/wav' }), r.name);
+      if (sh) btn(sh.label, '', async () => { await sh.fn(); r.requestedAt = r.requestedAt || Date.now(); renderRescues(); }, 'share');
+      const chk = document.createElement('label'); chk.className = 'button'; chk.textContent = 'Check the downloaded file'; chk.dataset.act = 'check';
+      const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'audio/wav,.wav'; inp.hidden = true;
+      inp.onchange = async (e) => {
+        const f = e.target.files[0]; e.target.value = '';
+        if (!f) return;
+        let buf; try { buf = await f.arrayBuffer(); } catch (x) { notice('That file could not be read.', true); return; }
+        if (buf.byteLength === r.wav.byteLength && SC.crc32(new Uint8Array(buf)) === r.crc) { r.confirmedAt = Date.now(); renderRescues(); notice(`Confirmed: “${f.name}” holds this exact rescued recording.`); }
+        else notice(`“${f.name}” is not the same as this rescued recording (it may be incomplete or a different file). Keep the panel and download it again.`, true);
+      };
+      chk.appendChild(inp); bs.appendChild(chk);
+      btn('Save it into Song Catcher', '', () => saveRescue(r), 'save');
+      btn(r.confirmedAt ? 'Remove from this page' : 'Discard', r.confirmedAt ? '' : 'danger', () => {
+        const q = r.confirmedAt
+          ? 'Remove this rescued recording from the page? You confirmed the downloaded file holds it.'
+          : r.requestedAt
+            ? 'Remove this rescued recording from the page? Only do this if you are sure the downloaded file is safely on your device. It cannot be brought back here.'
+            : 'Discard this rescued recording? It has not been downloaded or saved anywhere, and it cannot be brought back.';
+        if (confirm(q)) removeRescue(r);
+      }, 'discard');
+      item.append(h, p, bs);
+      box.appendChild(item);
+    }
+  }
+  async function saveRescue(r) {
+    const title = defaultTitle(r.startedAt);
+    const idea = newIdea({ title, createdAt: r.startedAt, source: 'recording', audioName: r.name, audioMime: 'audio/wav', audioSize: r.wav.byteLength, audioCrc: r.crc, duration: r.secs });
+    try {
+      await txn(['ideas', 'audio'], (t) => {
+        t.objectStore('audio').put({ buf: r.wav, mime: 'audio/wav', name: r.name }, idea.id);
+        t.objectStore('ideas').put(idea);
+      });
+      const back = await storedAudio(idea.id, r.crc, r.wav.byteLength);
+      if (back.state !== 'ok') throw new Error('the saved recording did not match when read back');
+    } catch (e) {
+      try { await txn(['ideas', 'audio'], (t) => { t.objectStore('ideas').delete(idea.id); t.objectStore('audio').delete(idea.id); }); } catch (x) {}
+      notice(`Song Catcher still cannot save on this device (${errName(e)}). The rescued recording is still held in the panel; download it instead.`, true);
+      return;
+    }
+    removeRescue(r);
+    // The partly stored copy of this same recording is no longer needed: the full one is saved.
+    if (r.session) {
+      try {
+        const keys = await store.rangeKeys('chunks', r.session + '|', r.session + '|~');
+        await txn(['sessions', 'chunks'], (t) => { t.objectStore('sessions').delete(r.session); keys.forEach((k) => t.objectStore('chunks').delete(k)); });
+      } catch (e) {}
+    }
+    notice('The rescued recording is now saved on this device as a new idea, checked after saving.');
+    await openIdea(idea.id, true);
+  }
+
+  /* Turns saved half-second pieces (plus any still in memory) into one WAV file and a new idea.
+     Safe to run after a crash. Throws if the device cannot store the result; nothing is lost then. */
+  async function finalizeSession(sessionId, extra) {
+    const sess = await store.get('sessions', sessionId);
+    const lo = sessionId + '|', hi = sessionId + '|~';
+    const keys = await store.rangeKeys('chunks', lo, hi);
+    const vals = await store.range('chunks', lo, hi);
+    if (!sess) return null;
+    const pieces = keys.map((k, i) => ({ key: k, pcm: new Int16Array(vals[i]) }));
+    for (const p of extra || []) if (!keys.includes(p.key)) pieces.push(p);
+    pieces.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    let n = 0; for (const p of pieces) n += p.pcm.length;
+    if (n === 0) { await txn(['sessions', 'chunks'], (t) => { t.objectStore('sessions').delete(sessionId); keys.forEach((k) => t.objectStore('chunks').delete(k)); }); return null; }
+    const pcm = new Int16Array(n);
+    let o = 0; for (const p of pieces) { pcm.set(p.pcm, o); o += p.pcm.length; }
+    const wav = SC.encodeWav(pcm, sess.sampleRate);
+    const title = sess.title || defaultTitle(sess.startedAt);
+    const idea = newIdea({ title, createdAt: sess.startedAt, source: 'recording', audioName: safeName(title) + '.wav', audioMime: 'audio/wav', audioSize: wav.byteLength, audioCrc: SC.crc32(new Uint8Array(wav)), duration: n / sess.sampleRate });
+    await txn(['ideas', 'audio', 'chunks', 'sessions'], (t) => {
+      t.objectStore('audio').put({ buf: wav, mime: 'audio/wav', name: idea.audioName }, idea.id);
+      t.objectStore('ideas').put(idea);
+      keys.forEach((k) => t.objectStore('chunks').delete(k));
+      t.objectStore('sessions').delete(sessionId);
+    });
+    return idea;
+  }
+
+  async function checkRecovery() {
+    const box = $('#recovery');
+    const sessions = await store.all('sessions');
+    box.hidden = !sessions.length;
+    box.innerHTML = '';
+    for (const s of sessions) {
+      if (Rec.active && s.id === Rec.session) { box.hidden = sessions.length < 2; continue; }
+      const keys = await store.rangeKeys('chunks', s.id + '|', s.id + '|~');
+      const vals = await store.range('chunks', s.id + '|', s.id + '|~');
+      const secs = vals.reduce((a, v) => a + v.byteLength / 2, 0) / (s.sampleRate || 48000);
+      const div = document.createElement('div');
+      div.style.flex = '1 1 300px';
+      div.textContent = `An unfinished recording from ${fmtDate(s.startedAt)} was found (${fmtClock(secs)} stored on this device).`;
+      const rb = document.createElement('button'); rb.className = 'primary'; rb.textContent = 'Recover it';
+      rb.onclick = async () => {
+        let idea = null;
+        try { idea = await finalizeSession(s.id); } catch (e) {
+          notice('Song Catcher could not finish recovering this recording yet (' + errName(e) + '). Its pieces are still kept on this device. Free up some space and try again.', true);
+          return;
+        }
+        if (idea) openIdea(idea.id, true); else checkRecovery();
+      };
+      const db2 = document.createElement('button'); db2.textContent = 'Discard';
+      db2.onclick = async () => {
+        if (!confirm('Discard this unfinished recording? It cannot be brought back.')) return;
+        await txn(['sessions', 'chunks'], (t) => { t.objectStore('sessions').delete(s.id); keys.forEach((k) => t.objectStore('chunks').delete(k)); });
+        checkRecovery();
+      };
+      box.append(div, rb, db2);
+    }
+  }
+
+  /* ================= import ================= */
+  async function importAudio(file) {
+    if (!file) return;
+    let buf;
+    try { buf = await file.arrayBuffer(); } catch (e) { notice('That file could not be read (' + errName(e) + '). Nothing was imported.', true); return; }
+    const title = file.name.replace(/\.[^.]+$/, '') || defaultTitle(Date.now());
+    const idea = newIdea({ title, source: 'import', audioName: file.name, audioMime: file.type || '', audioSize: buf.byteLength, audioCrc: SC.crc32(new Uint8Array(buf)), createdAt: file.lastModified || Date.now() });
+    try {
+      await txn(['ideas', 'audio'], (t) => {
+        t.objectStore('audio').put({ buf, mime: file.type || '', name: file.name }, idea.id);
+        t.objectStore('ideas').put(idea);
+      });
+    } catch (e) {
+      notice('Song Catcher could not save that file on this device (' + errName(e) + '). Nothing was imported; your original file is untouched.', true);
+      return;
+    }
+    askPersistence();
+    await openIdea(idea.id, true);
+  }
+
+  /* ================= copies, backups, checking and restoring ================= */
+  const FILE_VERSION = 1;
+  function b64(buf) {
+    const u = new Uint8Array(buf); let s = '';
+    for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000));
+    return btoa(s);
+  }
+  function unb64(s) { const b = atob(s); const u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u.buffer; }
+  function download(blob, name) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  }
+  /* Phones: downloads from a home-screen app are unreliable on iPhone, so wherever a file is
+     offered, phones also get the system share sheet ("Save to Files", Mail, AirDrop...).
+     The button must be tapped by the person, because sharing only works from a tap. */
+  const touchDevice = (() => { try { return matchMedia('(pointer: coarse)').matches; } catch (e) { return false; } })();
+  function shareAction(blob, name) {
+    if (!touchDevice || !navigator.share || !navigator.canShare) return null;
+    let file;
+    try { file = new File([blob], name, { type: blob.type || 'application/octet-stream' }); if (!navigator.canShare({ files: [file] })) return null; } catch (e) { return null; }
+    return {
+      label: 'Share or Save to Files',
+      fn: async () => {
+        try { await navigator.share({ files: [file], title: name }); } catch (e) {
+          if (!e || e.name !== 'AbortError') notice('Sharing did not work here (' + errName(e) + '). Use the download instead.', true);
+        }
+      },
+    };
+  }
+  /* Downloads a file and, on phones, offers the share sheet as well. */
+  function deliver(blob, name, msg, keep) {
+    download(blob, name);
+    const a = shareAction(blob, name);
+    if (a) notice((msg ? msg + ' ' : `Download of \u201c${name}\u201d started. `) + 'On iPhone, if no download appears, tap \u201cShare or Save to Files\u201d and choose Save to Files.', true, [a]);
+    else if (msg) notice(msg, keep);
+  }
+  /* A fingerprint of everything that matters in an idea: the exact recording bytes, the title,
+     the guitar octave setting, the notes with their protected spans, and the record of deleted
+     notes. Two ideas with the same fingerprint are the same. (Only the tab's spacing, a display
+     preference, is left out.) The fingerprint describes the idea; whether the recording itself is
+     really stored is always checked separately against the stored bytes. */
+  const KEY_SCHEMA = 3;
+  function contentKey(idea, audioCrc) {
+    const a = audioCrc != null ? audioCrc : idea.audioCrc;
+    const body = JSON.stringify([idea.title, String(idea.octaveMode == null ? 'auto' : idea.octaveMode),
+      (idea.notes || []).map((n) => [n.start, n.end, n.midi, !!n.edited, SC.protectedSpan(n)]), idea.cleared || []]);
+    return 'k3-' + ((a >>> 0) || 0).toString(16) + '-' + SC.crc32(new TextEncoder().encode(body)).toString(16);
+  }
+  // The version 0.2.0 fingerprint, used only to carry existing "checked" marks across the upgrade.
+  function contentKeyV2(idea) {
+    const body = JSON.stringify([idea.title, (idea.notes || []).map((n) => [n.start, n.end, n.midi, !!n.edited]), idea.cleared || []]);
+    return (((idea.audioCrc) >>> 0) || 0).toString(16) + '-' + SC.crc32(new TextEncoder().encode(body)).toString(16);
+  }
+  const OCTAVE_MODES = ['auto', '0', '1', '-1', '2', '-2'];
+
+  /* Reads the recording actually stored for an idea and reports whether it is there and intact. */
+  async function storedAudio(id, expectCrc, expectSize) {
+    let au = null;
+    try { au = await store.get('audio', id); } catch (e) { return { state: 'unreadable' }; }
+    if (!au || !au.buf || !au.buf.byteLength) return { state: 'missing' };
+    const crc = SC.crc32(new Uint8Array(au.buf));
+    if (expectCrc != null && (crc !== (expectCrc >>> 0) || (expectSize != null && au.buf.byteLength !== expectSize))) return { state: 'different', crc, size: au.buf.byteLength };
+    return { state: 'ok', crc, size: au.buf.byteLength };
+  }
+  /* Writes a recording for an existing idea and confirms it by reading it back. Throws on failure. */
+  async function writeAudioChecked(id, audio, crc) {
+    await store.put('audio', { buf: audio.buf, mime: audio.mime, name: audio.name }, id);
+    const back = await storedAudio(id, crc, audio.buf.byteLength);
+    if (back.state !== 'ok') throw new Error('the saved recording did not match when read back');
+  }
+  async function packIdea(idea) {
+    const au = await store.get('audio', idea.id);
+    if (!au) return { idea, audio: null };
+    const crc = SC.crc32(new Uint8Array(au.buf));
+    if (idea.audioCrc !== crc) { idea.audioCrc = crc; idea.audioSize = au.buf.byteLength; await store.put('ideas', idea); }
+    return { idea, key: contentKey(idea), audio: { name: au.name, mime: au.mime, size: au.buf.byteLength, crc, data: b64(au.buf) } };
+  }
+  async function updateIdeaFields(id, fields) {
+    const target = (cur && cur.idea.id === id) ? cur.idea : await store.get('ideas', id);
+    if (!target) return;
+    Object.assign(target, fields);
+    await store.put('ideas', target);
+  }
+  async function exportCopy() {
+    await saveNow();
+    const p = await packIdea(cur.idea);
+    if (!p.audio) { notice('The original recording for this idea is missing from this device, so a complete copy cannot be made.', true); return; }
+    const file = { format: 'song-catcher', kind: 'idea', version: FILE_VERSION, app: VERSION, exportedAt: Date.now(), items: [{ idea: p.idea, audio: p.audio }] };
+    const blob = new Blob([JSON.stringify(file)], { type: 'application/json' });
+    await updateIdeaFields(cur.idea.id, { exportRequestedAt: Date.now(), exportRequestedKey: p.key });
+    renderSaveState();
+    deliver(blob, safeName(cur.idea.title) + ' - Song Catcher copy.json', 'Download requested. Song Catcher cannot see whether the file finished saving. To confirm it, go to the home screen, choose \u201cCheck a saved file,\u201d and pick the downloaded copy.');
+  }
+  async function exportBackup() {
+    const ideas = await store.all('ideas');
+    if (!ideas.length) { notice('There is nothing to back up yet.'); return; }
+    const items = [], keys = [], missing = [];
+    for (const i of ideas) {
+      const p = await packIdea(i);
+      if (!p.audio) { missing.push(i.title); continue; }
+      items.push({ idea: p.idea, audio: p.audio }); keys.push([i.id, p.key]);
+    }
+    if (!items.length) { notice('None of the ideas here has its recording stored, so there is nothing complete to back up.', true); return; }
+    const d = new Date();
+    const file = { format: 'song-catcher', kind: 'backup', version: FILE_VERSION, app: VERSION, exportedAt: Date.now(), items };
+    const backupBlob = new Blob([JSON.stringify(file)], { type: 'application/json' });
+    const backupName = `Song Catcher backup ${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}.json`;
+    const now = Date.now();
+    for (const [id, key] of keys) await updateIdeaFields(id, { exportRequestedAt: now, exportRequestedKey: key });
+    await renderHome();
+    let msg = `Backup download requested with ${items.length} idea${items.length > 1 ? 's' : ''}. Song Catcher cannot see whether the file finished saving. After it downloads, use “Check a saved file” to confirm it, then keep it somewhere outside this browser.`;
+    if (missing.length) msg += ` Left out because their recordings are missing from this device: ${missing.map((t) => '“' + t + '”').join(', ')}.`;
+    deliver(backupBlob, backupName, msg, true);
+  }
+
+  /* Reads and fully validates a Song Catcher file. Changes nothing. */
+  async function readCatcherFile(file) {
+    let data;
+    try { data = JSON.parse(await file.text()); } catch (e) { return { error: 'That file could not be read as a Song Catcher copy or backup. It may be damaged or incomplete. Nothing was changed.' }; }
+    if (!data || data.format !== 'song-catcher' || !Array.isArray(data.items)) return { error: 'That file is not a Song Catcher copy or backup. Nothing was changed.' };
+    if (data.version !== FILE_VERSION) {
+      return { error: (typeof data.version === 'number' && data.version > FILE_VERSION)
+        ? 'That file was made by a newer version of Song Catcher, and this version cannot safely read it. Nothing was changed.'
+        : 'That file uses a Song Catcher format this version does not recognise. Nothing was changed.' };
+    }
+    if (!data.items.length) return { error: 'That file contains no ideas. Nothing was changed.' };
+    return { kind: data.kind, items: data.items.map(checkItem) };
+  }
+  function checkItem(it, i) {
+    const label = (it && it.idea && typeof it.idea.title === 'string' && it.idea.title) || `Item ${i + 1}`;
+    const bad = (why) => ({ ok: false, title: label, why });
+    if (!it || typeof it !== 'object' || !it.idea || typeof it.idea !== 'object') return bad('its details are missing');
+    const inc = it.idea;
+    if (typeof inc.id !== 'string' || !inc.id) return bad('its identity is missing');
+    if (typeof inc.title !== 'string') return bad('its title is missing');
+    if (!Array.isArray(inc.notes)) return bad('its notes are missing');
+    for (const n of inc.notes) {
+      if (!n || typeof n !== 'object' || !Number.isFinite(n.start) || !Number.isFinite(n.end) || n.start < 0 || n.end <= n.start ||
+        !Number.isInteger(n.midi) || n.midi < 0 || n.midi > 127) return bad('its notes are damaged');
+      if (n.span != null && !SC.validSpan(n.span)) return bad('its notes are damaged');
+    }
+    if (inc.octaveMode == null) inc.octaveMode = 'auto';
+    if (!OCTAVE_MODES.includes(String(inc.octaveMode))) return bad('its guitar octave setting is damaged');
+    inc.octaveMode = String(inc.octaveMode);
+    SC.ensureSpans(inc.notes); // copies made by version 0.1.0 have no spans; give them the same ones a migrated library gets
+    if (inc.cleared != null && (!Array.isArray(inc.cleared) || inc.cleared.some((c) => !Array.isArray(c) || c.length !== 2 || !Number.isFinite(c[0]) || !Number.isFinite(c[1])))) return bad('its record of deleted notes is damaged');
+    if (!it.audio || typeof it.audio !== 'object' || typeof it.audio.data !== 'string' || !it.audio.data) return bad('its original recording is missing from the file');
+    let buf;
+    try { buf = unb64(it.audio.data); } catch (e) { return bad('its original recording is damaged'); }
+    if (buf.byteLength < 16) return bad('its original recording is empty');
+    if ((it.audio.size != null && it.audio.size !== buf.byteLength) || (inc.audioSize && inc.audioSize !== buf.byteLength)) return bad('its original recording is incomplete');
+    const crc = SC.crc32(new Uint8Array(buf));
+    if (it.audio.crc != null && (it.audio.crc >>> 0) !== crc) return bad('its original recording is damaged (its check value does not match)');
+    return {
+      ok: true, title: label, inc, crc, key: contentKey(inc, crc),
+      audio: { buf, mime: typeof it.audio.mime === 'string' ? it.audio.mime : '', name: typeof it.audio.name === 'string' && it.audio.name ? it.audio.name : safeName(label) + '.wav' },
+    };
+  }
+  const quoteList = (arr) => arr.map((t) => '“' + t + '”').join(', ');
+
+  /* "Check a saved file": proves a downloaded copy or backup is complete and matches what is here. */
+  async function checkFile(file) {
+    if (!file) return;
+    const r = await readCatcherFile(file);
+    if (r.error) { notice(r.error, true); return; }
+    const match = [], differ = [], absent = [], damaged = [], localBad = [];
+    for (const it of r.items) {
+      if (!it.ok) { damaged.push(`“${it.title}” (${it.why})`); continue; }
+      const lib = await store.get('ideas', it.inc.id);
+      if (!lib) { absent.push(it.title); continue; }
+      if (contentKey(lib) !== it.key) { differ.push(it.title); continue; }
+      // Same idea on paper: now confirm the recording really stored here is the same one.
+      const here = await storedAudio(lib.id, it.crc, it.audio.buf.byteLength);
+      if (here.state !== 'ok') { localBad.push(it.title); continue; }
+      await updateIdeaFields(lib.id, { verifiedAt: Date.now(), verifiedKey: it.key });
+      match.push(it.title);
+    }
+    const parts = [`Checked “${file.name}”.`];
+    if (match.length) parts.push(`${match.length} idea${match.length > 1 ? 's match' : ' matches'} exactly what is in Song Catcher now, original recording included, and ${match.length > 1 ? 'are' : 'is'} now marked as having a checked copy.`);
+    if (localBad.length) parts.push(`The file is complete for ${quoteList(localBad)}, but the recording stored on this device is missing or damaged, so ${localBad.length > 1 ? 'they were' : 'it was'} not marked as checked. Use “Restore a backup or copy” with this file to put the recording back.`);
+    if (differ.length) parts.push(`${differ.length} ${differ.length > 1 ? 'are different versions' : 'is a different version'} from what is here now: ${quoteList(differ)}.`);
+    if (absent.length) parts.push(`${absent.length} ${absent.length > 1 ? 'are' : 'is'} not in Song Catcher on this device; use “Restore a backup or copy” to bring ${absent.length > 1 ? 'them' : 'it'} in: ${quoteList(absent)}.`);
+    if (damaged.length) parts.push(`${damaged.length} could not be used: ${damaged.join('; ')}.`);
+    notice(parts.join(' '), true);
+    if (cur && !$('#edit').hidden) renderSaveState(); else await renderHome();
+  }
+
+  async function restoreFile(file) {
+    if (!file) return;
+    const r = await readCatcherFile(file);
+    if (r.error) { notice(r.error, true); return; }
+    const added = [], copies = [], same = [], repaired = [], failed = [];
+    let lastId = null;
+    for (const it of r.items) {
+      if (!it.ok) { failed.push(`“${it.title}” (${it.why})`); continue; }
+      let writtenId = null;
+      try {
+        const existing = await store.get('ideas', it.inc.id);
+        if (existing) {
+          // Never trust the idea's details alone: look at the recording actually stored here.
+          const here = await storedAudio(existing.id, it.crc, it.audio.buf.byteLength);
+          const sameRecording = (existing.audioCrc >>> 0) === it.crc || existing.audioCrc == null;
+          if (here.state !== 'ok' && sameRecording) {
+            // This idea's own recording is missing or damaged on this device: put it back from the file.
+            try { await writeAudioChecked(existing.id, it.audio, it.crc); } catch (e) {
+              failed.push(`“${it.title}” (its recording is ${here.state === 'missing' ? 'missing' : 'damaged'} on this device and could not be put back: ${errName(e)})`);
+              continue;
+            }
+            // (Restore is only offered on the home screen, so no editor has this idea open.)
+            const fields = { audioCrc: it.crc, audioSize: it.audio.buf.byteLength, audioName: existing.audioName || it.audio.name, analysisError: '' };
+            await updateIdeaFields(existing.id, fields); // notes and corrections are left exactly as they are
+            repaired.push(it.title); lastId = existing.id;
+            if (contentKey(Object.assign({}, existing, fields)) === it.key) {
+              await updateIdeaFields(existing.id, { verifiedAt: Date.now(), verifiedKey: it.key });
+              continue; // details were already identical; only the recording needed repair
+            }
+            // details differ: fall through and also add the file's version as a separate copy
+          } else if (here.state === 'ok' && contentKey(existing) === it.key) {
+            await updateIdeaFields(existing.id, { verifiedAt: Date.now(), verifiedKey: it.key });
+            same.push(it.title); lastId = existing.id; continue;
+          }
+        }
+        const idea = Object.assign(newIdea({}), it.inc);
+        idea.notes = it.inc.notes.map((n) => Object.assign({}, n, { id: typeof n.id === 'string' && n.id ? n.id : uid('n') }));
+        idea.cleared = Array.isArray(it.inc.cleared) ? it.inc.cleared.map((c) => [c[0], c[1]]) : [];
+        idea.audioCrc = it.crc; idea.audioSize = it.audio.buf.byteLength;
+        idea.exportRequestedAt = 0; idea.exportRequestedKey = ''; idea.keySchema = KEY_SCHEMA;
+        const isCopy = !!existing;
+        if (isCopy) {
+          idea.id = uid('idea'); idea.title = it.inc.title + ' (restored copy)';
+          idea.verifiedAt = 0; idea.verifiedKey = '';
+        } else { idea.verifiedAt = Date.now(); idea.verifiedKey = it.key; } // the file it came from was just read and checked
+        idea.lastOpenedAt = Date.now();
+        writtenId = idea.id;
+        await txn(['ideas', 'audio'], (t) => {
+          t.objectStore('audio').put({ buf: it.audio.buf, mime: it.audio.mime, name: it.audio.name }, idea.id);
+          t.objectStore('ideas').put(idea);
+        });
+        // Count it only after reading it back and confirming the recording is intact.
+        const back = await store.get('audio', idea.id), backIdea = await store.get('ideas', idea.id);
+        if (!back || !backIdea || back.buf.byteLength !== it.audio.buf.byteLength || SC.crc32(new Uint8Array(back.buf)) !== it.crc) throw new Error('the saved recording did not match when read back');
+        (isCopy ? copies : added).push(it.title); lastId = idea.id;
+      } catch (e) {
+        if (writtenId) { try { await txn(['ideas', 'audio'], (t) => { t.objectStore('ideas').delete(writtenId); t.objectStore('audio').delete(writtenId); }); } catch (x) {} }
+        failed.push(`“${it.title}” (it could not be saved on this device: ${errName(e)})`);
+      }
+    }
+    const parts = [];
+    if (added.length) parts.push(`${added.length} idea${added.length > 1 ? 's' : ''} restored with ${added.length > 1 ? 'their' : 'its'} original recording${added.length > 1 ? 's' : ''}, checked after saving`);
+    if (repaired.length) parts.push(`${repaired.length} had ${repaired.length > 1 ? 'their' : 'its'} recording missing or damaged on this device, and it was put back from the file and checked after saving (notes and corrections untouched): ${quoteList(repaired)}`);
+    if (copies.length) parts.push(`${copies.length} added as separate “restored copy” ideas because a different version was already here`);
+    if (same.length) parts.push(`${same.length} already here and identical, recording included`);
+    let msg = (added.length || copies.length || repaired.length) ? 'Restore finished: ' + parts.join('; ') + '.' : (same.length ? 'Nothing new to restore: ' + parts.join('; ') + '.' : 'Nothing was restored.');
+    if (failed.length) msg += ` Not restored: ${failed.join('; ')}.`;
+    notice(msg, true);
+    if (r.items.length === 1 && lastId) await openIdea(lastId); else { show('home'); await renderHome(); }
+  }
+
+  /* ================= views ================= */
+  function show(v) {
+    for (const id of ['home', 'rec', 'edit']) $('#' + id).hidden = id !== v;
+    window.scrollTo(0, 0);
+  }
+  async function renderHome() {
+    const ideas = (await store.all('ideas')).sort((a, b) => b.lastOpenedAt - a.lastOpenedAt);
+    let withAudio = null;
+    try { withAudio = new Set(await req(db.transaction('audio').objectStore('audio').getAllKeys())); } catch (e) {}
+    renderRescues();
+    renderIosNote();
+    const list = $('#ideaList'); list.innerHTML = '';
+    let unchecked = 0;
+    $('#emptyList').hidden = ideas.length > 0;
+    $('#ideaCount').textContent = ideas.length ? ideas.length + (ideas.length > 1 ? ' ideas' : ' idea') : '';
+    for (const i of ideas) {
+      const li = document.createElement('li');
+      const b = document.createElement('button'); b.className = 'open';
+      const t = document.createElement('span'); t.className = 't'; t.textContent = i.title;
+      const m = document.createElement('span'); m.className = 'm';
+      m.textContent = `${fmtDate(i.createdAt)} · ${fmtClock(i.duration)} · ${i.notes.length} note${i.notes.length === 1 ? '' : 's'}`;
+      const bd = document.createElement('span');
+      const st = exportStatus(i, withAudio ? withAudio.has(i.id) : undefined);
+      if (!st.ok) unchecked++;
+      bd.className = 'badge' + (st.ok ? ' ok' : ''); bd.textContent = st.short;
+      m.appendChild(bd);
+      b.append(t, m); b.onclick = () => openIdea(i.id);
+      li.appendChild(b); list.appendChild(li);
+    }
+    const r = $('#resume');
+    if (ideas.length) {
+      r.hidden = false; r.innerHTML = '';
+      const s = document.createElement('span'); s.textContent = 'Pick up where you left off: ' + ideas[0].title;
+      const b = document.createElement('button'); b.className = 'primary'; b.textContent = 'Resume'; b.onclick = () => openIdea(ideas[0].id);
+      r.append(s, b);
+    } else r.hidden = true;
+    $('#storageNote').textContent = await storageText();
+    const ub = $('#unbacked');
+    ub.hidden = !unchecked;
+    ub.textContent = !unchecked ? '' : unchecked === ideas.length
+      ? (ideas.length === 1 ? 'Your idea has no checked copy outside this browser yet.' : `None of your ${ideas.length} ideas has a checked copy outside this browser yet.`)
+      : `${unchecked} of your ${ideas.length} ideas ${unchecked === 1 ? 'has' : 'have'} no checked copy outside this browser.`;
+    await checkRecovery();
+  }
+  /* iPhone and iPad: Safari can erase a website's saved data after 7 days without a visit,
+     while a Home Screen app keeps its own data (and its own separate library). */
+  const isIOS = (() => { try { return /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1); } catch (e) { return false; } })();
+  const standalone = (() => { try { return navigator.standalone === true || matchMedia('(display-mode: standalone)').matches; } catch (e) { return false; } })();
+  function renderIosNote() {
+    const box = $('#iosNote');
+    box.hidden = !(isIOS && !standalone);
+    if (box.hidden) return;
+    box.innerHTML = '';
+    const h = document.createElement('strong'); h.textContent = 'On iPhone, add Song Catcher to your Home Screen before you record.';
+    const p = document.createElement('span');
+    p.textContent = 'Tap the Share button, choose \u201cAdd to Home Screen,\u201d then open Song Catcher from the new icon. In an ordinary Safari tab, Safari can erase this site\u2019s saved recordings after 7 days without a visit. The Home Screen app keeps its own, separate set of recordings: to move anything recorded here, download a backup here and restore it there.';
+    box.append(h, p);
+  }
+
+  function exportStatus(i, hasAudio) {
+    if (hasAudio === false) return { ok: false, short: 'Recording missing', long: 'The original recording for this idea is missing from this device, so no complete copy can be made from here. Restore it from a Song Catcher copy or backup.' };
+    const key = contentKey(i);
+    if (i.verifiedKey && i.verifiedKey === key) return { ok: true, short: 'Copy checked', long: `On ${fmtDate(i.verifiedAt)} Song Catcher read back a saved file and confirmed it holds this exact recording and these notes. Song Catcher cannot see where that file is kept now, so keep it somewhere safe.` };
+    if (i.exportRequestedKey && i.exportRequestedKey === key) return { ok: false, short: 'Download requested', long: `A download of this version was requested on ${fmtDate(i.exportRequestedAt)}, but Song Catcher cannot tell whether the file was saved. To confirm it, use \u201cCheck a saved file\u201d on the home screen and choose the downloaded file.` };
+    if (i.verifiedAt || i.exportRequestedAt) return { ok: false, short: 'Changed since your copy', long: 'This idea has changed since your last copy. Download a new copy to keep the latest version outside this browser.' };
+    return { ok: false, short: 'On this device only', long: 'Saved on this device only. No copy has been downloaded yet.' };
+  }
+
+  /* ================= editor state ================= */
+  let cur = null; // { idea, sel, region, undo, redo, addMode, audioURL, audioEl }
+  let saveTimer = null, saving = false;
+
+  async function openIdea(id, freshAnalysis) {
+    stopPlayback();
+    if (cur && cur.audioURL) URL.revokeObjectURL(cur.audioURL);
+    const idea = await store.get('ideas', id);
+    if (!idea) { notice('That idea could not be found.'); renderHome(); show('home'); return; }
+    Object.assign(idea, Object.assign(newIdea({}), idea));
+    SC.ensureSpans(idea.notes); // before any editing (migration normally did this already)
+    idea.lastOpenedAt = Date.now();
+    await store.put('ideas', idea);
+    const au = await store.get('audio', id);
+    cur = { idea, sel: null, region: null, undo: [], redo: [], addMode: false, audioURL: null, audioEl: null };
+    if (au) {
+      cur.audioURL = URL.createObjectURL(new Blob([au.buf], { type: au.mime || 'audio/wav' }));
+      const el = new Audio(); el.preload = 'auto'; el.src = cur.audioURL;
+      el.preservesPitch = true; el.mozPreservesPitch = true; el.webkitPreservesPitch = true;
+      cur.audioEl = el;
+    }
+    $('#title').value = idea.title;
+    $('#sens').value = idea.sensitivity;
+    $('#zoom').value = idea.view.zoom;
+    $('#spacing').value = idea.spacing;
+    $('#createdAt').textContent = fmtDate(idea.createdAt);
+    show('edit');
+    renderSaveState();
+    renderAll();
+    $('#rollScroll').scrollLeft = idea.view.scroll || 0;
+    if (freshAnalysis) await analyze('first');
+    // Never replace existing notes automatically: if an idea has notes but no completed analysis
+    // (for example its recording was missing and has since been put back), detect while keeping them.
+    else if (!idea.analyzedAt && !idea.analysisError) await analyze(idea.notes.length ? 'keep' : 'first');
+  }
+
+  async function decodeAudio(id) {
+    const au = await store.get('audio', id);
+    if (!au) throw new Error('missing');
+    const c = ctx();
+    const ab = await new Promise((res, rej) => {
+      const p = c.decodeAudioData(au.buf.slice(0), res, rej);
+      if (p && p.then) p.then(res, rej);
+    });
+    const ch = []; for (let i = 0; i < ab.numberOfChannels; i++) ch.push(ab.getChannelData(i));
+    return { mono: SC.mixToMono(ch), sr: ab.sampleRate, duration: ab.duration };
+  }
+
+  /* mode: 'first' (new idea), 'keep' (detect again, protecting corrections), 'fresh' (start over) */
+  async function analyze(mode) {
+    const idea = cur.idea;
+    const pr = $('#progress'); pr.hidden = false; $('#pfill').style.width = '0%';
+    try {
+      const a = await decodeAudio(idea.id);
+      const r = await SC.analyze(a.mono, a.sr, { sensitivity: +idea.sensitivity }, (p) => ($('#pfill').style.width = Math.round(p * 100) + '%'));
+      if (mode === 'keep' || mode === 'fresh') pushUndo();
+      if (mode === 'keep') idea.notes = SC.mergeKeepingEdits(r.notes, idea.notes, idea.cleared);
+      else { idea.notes = r.notes; idea.cleared = []; }
+      idea.line = r.line; idea.tuningCents = r.tuningCents; idea.driftCents = r.driftCents || 0; idea.duration = r.duration;
+      idea.analyzedAt = Date.now(); idea.analysisError = '';
+      cur.sel = null;
+    } catch (e) {
+      idea.analysisError = e && e.message === 'missing' ? 'missing' : 'decode';
+      if (!idea.notes.length) idea.analyzedAt = 0; // notes already found are kept and still count as analysed
+    }
+    pr.hidden = true;
+    changed();
+    renderAll();
+  }
+
+  const snap = () => JSON.stringify({ n: cur.idea.notes, c: cur.idea.cleared || [] });
+  function applySnap(t) { const o = JSON.parse(t); cur.idea.notes = o.n; cur.idea.cleared = o.c; }
+  function pushUndo() {
+    cur.undo.push(snap());
+    if (cur.undo.length > 150) cur.undo.shift();
+    cur.redo = [];
+  }
+  function changed() {
+    cur.idea.updatedAt = Date.now();
+    renderSaveState('saving');
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(saveNow, 350);
+  }
+  async function saveNow() {
+    clearTimeout(saveTimer);
+    if (!cur) return;
+    saving = true;
+    try {
+      cur.idea.view.scroll = $('#rollScroll').scrollLeft;
+      await store.put('ideas', cur.idea);
+      renderSaveState('saved');
+    } catch (e) {
+      renderSaveState('error');
+      notice('Song Catcher could not save the latest change on this device (' + (e && e.name) + '). Export a copy to be safe.', true);
+    }
+    saving = false;
+  }
+  function renderSaveState(state) {
+    if (!cur) return;
+    const s = $('#saveState');
+    if (state === 'saving') s.textContent = 'Saving…';
+    else if (state === 'error') s.textContent = 'Not saved';
+    else s.textContent = '✓ Saved on this device';
+    const st = exportStatus(cur.idea, !!cur.audioEl);
+    const e = $('#exportState');
+    e.textContent = st.long; e.className = 'export-state' + (st.ok ? '' : ' warn');
+  }
+
+  /* ================= derived guitar data ================= */
+  function octaveShift() {
+    const ms = cur.idea.notes.map((n) => n.midi);
+    const auto = SC.chooseOctaveShift(ms);
+    return cur.idea.octaveMode === 'auto' ? auto : +cur.idea.octaveMode;
+  }
+  function tabData() {
+    const k = octaveShift();
+    const notes = cur.idea.notes;
+    return { k, frets: SC.fingerTab(notes.map((n) => n.midi + 12 * k)) };
+  }
+
+  /* ================= rendering ================= */
+  const ROW = touchDevice ? 22 : 15; // taller note rows on touch screens, so fingers can hit them
+  const HIT = touchDevice ? 8 : 2;    // extra room around a note that still counts as touching it
+  let range = { lo: 48, hi: 72 };
+  function pitchRange() {
+    const ms = cur.idea.notes.map((n) => n.midi);
+    const off = cur.idea.tuningCents / 100;
+    if (cur.idea.line && $('#showLine').checked) for (const v of cur.idea.line.m) if (v != null) ms.push(Math.round(v - off));
+    if (!ms.length) return { lo: 48, hi: 72 };
+    let lo = Math.min.apply(null, ms) - 3, hi = Math.max.apply(null, ms) + 3;
+    if (hi - lo < 16) { const mid = (lo + hi) / 2; lo = Math.floor(mid - 8); hi = Math.ceil(mid + 8); }
+    return { lo: Math.max(0, lo), hi: Math.min(127, hi) };
+  }
+  const yOf = (m) => (range.hi - m) * ROW + ROW / 2;
+  const zoom = () => +cur.idea.view.zoom;
+  const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+
+  function renderAll() {
+    renderMsg();
+    range = pitchRange();
+    drawRoll(); drawRuler(); renderNoteBar(); renderTab(); renderAnaInfo(); updateTimeRead();
+  }
+  function renderMsg() {
+    const m = $('#analysisMsg');
+    if (!cur.audioEl) {
+      m.hidden = false;
+      m.textContent = 'The original recording for this idea is missing from this device. Your notes and corrections are still here. If you have a Song Catcher copy or backup that contains this idea, use “Restore a backup or copy” on the home screen to put the recording back.';
+    } else if (cur.idea.analysisError) {
+      m.hidden = false;
+      m.textContent = 'Your recording is saved, but this browser could not read the audio to find notes. You can still play and export it. Try converting the file to WAV or MP3 and importing it again.';
+    } else if (cur.idea.analyzedAt && !cur.idea.notes.length) {
+      m.hidden = false;
+      m.textContent = 'No clear notes were found. Your recording is saved. Try moving the detection slider toward “More notes” and detecting again, or record closer to the microphone.';
+    } else m.hidden = true;
+  }
+  function sizeCanvas(cv, w, h) {
+    const dpr = window.devicePixelRatio || 1;
+    cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+    cv.style.width = w + 'px'; cv.style.height = h + 'px';
+    const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    return g;
+  }
+  function rollWidth() {
+    const box = $('#rollScroll').clientWidth || 600;
+    return Math.min(30000, Math.max(box, (cur.idea.duration || 1) * zoom() + 60));
+  }
+  function drawRoll() {
+    const cv = $('#roll');
+    const w = rollWidth(), h = (range.hi - range.lo + 1) * ROW;
+    const g = sizeCanvas(cv, w, h);
+    const sharp = [1, 3, 6, 8, 10];
+    g.fillStyle = css('--roll-bg'); g.fillRect(0, 0, w, h);
+    for (let m = range.lo; m <= range.hi; m++) {
+      const y = yOf(m) - ROW / 2;
+      if (sharp.includes(((m % 12) + 12) % 12)) { g.fillStyle = css('--roll-sharp'); g.fillRect(0, y, w, ROW); }
+      if (m % 12 === 0) { g.fillStyle = css('--roll-grid'); g.fillRect(0, y + ROW - 1, w, 1); }
+    }
+    g.fillStyle = css('--roll-grid');
+    for (let s = 0; s * zoom() < w; s++) g.fillRect(s * zoom(), 0, 1, h);
+    if (cur.region) {
+      g.fillStyle = 'rgba(46,94,78,0.13)';
+      g.fillRect(cur.region.a * zoom(), 0, (cur.region.b - cur.region.a) * zoom(), h);
+    }
+    // sung pitch line (the expression layer)
+    const line = cur.idea.line;
+    if (line && $('#showLine').checked) {
+      g.strokeStyle = css('--line-pitch'); g.lineWidth = 1.6; g.beginPath();
+      let pen = false; const off = cur.idea.tuningCents / 100;
+      for (let i = 0; i < line.m.length; i++) {
+        const v = line.m[i];
+        if (v == null) { pen = false; continue; }
+        const x = (line.t0 + i * line.hop) * zoom(), y = yOf(v - off);
+        if (!pen) { g.moveTo(x, y); pen = true; } else g.lineTo(x, y);
+      }
+      g.stroke();
+    }
+    // notes
+    const acc = css('--accent'), chk = css('--checked');
+    for (const n of cur.idea.notes) {
+      const x = n.start * zoom(), nw = Math.max(3, (n.end - n.start) * zoom()), y = yOf(n.midi) - ROW / 2 + 1;
+      g.globalAlpha = n.edited ? 0.95 : (n.conf < 0.6 ? 0.55 : 0.85);
+      g.fillStyle = n.edited ? chk : acc;
+      roundRect(g, x, y, nw, ROW - 2, 4); g.fill();
+      g.globalAlpha = 1;
+      if (cur.sel === n.id) { g.strokeStyle = css('--ink'); g.lineWidth = 2.5; roundRect(g, x - 1, y - 1, nw + 2, ROW, 5); g.stroke(); }
+      if (nw > 26) { g.fillStyle = '#fff'; g.font = '600 10px system-ui, sans-serif'; g.fillText(SC.midiName(n.midi), x + 4, y + ROW - 5); }
+    }
+    // labels at the left edge of the visible area
+    const sl = $('#rollScroll').scrollLeft;
+    g.font = '10px system-ui, sans-serif';
+    for (let m = range.lo; m <= range.hi; m++) {
+      if (m % 12 !== 0 && m % 12 !== 7) continue;
+      g.fillStyle = css('--muted'); g.fillText(SC.midiName(m), sl + 3, yOf(m) + 4);
+    }
+    drawHeads(g, h);
+  }
+  function drawHeads(g, h) {
+    const cx = (cur.idea.view.cursor || 0) * zoom();
+    g.fillStyle = css('--ink'); g.globalAlpha = 0.5; g.fillRect(cx, 0, 1, h); g.globalAlpha = 1;
+    if (play.on) { g.fillStyle = css('--rec'); g.fillRect(play.t * zoom() - 1, 0, 2, h); }
+  }
+  function roundRect(g, x, y, w, h, r) {
+    r = Math.min(r, w / 2, h / 2);
+    g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r);
+    g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath();
+  }
+  function drawRuler() {
+    const cv = $('#ruler'); const w = rollWidth();
+    const g = sizeCanvas(cv, w, 24);
+    g.fillStyle = css('--card'); g.fillRect(0, 0, w, 24);
+    g.fillStyle = css('--line'); g.fillRect(0, 23, w, 1);
+    if (cur.region) { g.fillStyle = 'rgba(46,94,78,0.35)'; g.fillRect(cur.region.a * zoom(), 0, (cur.region.b - cur.region.a) * zoom(), 23); }
+    g.fillStyle = css('--muted'); g.font = '10px system-ui, sans-serif';
+    const step = zoom() < 70 ? 2 : 1;
+    for (let s = 0; s * zoom() < w; s += step) { g.fillRect(s * zoom(), 14, 1, 9); g.fillText(fmtClock(s), s * zoom() + 3, 12); }
+    const cx = (cur.idea.view.cursor || 0) * zoom();
+    g.fillStyle = css('--ink'); g.fillRect(cx - 1, 0, 2, 23);
+    if (play.on) { g.fillStyle = css('--rec'); g.fillRect(play.t * zoom() - 1, 0, 2, 23); }
+  }
+  const selNote = () => cur.idea.notes.find((n) => n.id === cur.sel) || null;
+  function renderNoteBar() {
+    const n = selNote();
+    $('#selInfo').textContent = n ? `${SC.midiName(n.midi)} · ${fmtTime(n.start)}–${fmtTime(n.end)} · ${n.edited ? 'checked by you' : 'detected'}` : (cur.addMode ? 'Tap an empty spot to add a note' : 'No note selected');
+    for (const b of document.querySelectorAll('#notebar button')) {
+      const a = b.dataset.act;
+      if (['up', 'down', 'octup', 'octdown', 'split', 'delete'].includes(a)) b.disabled = !n;
+      if (a === 'merge') b.disabled = !n || !nextNote(n);
+      if (a === 'undo') b.disabled = !cur.undo.length;
+      if (a === 'redo') b.disabled = !cur.redo.length;
+      if (a === 'check') b.disabled = !cur.idea.notes.some((x) => !x.edited);
+    }
+    $('#btnAdd').classList.toggle('on', cur.addMode);
+  }
+  function renderAnaInfo() {
+    const i = cur.idea;
+    const t = i.tuningCents;
+    let s = i.analyzedAt ? `${i.notes.length} notes. ` : '';
+    if (i.analyzedAt) s += Math.abs(t) < 8 ? 'Your singing was close to standard pitch. ' : `Your singing was about ${Math.abs(t)} cents ${t > 0 ? 'sharp' : 'flat'} overall; notes are adjusted for that. `;
+    if (i.analyzedAt && i.driftCents >= 25) s += `Your pitch drifted by about ${i.driftCents} cents over the recording (normal when singing without accompaniment); the notes follow the drift, so the melody stays in the key you started in. `;
+    s += 'Lighter notes are ones the app was less sure about. Detecting again keeps every note you checked exactly where you left it, and never brings back a note you deleted.';
+    $('#anaInfo').textContent = s;
+  }
+
+  /* ---------- tab and fretboard ---------- */
+  function renderTab() {
+    const notes = cur.idea.notes;
+    const { k, frets } = tabData();
+    const auto = SC.chooseOctaveShift(notes.map((n) => n.midi));
+    const sel = $('#octave');
+    const lbl = (v) => v === 0 ? 'as sung' : `${Math.abs(v)} octave${Math.abs(v) > 1 ? 's' : ''} ${v > 0 ? 'higher' : 'lower'}`;
+    sel.innerHTML = '';
+    const oa = document.createElement('option'); oa.value = 'auto'; oa.textContent = `Automatic (${lbl(auto)})`; sel.appendChild(oa);
+    for (const v of [0, 1, -1, 2, -2]) { const o = document.createElement('option'); o.value = String(v); o.textContent = lbl(v).replace(/^./, (c) => c.toUpperCase()); sel.appendChild(o); }
+    sel.value = cur.idea.octaveMode;
+    const out = frets.filter((p) => !p).length;
+    let note = 'Standard tuning (E A D G B E), no capo. ';
+    note += k === 0 ? 'The guitar plays the notes at the pitch you sang them. ' : `The guitar plays ${lbl(k)} than you sang, to fit the guitar’s range. `;
+    if (out) note += `${out} note${out > 1 ? 's are' : ' is'} outside the first 15 frets and shown as ?. `;
+    note += 'Fingerings are suggestions that keep your hand moving as little as possible.';
+    $('#tabNote').textContent = notes.length ? note : '';
+    const svg = $('#tab');
+    const even = cur.idea.spacing === 'even';
+    const colW = 34, left = 22, top = 30, gap = 16;
+    const xs = notes.map((n, i) => even ? left + 14 + i * colW : left + 14 + n.start * zoom());
+    const w = Math.max(320, (xs.length ? xs[xs.length - 1] : 0) + 40);
+    const h = top + gap * 5 + 26;
+    const ink = css('--ink'), muted = css('--muted'), card = css('--card'), accent = css('--accent'), line = css('--line');
+    let s = '';
+    const labels = ['e', 'B', 'G', 'D', 'A', 'E'];
+    for (let r = 0; r < 6; r++) {
+      const y = top + r * gap;
+      s += `<line x1="${left}" y1="${y}" x2="${w - 8}" y2="${y}" stroke="${muted}" stroke-width="1"/>`;
+      s += `<text x="4" y="${y + 4}" font-size="12" fill="${muted}" font-family="ui-monospace,monospace">${labels[r]}</text>`;
+    }
+    notes.forEach((n, i) => {
+      const x = xs[i], p = frets[i];
+      const isSel = n.id === cur.sel || n.id === play.noteId;
+      if (isSel) s += `<rect x="${x - 13}" y="4" width="26" height="${h - 8}" rx="5" fill="${accent}" opacity="0.18"/>`;
+      s += `<text x="${x}" y="17" font-size="10" text-anchor="middle" fill="${muted}">${SC.midiName(n.midi)}</text>`;
+      if (p) {
+        const y = top + (5 - p.s) * gap;
+        s += `<rect x="${x - 9}" y="${y - 8}" width="18" height="16" fill="${card}"/>`;
+        s += `<text x="${x}" y="${y + 4}" font-size="13" font-weight="700" text-anchor="middle" fill="${ink}" font-family="ui-monospace,monospace">${p.f}</text>`;
+      } else {
+        s += `<text x="${x}" y="${top + 4}" font-size="13" font-weight="700" text-anchor="middle" fill="${css('--rec')}">?</text>`;
+      }
+      s += `<rect data-i="${i}" x="${x - 14}" y="0" width="28" height="${h}" fill="transparent" style="cursor:pointer"/>`;
+    });
+    s += `<line x1="${left}" y1="${top}" x2="${left}" y2="${top + gap * 5}" stroke="${line}" stroke-width="2"/>`;
+    svg.setAttribute('width', w); svg.setAttribute('height', h); svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+    svg.innerHTML = s;
+    renderFret(frets);
+    $('#noteText').textContent = notes.length ? 'Notes: ' + notes.map((n) => SC.midiName(n.midi)).join(' ') : '';
+  }
+  function renderFret(frets) {
+    const svg = $('#fret');
+    const fw = 46, nut = 34, top = 18, gap = 16, frets_n = 15;
+    const w = nut + fw * frets_n + 10, h = top + gap * 5 + 26;
+    const muted = css('--muted'), ink = css('--ink'), accent = css('--accent'), line = css('--line'), checked = css('--checked');
+    const fx = (f) => (f === 0 ? nut - 14 : nut + (f - 0.5) * fw);
+    let s = `<rect x="${nut}" y="${top - 4}" width="${fw * frets_n}" height="${gap * 5 + 8}" fill="${css('--roll-sharp')}" rx="3"/>`;
+    for (let f = 0; f <= frets_n; f++) s += `<line x1="${nut + f * fw}" y1="${top - 4}" x2="${nut + f * fw}" y2="${top + gap * 5 + 4}" stroke="${f === 0 ? ink : line}" stroke-width="${f === 0 ? 4 : 1.5}"/>`;
+    for (const f of [3, 5, 7, 9, 12, 15]) s += `<text x="${nut + (f - 0.5) * fw}" y="${top + gap * 5 + 20}" font-size="10" text-anchor="middle" fill="${muted}">${f}</text>`;
+    for (let r = 0; r < 6; r++) s += `<line x1="${nut}" y1="${top + r * gap}" x2="${nut + fw * frets_n}" y2="${top + r * gap}" stroke="${muted}" stroke-width="${0.8 + (r * 0.25)}"/>`;
+    const used = new Set();
+    frets.forEach((p) => { if (p) used.add(p.s + ':' + p.f); });
+    for (const k of used) { const [st, f] = k.split(':').map(Number); s += `<circle cx="${fx(f)}" cy="${top + (5 - st) * gap}" r="5" fill="${accent}" opacity="0.28"/>`; }
+    const focusId = play.noteId || cur.sel;
+    const idx = cur.idea.notes.findIndex((n) => n.id === focusId);
+    if (idx >= 0 && frets[idx]) {
+      const p = frets[idx], n = cur.idea.notes[idx];
+      s += `<circle cx="${fx(p.f)}" cy="${top + (5 - p.s) * gap}" r="9" fill="${n.edited ? checked : accent}"/>`;
+      s += `<text x="${fx(p.f)}" y="${top + (5 - p.s) * gap + 3.5}" font-size="9" font-weight="700" text-anchor="middle" fill="#fff">${SC.pitchClass(n.midi)}</text>`;
+    }
+    svg.setAttribute('width', w); svg.setAttribute('height', h); svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+    svg.innerHTML = s;
+  }
+
+  /* ================= editing ================= */
+  function sortNotes() { cur.idea.notes.sort((a, b) => a.start - b.start); }
+  function nextNote(n) { const ns = cur.idea.notes; const i = ns.indexOf(n); return i >= 0 ? ns[i + 1] || null : null; }
+  function select(id, audition) {
+    cur.sel = id; cur.addMode = false;
+    const n = selNote();
+    if (n && audition && !play.on) blip(n.midi);
+    drawRoll(); renderNoteBar(); renderTab();
+  }
+  function act(a) {
+    const ns = cur.idea.notes, n = selNote();
+    const edit = (fn) => { pushUndo(); fn(); sortNotes(); changed(); renderAll(); };
+    switch (a) {
+      case 'up': case 'down': case 'octup': case 'octdown':
+        if (!n) return;
+        edit(() => { n.midi = Math.max(0, Math.min(127, n.midi + { up: 1, down: -1, octup: 12, octdown: -12 }[a])); n.edited = true; });
+        blip(n.midi); break;
+      case 'delete':
+        if (!n) return;
+        edit(() => {
+          const i = ns.indexOf(n); ns.splice(i, 1);
+          (cur.idea.cleared = cur.idea.cleared || []).push(SC.protectedSpan(n)); // detecting again must not bring it back
+          cur.sel = (ns[i] || ns[i - 1] || {}).id || null;
+        });
+        break;
+      case 'split': {
+        if (!n) return;
+        let t = cur.idea.view.cursor;
+        if (!(t > n.start + 0.03 && t < n.end - 0.03)) t = (n.start + n.end) / 2;
+        edit(() => {
+          const b = Object.assign({}, n, { id: uid('n'), start: +t.toFixed(3), edited: true });
+          n.end = +t.toFixed(3); n.edited = true;
+          ns.splice(ns.indexOf(n) + 1, 0, b);
+        });
+        break;
+      }
+      case 'merge': {
+        const nx = n && nextNote(n);
+        if (!nx) return;
+        edit(() => {
+          const longer = (nx.end - nx.start) > (n.end - n.start) ? nx : n;
+          const a = SC.protectedSpan(n), b = SC.protectedSpan(nx);
+          n.midi = longer.midi; n.end = Math.max(n.end, nx.end); n.edited = true; n.span = [Math.min(a[0], b[0]), Math.max(a[1], b[1])];
+          ns.splice(ns.indexOf(nx), 1);
+        });
+        break;
+      }
+      case 'add': cur.addMode = !cur.addMode; cur.sel = null; drawRoll(); renderNoteBar(); break;
+      case 'check': edit(() => ns.forEach((x) => (x.edited = true))); break;
+      case 'undo': if (cur.undo.length) { cur.redo.push(snap()); applySnap(cur.undo.pop()); cur.sel = null; changed(); renderAll(); } break;
+      case 'redo': if (cur.redo.length) { cur.undo.push(snap()); applySnap(cur.redo.pop()); cur.sel = null; changed(); renderAll(); } break;
+    }
+  }
+  function addNoteAt(t, midi) {
+    const ns = cur.idea.notes;
+    const after = ns.find((x) => x.start > t);
+    const end = Math.min(t + 0.3, after ? after.start : cur.idea.duration || t + 0.3);
+    if (end - t < 0.04) { notice('There is no room for a new note there. Shorten a neighbouring note first.'); return; }
+    pushUndo();
+    const n = { id: uid('n'), start: +t.toFixed(3), end: +end.toFixed(3), span: [+t.toFixed(3), +end.toFixed(3)], midi, cents: 0, conf: 1, edited: true };
+    ns.push(n); sortNotes(); cur.sel = n.id; cur.addMode = false; changed(); renderAll(); blip(midi);
+  }
+
+  /* ---------- pointer handling on the note grid ---------- */
+  function setupRoll() {
+    const cv = $('#roll'), sc = $('#rollScroll');
+    let drag = null;
+    const pos = (e) => { const r = cv.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+    // Finds the note under the finger or pointer; when touch areas overlap, the nearest note wins.
+    const hit = (p) => {
+      let best = null, bestD = Infinity;
+      for (const n of cur.idea.notes) {
+        const x0 = n.start * zoom(), x1 = Math.max(x0 + 3, n.end * zoom()), y0 = yOf(n.midi) - ROW / 2;
+        if (p.y >= y0 - HIT && p.y <= y0 + ROW + HIT && p.x >= x0 - 6 - HIT && p.x <= x1 + 6 + HIT) {
+          const dx = p.x < x0 ? x0 - p.x : p.x > x1 ? p.x - x1 : 0;
+          const dy = p.y < y0 ? y0 - p.y : p.y > y0 + ROW ? p.y - y0 - ROW : 0;
+          const d = dx + dy;
+          if (d < bestD) {
+            const edge = touchDevice ? ((x1 - x0) > 40 ? 14 : 5) : ((x1 - x0) > 18 ? 7 : 3);
+            best = { n, part: p.x < x0 + edge ? 'start' : p.x > x1 - edge ? 'end' : 'body' };
+            bestD = d;
+          }
+        }
+      }
+      return best;
+    };
+    cv.addEventListener('pointerdown', (e) => {
+      const p = pos(e);
+      const t = Math.max(0, p.x / zoom());
+      const h = hit(p);
+      cv.setPointerCapture(e.pointerId);
+      if (h) {
+        cur.idea.view.cursor = t;
+        const wasSel = cur.sel === h.n.id;
+        select(h.n.id, !wasSel);
+        drawRuler();
+        drag = { mode: h.part, n: h.n, x: p.x, y: p.y, orig: { start: h.n.start, end: h.n.end, midi: h.n.midi }, moved: false };
+      } else if (cur.addMode) {
+        addNoteAt(t, Math.round(range.hi - (p.y - ROW / 2) / ROW));
+        drag = null;
+      } else {
+        drag = { mode: 'pan', x: e.clientX, y: e.clientY, sl: sc.scrollLeft, st: sc.scrollTop, moved: false, t };
+      }
+    });
+    cv.addEventListener('pointermove', (e) => {
+      const p = pos(e);
+      if (!drag) {
+        const h = hit(p);
+        cv.style.cursor = h ? (h.part === 'body' ? 'ns-resize' : 'ew-resize') : (cur.addMode ? 'copy' : 'default');
+        return;
+      }
+      if (drag.mode === 'pan') {
+        const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+        if (Math.abs(dx) + Math.abs(dy) > 4) drag.moved = true;
+        sc.scrollLeft = drag.sl - dx; sc.scrollTop = drag.st - dy;
+        return;
+      }
+      const n = drag.n;
+      if (!drag.moved && Math.abs(p.x - drag.x) + Math.abs(p.y - drag.y) < 4) return;
+      if (!drag.moved) { pushUndo(); drag.moved = true; }
+      if (drag.mode === 'body') {
+        const nm = Math.max(0, Math.min(127, drag.orig.midi + Math.round((drag.y - p.y) / ROW)));
+        if (nm !== n.midi) { n.midi = nm; blip(nm); }
+      } else {
+        const t = Math.max(0, Math.min(cur.idea.duration || 1e9, p.x / zoom()));
+        const ns = cur.idea.notes, i = ns.indexOf(n);
+        if (drag.mode === 'start') {
+          const lo = i > 0 ? ns[i - 1].end : 0;
+          n.start = +Math.min(n.end - 0.03, Math.max(lo, t)).toFixed(3);
+        } else {
+          const hi = ns[i + 1] ? ns[i + 1].start : (cur.idea.duration || 1e9);
+          n.end = +Math.max(n.start + 0.03, Math.min(hi, t)).toFixed(3);
+        }
+      }
+      n.edited = true;
+      drawRoll(); renderNoteBar();
+    });
+    const end = () => {
+      if (drag && drag.mode === 'pan' && !drag.moved) {
+        cur.idea.view.cursor = drag.t; cur.sel = null; drawRoll(); drawRuler(); renderNoteBar(); renderTab(); updateTimeRead(); changed();
+      } else if (drag && drag.moved && drag.mode !== 'pan') { sortNotes(); changed(); renderAll(); }
+      else if (drag && drag.mode === 'pan') changed();
+      drag = null;
+    };
+    cv.addEventListener('pointerup', end);
+    cv.addEventListener('pointercancel', end);
+    cv.addEventListener('dblclick', (e) => {
+      const p = pos(e);
+      if (!hit(p)) addNoteAt(Math.max(0, p.x / zoom()), Math.round(range.hi - (p.y - ROW / 2) / ROW));
+    });
+    sc.addEventListener('scroll', () => { drawRoll(); }, { passive: true });
+
+    // time strip: tap to place the cursor, drag to select a phrase
+    const ru = $('#ruler');
+    let rd = null;
+    ru.addEventListener('pointerdown', (e) => {
+      ru.setPointerCapture(e.pointerId);
+      const t = Math.max(0, (e.clientX - ru.getBoundingClientRect().left) / zoom());
+      rd = { t0: t };
+    });
+    ru.addEventListener('pointermove', (e) => {
+      if (!rd) return;
+      const t = Math.max(0, Math.min(cur.idea.duration, (e.clientX - ru.getBoundingClientRect().left) / zoom()));
+      if (Math.abs(t - rd.t0) * zoom() > 5) { cur.region = { a: Math.min(rd.t0, t), b: Math.max(rd.t0, t) }; drawRuler(); drawRoll(); updateTimeRead(); }
+    });
+    const rend = (e) => {
+      if (!rd) return;
+      const t = Math.max(0, Math.min(cur.idea.duration, (e.clientX - ru.getBoundingClientRect().left) / zoom()));
+      if (Math.abs(t - rd.t0) * zoom() <= 5) { cur.region = null; cur.idea.view.cursor = t; }
+      else cur.idea.view.cursor = cur.region.a;
+      rd = null; drawRuler(); drawRoll(); updateTimeRead();
+    };
+    ru.addEventListener('pointerup', rend);
+    ru.addEventListener('pointercancel', () => (rd = null));
+
+    $('#tab').addEventListener('click', (e) => {
+      const i = e.target.getAttribute && e.target.getAttribute('data-i');
+      if (i == null) return;
+      const n = cur.idea.notes[+i];
+      cur.idea.view.cursor = n.start;
+      select(n.id, true);
+      const x = n.start * zoom();
+      if (x < sc.scrollLeft || x > sc.scrollLeft + sc.clientWidth - 40) sc.scrollLeft = x - 60;
+      drawRuler();
+    });
+  }
+  function updateTimeRead() {
+    if (!cur) return;
+    const r = cur.region;
+    $('#timeRead').textContent = (play.on ? fmtTime(play.t) : fmtTime(cur.idea.view.cursor)) + ' / ' + fmtTime(cur.idea.duration) + (r ? `  (selection ${fmtTime(r.a)}–${fmtTime(r.b)})` : '');
+  }
+
+  /* ================= playback ================= */
+  const play = { on: false, mode: '', t: 0, oscs: [], raf: 0, noteId: null };
+  function voiceNote(c, midi, when, dur, gainV) {
+    const f = 440 * Math.pow(2, (midi - 69) / 12);
+    const g = c.createGain(); g.gain.value = 0;
+    const lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 2600;
+    const o1 = c.createOscillator(); o1.type = 'triangle'; o1.frequency.value = f;
+    const o2 = c.createOscillator(); o2.type = 'sine'; o2.frequency.value = f * 2;
+    const g2 = c.createGain(); g2.gain.value = 0.18;
+    o1.connect(g); o2.connect(g2); g2.connect(g); g.connect(lp); lp.connect(c.destination);
+    const peak = gainV || 0.22, end = when + Math.max(0.05, dur);
+    g.gain.setValueAtTime(0, when);
+    g.gain.linearRampToValueAtTime(peak, when + 0.012);
+    g.gain.setValueAtTime(peak, Math.max(when + 0.013, end - 0.03));
+    g.gain.linearRampToValueAtTime(0, end + 0.05);
+    o1.start(when); o2.start(when); o1.stop(end + 0.08); o2.stop(end + 0.08);
+    return [o1, o2];
+  }
+  function blip(midi) { try { if (!Rec.active) audioSession('playback'); const c = ctx(); voiceNote(c, midi, c.currentTime + 0.01, 0.32, 0.2); } catch (e) {} }
+
+  async function startPlayback(mode) {
+    if (!cur) return;
+    stopPlayback();
+    audioSession('playback');
+    const c = ctx();
+    const resumed = c.resume().catch(() => {}); // not awaited yet: the recording must start inside the tap (iPhone)
+    const dur = cur.idea.duration || (cur.audioEl ? cur.audioEl.duration : 0) || 0;
+    const r = cur.region;
+    let from = r ? r.a : cur.idea.view.cursor || 0;
+    if (from >= dur - 0.05) from = 0;
+    const to = r ? r.b : dur;
+    const speed = +$('#speed').value;
+    const wantOrig = mode !== 'notes' && cur.audioEl;
+    const wantNotes = mode !== 'orig';
+    Object.assign(play, { on: true, mode, from, to, speed, t: from, oscs: [], startCtx: 0 });
+    if (wantOrig) {
+      const el = cur.audioEl;
+      el.playbackRate = speed; el.volume = mode === 'both' ? 0.75 : 1;
+      let started;
+      try { el.currentTime = from; started = el.play(); } catch (e) { started = Promise.reject(e); }
+      try { await started; } catch (e) { notice('This browser could not play the recording (' + errName(e) + '). Tap play again.'); stopPlayback(); return; }
+      if (!play.on) { el.pause(); return; }
+    }
+    await resumed;
+    if (!play.on) return;
+    if (wantNotes) {
+      const base = c.currentTime + 0.04;
+      const offset = wantOrig ? cur.audioEl.currentTime - from : 0;
+      play.startCtx = base - offset / speed;
+      for (const n of cur.idea.notes) {
+        if (n.end <= from || n.start >= to) continue;
+        const s = Math.max(n.start, from), e = Math.min(n.end, to);
+        const when = play.startCtx + (s - from) / speed;
+        if (when + (e - s) / speed < c.currentTime) continue;
+        play.oscs.push(...voiceNote(c, n.midi, Math.max(c.currentTime, when), (e - s) / speed, mode === 'both' ? 0.16 : 0.22));
+      }
+    } else play.startCtx = c.currentTime;
+    const loopFn = () => {
+      if (!play.on) return;
+      play.t = wantOrig ? cur.audioEl.currentTime : play.from + (c.currentTime - play.startCtx) * play.speed;
+      const n = cur.idea.notes.find((x) => play.t >= x.start && play.t < x.end);
+      const nid = n ? n.id : null;
+      if (nid !== play.noteId) { play.noteId = nid; renderTab(); }
+      drawRoll(); drawRuler(); updateTimeRead();
+      const sc = $('#rollScroll'), x = play.t * zoom();
+      if (x > sc.scrollLeft + sc.clientWidth - 40 || x < sc.scrollLeft) sc.scrollLeft = x - 40;
+      if (play.t >= play.to - 0.01 || (wantOrig && cur.audioEl.ended)) {
+        if ($('#loop').checked && cur.region) { startPlayback(mode); return; }
+        stopPlayback(); return;
+      }
+      play.raf = requestAnimationFrame(loopFn);
+    };
+    play.raf = requestAnimationFrame(loopFn);
+  }
+  function stopPlayback() {
+    cancelAnimationFrame(play.raf);
+    for (const o of play.oscs) { try { o.stop(); } catch (e) {} }
+    play.oscs = [];
+    if (cur && cur.audioEl) { try { cur.audioEl.pause(); } catch (e) {} }
+    const was = play.on;
+    play.on = false; play.noteId = null;
+    if (was && cur) { drawRoll(); drawRuler(); renderTab(); updateTimeRead(); }
+  }
+
+  /* ================= exports ================= */
+  async function exportAudio() {
+    const au = await store.get('audio', cur.idea.id);
+    if (!au) { notice('The original recording is missing.'); return; }
+    deliver(new Blob([au.buf], { type: au.mime || 'application/octet-stream' }), au.name || safeName(cur.idea.title) + '.wav');
+  }
+  function exportMidi() {
+    if (!cur.idea.notes.length) { notice('There are no notes to export yet.'); return; }
+    deliver(new Blob([SC.midiFile(cur.idea.notes, 0)], { type: 'audio/midi' }), safeName(cur.idea.title) + '.mid');
+  }
+  function exportTab() {
+    if (!cur.idea.notes.length) { notice('There are no notes to export yet.'); return; }
+    const { k, frets } = tabData();
+    const txt = cur.idea.title + '\n' + SC.textTab(cur.idea.notes, frets, k);
+    deliver(new Blob([txt], { type: 'text/plain' }), safeName(cur.idea.title) + ' - tab.txt');
+  }
+  async function deleteIdea() {
+    if (!confirm(`Delete “${cur.idea.title}” from this browser? This removes the recording and notes from Song Catcher. Any copies you exported are not affected.`)) return;
+    stopPlayback();
+    const id = cur.idea.id;
+    await txn(['ideas', 'audio'], (t) => { t.objectStore('ideas').delete(id); t.objectStore('audio').delete(id); });
+    cur = null;
+    await renderHome(); show('home');
+  }
+
+  /* ================= wiring ================= */
+  function wire() {
+    $('#ver').textContent = VERSION;
+    $('#goHome').onclick = async () => { if (Rec.active) return; stopPlayback(); await saveNow(); cur = null; await renderHome(); show('home'); };
+    $('#btnRecord').onclick = startRecording;
+    $('#btnStop').onclick = () => stopRecording('user');
+    $('#fileAudio').onchange = (e) => { importAudio(e.target.files[0]); e.target.value = ''; };
+    $('#fileRestore').onchange = (e) => { restoreFile(e.target.files[0]); e.target.value = ''; };
+    $('#btnBackup').onclick = exportBackup;
+    $('#title').oninput = (e) => { cur.idea.title = e.target.value || 'Song idea'; changed(); };
+    $('#pOrig').onclick = () => startPlayback('orig');
+    $('#pNotes').onclick = () => startPlayback('notes');
+    $('#pBoth').onclick = () => startPlayback('both');
+    $('#pStop').onclick = stopPlayback;
+    $('#showLine').onchange = () => renderAll();
+    $('#zoom').oninput = (e) => { cur.idea.view.zoom = +e.target.value; renderAll(); changed(); };
+    $('#octave').onchange = (e) => { cur.idea.octaveMode = e.target.value; renderTab(); changed(); };
+    $('#spacing').onchange = (e) => { cur.idea.spacing = e.target.value; renderTab(); changed(); };
+    $('#sens').onchange = (e) => { cur.idea.sensitivity = +e.target.value; changed(); };
+    $('#btnReanalyze').onclick = () => analyze('keep');
+    $('#btnStartOver').onclick = () => {
+      if (confirm('Start over? This detects the notes from scratch and discards every correction you made to this idea\u2019s notes. Your recording is not touched, and Undo can bring your corrections back.')) analyze('fresh');
+    };
+    $('#fileCheck').onchange = (e) => { checkFile(e.target.files[0]); e.target.value = ''; };
+    $('#xCopy').onclick = exportCopy;
+    $('#xAudio').onclick = exportAudio;
+    $('#xMidi').onclick = exportMidi;
+    $('#xTab').onclick = exportTab;
+    $('#btnDelete').onclick = deleteIdea;
+    for (const b of document.querySelectorAll('#notebar button')) b.onclick = () => act(b.dataset.act);
+    document.addEventListener('keydown', (e) => {
+      if (!cur || $('#edit').hidden) return;
+      if (e.target.matches('input, select, textarea')) return;
+      const k = e.key.toLowerCase(), mod = e.ctrlKey || e.metaKey;
+      if (mod && k === 'z' && !e.shiftKey) { e.preventDefault(); act('undo'); }
+      else if (mod && (k === 'y' || (k === 'z' && e.shiftKey))) { e.preventDefault(); act('redo'); }
+      else if (k === 'arrowup') { e.preventDefault(); act(e.shiftKey ? 'octup' : 'up'); }
+      else if (k === 'arrowdown') { e.preventDefault(); act(e.shiftKey ? 'octdown' : 'down'); }
+      else if (k === 'delete' || k === 'backspace') { e.preventDefault(); act('delete'); }
+      else if (k === 's' && !mod) act('split');
+      else if (k === 'm' && !mod) act('merge');
+      else if (k === 'arrowright' || k === 'arrowleft') {
+        e.preventDefault();
+        const ns = cur.idea.notes; if (!ns.length) return;
+        let i = ns.findIndex((n) => n.id === cur.sel);
+        i = i < 0 ? 0 : Math.max(0, Math.min(ns.length - 1, i + (k === 'arrowright' ? 1 : -1)));
+        cur.idea.view.cursor = ns[i].start; select(ns[i].id, true); drawRuler();
+      } else if (k === ' ') { e.preventDefault(); play.on ? stopPlayback() : startPlayback('both'); }
+    });
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveNow(); });
+    window.addEventListener('pagehide', () => saveNow());
+    window.addEventListener('resize', () => { if (cur && !$('#edit').hidden) renderAll(); });
+    setupRoll();
+  }
+
+  /* Brings ideas saved by earlier versions up to date, before anything can be edited:
+     check values, protected spans for older notes, and the newer fingerprint. */
+  async function migrate() {
+    for (const old of await store.all('ideas')) {
+      const i = Object.assign(newIdea({}), JSON.parse(JSON.stringify(old)));
+      let dirty = Object.keys(i).length !== Object.keys(old).length;
+      if (i.audioCrc == null) {
+        const au = await store.get('audio', i.id);
+        if (au) { i.audioCrc = SC.crc32(new Uint8Array(au.buf)); i.audioSize = au.buf.byteLength; dirty = true; }
+      }
+      if (SC.ensureSpans(i.notes)) dirty = true; // notes from version 0.1.0
+      if ((old.keySchema || 0) < KEY_SCHEMA) { // read from the stored record: new ideas default to the current version
+        if (old.lastExportedAt && !i.exportRequestedAt) {
+          // version 0.1.0 export record
+          i.exportRequestedAt = old.lastExportedAt;
+          i.exportRequestedKey = old.exportedVersion === old.updatedAt ? contentKey(i) : '';
+        } else {
+          // version 0.2.0 marks: keep them only if they matched this idea exactly as it stands
+          const v2 = contentKeyV2(i), now = contentKey(i);
+          i.verifiedKey = i.verifiedKey && i.verifiedKey === v2 ? now : '';
+          i.exportRequestedKey = i.exportRequestedKey && i.exportRequestedKey === v2 ? now : '';
+        }
+        i.keySchema = KEY_SCHEMA;
+        dirty = true;
+      }
+      if ('lastExportedAt' in i) { delete i.lastExportedAt; delete i.exportedVersion; dirty = true; }
+      if (dirty) await store.put('ideas', i);
+    }
+  }
+
+  async function boot() {
+    wire();
+    try { await openDB(); } catch (e) {
+      notice('This browser is not letting Song Catcher store anything (private browsing can cause this). Recordings cannot be saved here.', true);
+      return;
+    }
+    try { await migrate(); } catch (e) {}
+    await renderHome();
+    show('home');
+    if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
+      navigator.serviceWorker.register('sw.js').catch(() => {});
+    }
+  }
+  window.SongCatcher = {
+    get cur() { return cur; }, get rec() { return Rec; }, get rescues() { return rescues; }, get audio() { return actx; }, get rowHeight() { return ROW; }, act, startPlayback, stopPlayback, contentKey, exportStatus,
+    // where a note sits on screen (used by automated tests)
+    noteBox(i) { const n = cur.idea.notes[i]; const r = $('#roll').getBoundingClientRect(); return { x0: r.left + n.start * zoom(), x1: r.left + n.end * zoom(), y: r.top + yOf(n.midi) }; },
+  };
+  boot();
+})();
