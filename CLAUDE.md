@@ -48,6 +48,8 @@ npm test                         # everything: unit + browser tests (serves song
 npm run test:unit                # unit tests only, no browser needed
 ```
 
+`npm test` ends with "EVERYTHING PASSED" or "SOME TESTS FAILED" and exits non-zero on any failure or crash. Playwright is pinned to 1.56.1 because Claude Code cloud containers ship the matching Chromium in `/opt/pw-browsers`; a newer Playwright would look for a browser that isn't there.
+
 Current results (v0.4.0), all passing, 187 checks: unit tests `test-detect` 11, `test-merge` 10, `test-legacy` 12, `test-voice` 13 (drift, octave misreads, repeated notes; v0.3.0 fails six of these); browser tests `e2e.js` 26 (original flow), `e2e-v2.js` 48 (review-1 fixes and the full record → correct → reopen → export → check → restore-into-an-empty-library round trip, audio byte-identical), `e2e-v3.js` 48 (review-2 fixes), `e2e-v4.js` 19 (interruptions, drift in the app, iPhone emulation: Home Screen advice, touch rows, share sheet); the app also opens from a local file. None of this replaces testing on a real iPhone with a real voice.
 
 When you change behaviour, add or update a test, and run the whole suite before delivering.

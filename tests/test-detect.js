@@ -46,4 +46,5 @@ async function check(label, x, expect, extra) {
   const long = voice(Array.from({ length: 60 }, (_, i) => s(55 + (i % 8), 0.5)));
   const t0 = Date.now(); await SC.analyze(long, SR, {}); console.log(`Speed: ${(long.length / SR).toFixed(0)} s of audio analysed in ${Date.now() - t0} ms`);
   console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
-})();
+  process.exit(fails ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(2); });
