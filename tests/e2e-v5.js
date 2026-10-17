@@ -50,6 +50,7 @@ async function open(browser, opts, init) {
 }
 // scrolls the grid to show note i and returns where it is on screen
 const showNote = (page, i) => page.evaluate((i) => {
+  document.querySelector('.roll-wrap').scrollIntoView({ block: 'center' });
   const sc = document.querySelector('#rollScroll'), n = SongCatcher.cur.idea.notes[i], z = SongCatcher.cur.idea.view.zoom;
   sc.scrollLeft = n.start * z - 40;
   const r = document.querySelector('#roll').getBoundingClientRect();
@@ -136,10 +137,12 @@ const showNote = (page, i) => page.evaluate((i) => {
   await page.evaluate(() => navigator.serviceWorker.ready);
   await page.reload(); await page.waitForSelector('#home:not([hidden])');
   ok(await page.evaluate(() => !!navigator.serviceWorker.controller), 'The offline copy is in place after the first visit');
-  const cached = await page.evaluate(async () => { const c = await caches.open('song-catcher-0.5.0'); const ks = await c.keys(); const rs = await Promise.all(ks.map((k) => c.match(k))); return { n: ks.length, allOk: rs.every((r) => r && r.ok) }; });
-  ok(cached.n === 10 && cached.allOk, `All 10 app files are kept, and only working copies (${cached.n} files)`);
+  const cacheName = 'song-catcher-' + (await page.textContent('#ver'));
+  const cached = await page.evaluate(async (name) => { const c = await caches.open(name); const ks = await c.keys(); const rs = await Promise.all(ks.map((k) => c.match(k))); return { n: ks.length, allOk: rs.every((r) => r && r.ok) }; }, cacheName);
+  const appFiles = (fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8').match(/const FILES = \[([^\]]*)\]/)[1].match(/'[^']*'/g) || []).length;
+  ok(cached.n === appFiles && cached.allOk, `All ${appFiles} app files are kept, and only working copies (${cached.n} files)`);
   await page.evaluate(() => fetch('no-such-file.png').catch(() => null));
-  ok(!(await page.evaluate(async () => !!(await (await caches.open('song-catcher-0.5.0')).match('no-such-file.png')))), 'An error page is never kept in place of a file');
+  ok(!(await page.evaluate(async (name) => !!(await (await caches.open(name)).match('no-such-file.png')), cacheName)), 'An error page is never kept in place of a file');
   hang = true;
   let t0 = Date.now();
   page.reload({ timeout: 20000 }).catch(() => {});
@@ -167,7 +170,7 @@ const showNote = (page, i) => page.evaluate((i) => {
   const id = await page.evaluate(() => SongCatcher.cur.idea.id);
   const crcBefore = await page.evaluate(() => SongCatcher.cur.idea.audioCrc);
   await page.evaluate((id) => new Promise((res, rej) => {
-    const rq = indexedDB.open('song-catcher', 1);
+    const rq = indexedDB.open('song-catcher');
     rq.onsuccess = () => {
       const t = rq.result.transaction('audio', 'readwrite'), s = t.objectStore('audio');
       s.get(id).onsuccess = (e) => { const a = e.target.result; const u = new Uint8Array(a.buf.slice(0)); u[5000] ^= 0x55; a.buf = u.buffer; s.put(a, id); };
@@ -178,7 +181,7 @@ const showNote = (page, i) => page.evaluate((i) => {
   await page.waitForFunction(() => /may be damaged/.test(document.querySelector('#notice').textContent));
   const t5 = await noticeText(page);
   ok(/may be damaged/.test(t5) && /Restore a backup or copy/.test(t5), 'Exporting a copy says the stored recording may be damaged: "' + t5.slice(0, 120) + '…"');
-  const after = await page.evaluate((id) => new Promise((res) => { const rq = indexedDB.open('song-catcher', 1); rq.onsuccess = () => { rq.result.transaction('ideas').objectStore('ideas').get(id).onsuccess = (e) => res(e.target.result); }; }), id);
+  const after = await page.evaluate((id) => new Promise((res) => { const rq = indexedDB.open('song-catcher'); rq.onsuccess = () => { rq.result.transaction('ideas').objectStore('ideas').get(id).onsuccess = (e) => res(e.target.result); }; }), id);
   ok(after.audioCrc === crcBefore, 'The original check value is kept, so the damage stays visible (version 0.4.0 replaced it)');
   ok(!after.exportRequestedKey, 'A copy of a damaged recording is not counted as a copy of the idea');
   await page.click('#goHome');

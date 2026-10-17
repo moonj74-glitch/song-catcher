@@ -1,0 +1,698 @@
+/* Song Catcher — the song library: songs and arrangements, lyrics with chords (ChordPro), chords
+   and capo, search, song-list import (CSV and Excel), setlists and their snapshots, key and
+   harmonica suggestions, and comparing versions. Plain JavaScript with no dependencies; works in
+   the browser (window.SongLib) and in Node (module.exports) so it can be tested.
+   Nothing here ever rewrites lyrics: charts are stored exactly as typed and only read. */
+(function (root) {
+  'use strict';
+  const L = {};
+  const SC = root.SC || (typeof require === 'function' ? require('./detect.js') : null);
+  const G = typeof globalThis !== 'undefined' ? globalThis : root;
+
+  /* ---------- identity ---------- */
+  // A permanent identity, independent of title or file name.
+  L.newId = function (prefix) {
+    let r = '';
+    try { if (G.crypto && G.crypto.randomUUID) r = G.crypto.randomUUID(); } catch (e) { /* older browser */ }
+    if (!r) r = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10) + Math.random().toString(36).slice(2, 10);
+    return prefix + '_' + r;
+  };
+
+  /* ---------- vocabulary ---------- */
+  L.AUTHORSHIP = { original: 'Original', cowrite: 'Co-write', cover: 'Cover', unresolved: 'Not yet known' };
+  L.READINESS = { idea: 'Idea', writing: 'Writing', learning: 'Learning', ready: 'Ready to perform', retired: 'Retired' };
+  // How sure a value is: worked out by the app, suggested by it, brought in from a list, or
+  // typed or confirmed by Jason. Suggestions and imports never count as confirmed by themselves.
+  L.STATUS = { detected: 'detected by the app', suggested: 'suggested by the app', imported: 'from your song list', entered: 'entered by you', confirmed: 'confirmed by you' };
+  L.TUNINGS = {
+    standard: { label: 'Standard (E A D G B E)', strings: [40, 45, 50, 55, 59, 64] },
+    halfDown: { label: 'Half step down (Eb Ab Db Gb Bb Eb)', strings: [39, 44, 49, 54, 58, 63] },
+    dropD: { label: 'Drop D (D A D G B E)', strings: [38, 45, 50, 55, 59, 64] },
+    dadgad: { label: 'DADGAD', strings: [38, 45, 50, 55, 57, 62] },
+    openG: { label: 'Open G (D G D G B D)', strings: [38, 43, 50, 55, 59, 62] },
+    openD: { label: 'Open D (D A D F# A D)', strings: [38, 45, 50, 54, 57, 62] },
+  };
+  L.DEFAULT_SONG_SEC = 210; // used for setlist estimates when a song's length is not known
+
+  L.newArrangement = function (o) {
+    return Object.assign({
+      id: L.newId('arr'), name: 'Main', key: '', keyStatus: '', capo: 0, tuning: 'standard', tuningCustom: '',
+      chordsAre: 'shapes', harmonicaKey: '', harmonicaPosition: '', harmonicaStatus: '', notes: '',
+    }, o || {});
+  };
+  L.newSong = function (o) {
+    const now = Date.now();
+    const s = Object.assign({
+      id: L.newId('song'), title: 'Untitled song', altTitles: [], authorship: 'unresolved',
+      songwriters: [], artist: '', tags: [], readiness: 'idea',
+      durationSec: null, durationStatus: '', tempo: null, tempoStatus: '',
+      draft: '', draftUpdatedAt: 0, versions: [], performVersionId: null,
+      arrangements: [], performArrangementId: null,
+      recordingIds: [], attachmentIds: [], performAttachmentIds: [], history: [],
+      spare: '', privateNotes: '', source: { kind: 'manual' },
+      createdAt: now, updatedAt: now, schema: 1,
+      exportRequestedAt: 0, exportRequestedKey: '', verifiedAt: 0, verifiedKey: '',
+    }, o || {});
+    return L.normalizeSong(s);
+  };
+  /* Fills in anything missing (records from older versions or other files), without changing
+     what is there. Returns the same object. */
+  L.normalizeSong = function (s) {
+    const d = {
+      altTitles: [], authorship: 'unresolved', songwriters: [], artist: '', tags: [], readiness: 'idea',
+      durationSec: null, durationStatus: '', tempo: null, tempoStatus: '', draft: '', draftUpdatedAt: 0,
+      versions: [], performVersionId: null, arrangements: [], performArrangementId: null, recordingIds: [],
+      attachmentIds: [], performAttachmentIds: [], history: [], spare: '', privateNotes: '', source: { kind: 'manual' },
+      exportRequestedAt: 0, exportRequestedKey: '', verifiedAt: 0, verifiedKey: '', schema: 1,
+    };
+    for (const k of Object.keys(d)) if (s[k] == null) s[k] = Array.isArray(d[k]) ? [] : (d[k] && typeof d[k] === 'object' ? Object.assign({}, d[k]) : d[k]);
+    if (!L.AUTHORSHIP[s.authorship]) s.authorship = 'unresolved';
+    if (!L.READINESS[s.readiness]) s.readiness = 'idea';
+    s.songwriters = s.songwriters.map((w) => (typeof w === 'string' ? { name: w, status: 'entered' } : Object.assign({ status: 'entered' }, w)));
+    s.arrangements = s.arrangements.map((a) => Object.assign(L.newArrangement({ id: a.id }), a));
+    if (!s.arrangements.length) s.arrangements.push(L.newArrangement());
+    if (!s.arrangements.some((a) => a.id === s.performArrangementId)) s.performArrangementId = s.arrangements[0].id;
+    if (s.performVersionId && !s.versions.some((v) => v.id === s.performVersionId)) s.performVersionId = null;
+    return s;
+  };
+
+  /* ---------- chords ---------- */
+  const SHARP = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+  const FLAT = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B'];
+  const NAT = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+  const acc = (a) => (a === '#' || a === '♯' ? 1 : a === 'b' || a === '♭' ? -1 : 0);
+  const QUALITY = /^(?:maj|min|dim|aug|sus|add|alt|no|omit|m|M|[0-9]|\(|\)|[#b♯♭]|\+|-|°|ø|o|\^|,)*$/;
+  /* Reads a chord such as Am7, F#m7b5, Cmaj7, G/B, Dsus4 or C(add9). Returns null for anything
+     that is not clearly a chord (a section name such as [Chorus], for example). */
+  L.parseChord = function (c) {
+    const m = /^([A-G])([#b♯♭]?)([^/\s]*)(?:\/([A-G])([#b♯♭]?))?$/.exec(String(c == null ? '' : c).trim());
+    if (!m || !QUALITY.test(m[3])) return null;
+    return { root: (NAT[m[1]] + acc(m[2]) + 12) % 12, rootName: m[1] + m[2], quality: m[3], bass: m[4] ? (NAT[m[4]] + acc(m[5]) + 12) % 12 : null, bassName: m[4] ? m[4] + m[5] : '' };
+  };
+  L.isChord = (c) => !!L.parseChord(c) || /^(N\.?C\.?|x|%|\/)$/i.test(String(c).trim());
+  const FLAT_KEYS = ['F', 'Bb', 'Eb', 'Ab', 'Db', 'Gb', 'Cb', 'Dm', 'Gm', 'Cm', 'Fm', 'Bbm', 'Ebm', 'Abm'];
+  L.prefersFlats = (key) => FLAT_KEYS.includes(String(key || '').replace(/\s*(major|maj)$/i, '').replace(/\s*minor$/i, 'm'));
+  /* Moves a chord by a number of half steps; anything that is not a chord is returned unchanged. */
+  L.transposeChord = function (c, semis, flats) {
+    const p = L.parseChord(c);
+    if (!p || !semis) return c;
+    const names = flats ? FLAT : SHARP;
+    const r = names[(p.root + semis + 120) % 12];
+    return r + p.quality + (p.bass != null ? '/' + names[(p.bass + semis + 120) % 12] : '');
+  };
+  // Usual spelling of each key (as in key signatures).
+  const MAJOR_NAMES = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
+  const MINOR_NAMES = ['Cm', 'C#m', 'Dm', 'Ebm', 'Em', 'Fm', 'F#m', 'Gm', 'G#m', 'Am', 'Bbm', 'Bm'];
+  /* Keys: "G", "Em", "F#m", "Bb", "G major", "E minor". The spelling given is kept. */
+  L.parseKey = function (k) {
+    const m = /^\s*([A-Ga-g])([#b♯♭]?)\s*([mM](?:in(?:or)?|aj(?:or)?)?|MIN(?:OR)?|MAJ(?:OR)?)?\s*$/.exec(String(k || ''));
+    if (!m) return null;
+    const q = m[3] || '', minor = q === 'm' || /^min/i.test(q), letter = m[1].toUpperCase();
+    const root = (NAT[letter] + acc(m[2]) + 12) % 12;
+    const name = m[2] ? letter + (acc(m[2]) > 0 ? '#' : 'b') + (minor ? 'm' : '') : (minor ? MINOR_NAMES : MAJOR_NAMES)[root];
+    return { root, minor, name };
+  };
+  L.transposeKey = function (k, semis) {
+    const p = L.parseKey(k);
+    if (!p) return k;
+    return (p.minor ? MINOR_NAMES : MAJOR_NAMES)[(p.root + semis + 120) % 12];
+  };
+  /* What the guitarist plays and hears for an arrangement. Charts are written either as the chord
+     shapes played (usual with a capo) or as the sounding chords; with a capo the shapes are the
+     sounding chords moved down by the capo. */
+  L.arrangementView = function (a) {
+    const capo = Math.max(0, Math.min(12, +a.capo || 0));
+    const sounding = a.key || '';
+    const shapesKey = sounding && capo ? L.transposeKey(sounding, -capo) : sounding;
+    return { capo, sounding, shapesKey, shiftForShapes: a.chordsAre === 'sounding' ? -capo : 0, tuningLabel: a.tuning === 'custom' ? (a.tuningCustom || 'Custom tuning') : (L.TUNINGS[a.tuning] || L.TUNINGS.standard).label };
+  };
+
+  /* ---------- lyrics with chords (ChordPro) ---------- */
+  const DIRECTIVE_ALIAS = {
+    t: 'title', st: 'subtitle', c: 'comment', ci: 'comment', cb: 'comment', comment_italic: 'comment', comment_box: 'comment',
+    soc: 'start_of_chorus', eoc: 'end_of_chorus', sov: 'start_of_verse', eov: 'end_of_verse', sob: 'start_of_bridge', eob: 'end_of_bridge',
+    sot: 'start_of_tab', eot: 'end_of_tab', highlight: 'comment',
+  };
+  const META = ['title', 'subtitle', 'artist', 'composer', 'lyricist', 'key', 'capo', 'tempo', 'time', 'duration', 'album', 'year', 'copyright', 'sorttitle'];
+  const titleCase = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+  /* Reads a chart into lines for display. Works for ChordPro ([G]chords inside the lyrics,
+     {directives}) and for plain lyrics. A line that is only [Something] that is not a chord, such
+     as [Chorus], is a section label. Blank lines (stanza breaks) are kept as they are. */
+  L.parseChart = function (text) {
+    const out = { meta: {}, lines: [] };
+    let section = '';
+    for (const line of String(text == null ? '' : text).replace(/\r\n?/g, '\n').split('\n')) {
+      const dm = /^\s*\{\s*([A-Za-z_]+)\s*(?:[:\s]\s*(.*?))?\s*\}\s*$/.exec(line);
+      if (dm) {
+        const name = DIRECTIVE_ALIAS[dm[1].toLowerCase()] || dm[1].toLowerCase(), val = dm[2] || '';
+        if (name.startsWith('start_of_')) { section = name.slice(9); out.lines.push({ type: 'section', label: val || titleCase(section), kind: section }); continue; }
+        if (name.startsWith('end_of_')) { out.lines.push({ type: 'sectionEnd', kind: section }); section = ''; continue; }
+        if (name === 'comment') { out.lines.push({ type: 'comment', text: val }); continue; }
+        if (META.includes(name)) { out.meta[name] = val; continue; }
+        out.lines.push({ type: 'directive', name, text: val });
+        continue;
+      }
+      if (/^\s*#/.test(line)) { out.lines.push({ type: 'remark', text: line }); continue; }
+      if (!line.trim()) { out.lines.push({ type: 'blank' }); continue; }
+      if (section === 'tab') { out.lines.push({ type: 'pre', text: line, kind: section }); continue; }
+      const only = /^\s*\[([^\]]+)\]\s*:?\s*$/.exec(line);
+      if (only && !L.isChord(only[1])) { out.lines.push({ type: 'section', label: only[1].trim(), kind: 'label' }); continue; }
+      const chords = []; let lyric = '', last = 0, m;
+      const re = /\[([^\]]*)\]/g;
+      while ((m = re.exec(line))) { lyric += line.slice(last, m.index); chords.push({ pos: lyric.length, chord: m[1] }); last = re.lastIndex; }
+      lyric += line.slice(last);
+      out.lines.push({ type: 'lyric', text: lyric, chords, kind: section });
+    }
+    return out;
+  };
+  /* Just the words of a chart: for search and for a lyrics-only view. */
+  L.lyricsOnly = function (text) {
+    return L.parseChart(text).lines.filter((l) => l.type === 'lyric').map((l) => l.text).join('\n');
+  };
+  /* Splits a lyric line into pieces, each starting at a chord, so a chord can sit above its syllable.
+     shift moves every chord by that many half steps (for capo shapes). */
+  L.chunks = function (line, shift, flats) {
+    const out = [];
+    if (!line.chords.length) return [{ chord: '', text: line.text }];
+    if (line.chords[0].pos > 0) out.push({ chord: '', text: line.text.slice(0, line.chords[0].pos) });
+    line.chords.forEach((c, i) => {
+      const end = i + 1 < line.chords.length ? line.chords[i + 1].pos : line.text.length;
+      out.push({ chord: shift ? L.transposeChord(c.chord, shift, flats) : c.chord, text: line.text.slice(c.pos, end) });
+    });
+    return out;
+  };
+  /* Chord names written on their own line above the words ("chords over lyrics", as in most
+     plain-text song sheets): converts to ChordPro so the chords stay anchored to their syllables.
+     Returns the new text and how many chord lines were converted; the original is not touched. */
+  L.isChordLine = function (line) {
+    const toks = line.trim().split(/\s+/).filter(Boolean);
+    return toks.length > 0 && toks.every((t) => L.isChord(t.replace(/^\(|\)$/g, '')) || /^[|:x\d]+$/.test(t)) && toks.some((t) => L.isChord(t.replace(/^\(|\)$/g, '')));
+  };
+  L.chordsOverLyricsToChordPro = function (text) {
+    const lines = String(text || '').replace(/\r\n?/g, '\n').split('\n');
+    const out = []; let converted = 0;
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (!L.isChordLine(line)) { out.push(line); continue; }
+      const chords = []; const re = /\S+/g; let m;
+      while ((m = re.exec(line))) chords.push({ pos: m.index, chord: m[0] });
+      const next = lines[i + 1];
+      converted++;
+      if (next != null && next.trim() && !L.isChordLine(next) && !/^\s*[[{#]/.test(next)) {
+        let lyric = next; // insert from the right so earlier positions stay valid
+        for (let k = chords.length - 1; k >= 0; k--) {
+          const p = chords[k].pos;
+          if (p > lyric.length) lyric = lyric.padEnd(p, ' '); // a chord past the end of the words
+          lyric = lyric.slice(0, p) + '[' + chords[k].chord + ']' + lyric.slice(p);
+        }
+        out.push(lyric); i++;
+      } else {
+        out.push(chords.map((c) => '[' + c.chord + ']').join(' ')); // a line of chords alone (an intro)
+      }
+    }
+    return { text: out.join('\n'), converted };
+  };
+
+  /* ---------- comparing versions ---------- */
+  /* Line-by-line comparison: [{op: 'same'|'removed'|'added', text}]. */
+  L.diffLines = function (a, b) {
+    const A = String(a || '').replace(/\r\n?/g, '\n').split('\n'), B = String(b || '').replace(/\r\n?/g, '\n').split('\n');
+    const n = A.length, m = B.length;
+    const T = Array.from({ length: n + 1 }, () => new Int32Array(m + 1));
+    for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) T[i][j] = A[i] === B[j] ? T[i + 1][j + 1] + 1 : Math.max(T[i + 1][j], T[i][j + 1]);
+    const out = []; let i = 0, j = 0;
+    while (i < n && j < m) {
+      if (A[i] === B[j]) { out.push({ op: 'same', text: A[i] }); i++; j++; }
+      else if (T[i + 1][j] >= T[i][j + 1]) out.push({ op: 'removed', text: A[i++] });
+      else out.push({ op: 'added', text: B[j++] });
+    }
+    while (i < n) out.push({ op: 'removed', text: A[i++] });
+    while (j < m) out.push({ op: 'added', text: B[j++] });
+    return out;
+  };
+
+  /* ---------- search ---------- */
+  L.norm = (s) => String(s == null ? '' : s).toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[’'`]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+  /* Finds songs by title, other titles, a phrase from the lyrics, songwriter, artist or tag.
+     Private notes are never searched. Returns [{song, where}] best first. */
+  L.search = function (songs, query, filter) {
+    const q = L.norm(query);
+    filter = filter || {};
+    const out = [];
+    for (const s of songs) {
+      if (filter.authorship && s.authorship !== filter.authorship) continue;
+      if (filter.readiness && s.readiness !== filter.readiness) continue;
+      if (filter.tag && !(s.tags || []).some((t) => L.norm(t) === L.norm(filter.tag))) continue;
+      if (!q) { out.push({ song: s, score: 0, where: '' }); continue; }
+      const t = L.norm(s.title);
+      let score = 0, where = '';
+      const hit = (sc, w) => { if (sc > score) { score = sc; where = w; } };
+      if (t === q) hit(100, 'title');
+      else if (t.startsWith(q)) hit(80, 'title');
+      else if ((' ' + t + ' ').includes(' ' + q)) hit(65, 'title');
+      else if (t.includes(q)) hit(55, 'title');
+      for (const a of s.altTitles || []) if (L.norm(a).includes(q)) hit(50, 'other title');
+      for (const w of s.songwriters || []) if (L.norm(w.name).includes(q)) hit(40, 'songwriter');
+      if (L.norm(s.artist).includes(q)) hit(40, 'artist');
+      for (const g of s.tags || []) if (L.norm(g).includes(q)) hit(35, 'tag');
+      if (score < 30) {
+        const words = L.norm(L.lyricsOnly(s.draft) + '\n' + (s.versions || []).map((v) => L.lyricsOnly(v.text)).join('\n'));
+        if ((' ' + words + ' ').includes(' ' + q + ' ') || (q.length > 3 && words.includes(q))) hit(30, 'lyrics');
+      }
+      if (score) out.push({ song: s, score, where });
+    }
+    return out.sort((x, y) => y.score - x.score || String(x.song.title).localeCompare(String(y.song.title)));
+  };
+
+  /* ---------- reading song lists: CSV and Excel ---------- */
+  /* CSV (or semicolon- or tab-separated) text into rows of cells. Handles quoted cells with commas,
+     quotes and line breaks inside them. */
+  L.parseCSV = function (text, delim) {
+    text = String(text || '').replace(/^﻿/, '');
+    if (!delim) {
+      const head = text.split(/\r?\n/).slice(0, 5).join('\n').replace(/"[^"]*"/g, '');
+      const count = (c) => head.split(c).length - 1;
+      delim = [',', ';', '\t'].sort((a, b) => count(b) - count(a))[0];
+    }
+    const rows = []; let row = [], cell = '', q = false;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (q) {
+        if (ch === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; }
+        else cell += ch;
+      } else if (ch === '"' && cell === '') q = true;
+      else if (ch === delim) { row.push(cell); cell = ''; }
+      else if (ch === '\n' || ch === '\r') { if (ch === '\r' && text[i + 1] === '\n') i++; row.push(cell); rows.push(row); row = []; cell = ''; }
+      else cell += ch;
+    }
+    if (cell !== '' || row.length) { row.push(cell); rows.push(row); }
+    return rows.filter((r) => r.some((c) => String(c).trim() !== ''));
+  };
+
+  // Excel (.xlsx) files are ZIP archives of XML. Read just what a song list needs, with the
+  // browser's own decompression (no extra code to download).
+  const u16 = (b, o) => b[o] | (b[o + 1] << 8);
+  const u32 = (b, o) => (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24)) >>> 0;
+  async function inflateRaw(bytes) {
+    if (typeof G.DecompressionStream !== 'function') throw new Error('This browser cannot open Excel files; save the list as CSV instead');
+    const ds = new G.DecompressionStream('deflate-raw');
+    const out = new Response(new Blob([bytes]).stream().pipeThrough(ds));
+    return new Uint8Array(await out.arrayBuffer());
+  }
+  L.readZip = async function (buf) {
+    const b = new Uint8Array(buf);
+    let e = -1;
+    for (let i = b.length - 22; i >= Math.max(0, b.length - 65557); i--) if (u32(b, i) === 0x06054b50) { e = i; break; }
+    if (e < 0) throw new Error('not a ZIP or Excel file');
+    const count = u16(b, e + 10); let p = u32(b, e + 16);
+    const files = {};
+    for (let k = 0; k < count; k++) {
+      if (u32(b, p) !== 0x02014b50) throw new Error('damaged ZIP directory');
+      const method = u16(b, p + 10), csize = u32(b, p + 20), nlen = u16(b, p + 28), xlen = u16(b, p + 30), clen = u16(b, p + 32), off = u32(b, p + 42);
+      const name = new TextDecoder().decode(b.subarray(p + 46, p + 46 + nlen));
+      files[name] = { method, csize, off };
+      p += 46 + nlen + xlen + clen;
+    }
+    return {
+      names: Object.keys(files),
+      read: async (name) => {
+        const f = files[name];
+        if (!f) return null;
+        const start = f.off + 30 + u16(b, f.off + 26) + u16(b, f.off + 28);
+        const data = b.subarray(start, start + f.csize);
+        const raw = f.method === 0 ? data : f.method === 8 ? await inflateRaw(data) : null;
+        if (!raw) throw new Error('unsupported compression in ' + name);
+        return new TextDecoder().decode(raw);
+      },
+    };
+  };
+  const unXml = (s) => s.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/gi, (m, e) => {
+    if (e[0] === '#') return String.fromCodePoint(e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : +e.slice(1));
+    return { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }[e.toLowerCase()];
+  });
+  const colIndex = (ref) => { let n = 0; for (const ch of ref.replace(/\d+/g, '')) n = n * 26 + ch.charCodeAt(0) - 64; return n - 1; };
+  /* Returns [{name, rows}] for every worksheet. Number cells come back as numbers, so Excel times
+     (fractions of a day) can be recognised later. */
+  L.readXlsx = async function (buf) {
+    const z = await L.readZip(buf);
+    const wb = await z.read('xl/workbook.xml');
+    if (!wb) throw new Error('not an Excel workbook');
+    const rels = (await z.read('xl/_rels/workbook.xml.rels')) || '';
+    const relTarget = {};
+    for (const m of rels.matchAll(/<Relationship\b[^>]*>/g)) {
+      const id = /Id="([^"]+)"/.exec(m[0]), tg = /Target="([^"]+)"/.exec(m[0]);
+      if (id && tg) relTarget[id[1]] = tg[1].replace(/^\/?xl\//, '').replace(/^\//, '');
+    }
+    const shared = [];
+    const ss = await z.read('xl/sharedStrings.xml');
+    if (ss) for (const si of ss.matchAll(/<si\b[^>]*>([\s\S]*?)<\/si>/g)) shared.push(unXml([...si[1].matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/g)].map((t) => t[1]).join('')));
+    const sheets = [];
+    for (const m of wb.matchAll(/<sheet\b[^>]*>/g)) {
+      const name = unXml((/name="([^"]*)"/.exec(m[0]) || [])[1] || 'Sheet');
+      const rid = (/r:id="([^"]+)"/.exec(m[0]) || /\bid="([^"]+)"/.exec(m[0]) || [])[1];
+      const path = 'xl/' + (relTarget[rid] || ('worksheets/sheet' + (sheets.length + 1) + '.xml'));
+      const xml = await z.read(path);
+      const rows = [];
+      if (xml) {
+        for (const r of xml.matchAll(/<row\b[^>]*>([\s\S]*?)<\/row>|<row\b[^>]*\/>/g)) {
+          const row = [];
+          for (const c of (r[1] || '').matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
+            const attrs = c[1], body = c[2] || '';
+            const ref = (/r="([A-Z]+)\d+"/.exec(attrs) || [])[1];
+            const t = (/t="([^"]+)"/.exec(attrs) || [])[1] || 'n';
+            const v = (/<v>([\s\S]*?)<\/v>/.exec(body) || [])[1];
+            let val = '';
+            if (t === 's') val = shared[+v] != null ? shared[+v] : '';
+            else if (t === 'inlineStr') val = unXml([...body.matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/g)].map((x) => x[1]).join(''));
+            else if (t === 'b') val = v === '1' ? 'TRUE' : 'FALSE';
+            else if (t === 'str' || t === 'e') val = v != null ? unXml(v) : '';
+            else val = v != null && v !== '' ? +v : '';
+            row[ref ? colIndex(ref) : row.length] = val;
+          }
+          for (let i = 0; i < row.length; i++) if (row[i] === undefined) row[i] = '';
+          rows.push(row);
+        }
+      }
+      sheets.push({ name, rows: rows.filter((r) => r.some((c) => String(c).trim() !== '')) });
+    }
+    return sheets;
+  };
+
+  /* ---------- importing a song list ---------- */
+  L.IMPORT_FIELDS = {
+    title: 'Title', altTitles: 'Other titles', artist: 'Recording artist', songwriters: 'Songwriters', authorship: 'Original / cover',
+    key: 'Key', capo: 'Capo', tuning: 'Tuning', tempo: 'Tempo', duration: 'Length', tags: 'Tags', readiness: 'Readiness',
+    harmonica: 'Harmonica', notes: 'Notes', year: 'Year written',
+  };
+  const SYN = {
+    title: ['title', 'song', 'song title', 'song name', 'name', 'track', 'track title'],
+    altTitles: ['aka', 'also known as', 'alternate title', 'alternate titles', 'alt title', 'other titles', 'other title'],
+    artist: ['artist', 'performer', 'recording artist', 'recorded by', 'band', 'performed by', 'original artist'],
+    songwriters: ['writer', 'writers', 'songwriter', 'songwriters', 'composer', 'composers', 'author', 'authors', 'written by', 'lyricist', 'lyricists', 'words and music'],
+    authorship: ['original', 'original?', 'type', 'original/cover', 'original or cover', 'cover', 'cover?', 'orig/cover', 'own song', 'mine?'],
+    key: ['key', 'song key', 'keys'],
+    capo: ['capo', 'capo fret'],
+    tuning: ['tuning', 'guitar tuning'],
+    tempo: ['tempo', 'bpm', 'tempo bpm'],
+    duration: ['duration', 'length', 'time', 'running time', 'runtime', 'length mm ss'],
+    tags: ['tags', 'tag', 'genre', 'genres', 'style', 'category', 'categories', 'mood', 'theme', 'themes'],
+    readiness: ['status', 'ready', 'readiness', 'learned', 'performance ready', 'ready?'],
+    harmonica: ['harmonica', 'harp', 'harp key', 'harmonica key'],
+    notes: ['notes', 'note', 'comments', 'comment', 'remarks'],
+    year: ['year', 'year written', 'written', 'date written'],
+  };
+  L.guessField = function (header) {
+    const h = L.norm(header);
+    if (!h) return '';
+    for (const [f, list] of Object.entries(SYN)) if (list.some((x) => L.norm(x) === h)) return f;
+    for (const [f, list] of Object.entries(SYN)) if (list.some((x) => L.norm(x).length > 3 && h.includes(L.norm(x)))) return f;
+    return '';
+  };
+  /* The header row is the one (among the first ten) whose cells look most like column names.
+     Returns -1 if none do: then the first column is taken to be the title. */
+  L.findHeaderRow = function (rows) {
+    let best = -1, bestN = 0;
+    rows.slice(0, 10).forEach((r, i) => {
+      const n = r.filter((c) => typeof c === 'string' && L.guessField(c)).length;
+      if (n > bestN && r.some((c) => typeof c === 'string' && L.guessField(c) === 'title')) { best = i; bestN = n; }
+    });
+    return best;
+  };
+  const splitList = (s) => String(s).split(/\s*(?:;|,|\/|&|\band\b|\+)\s*/i).map((x) => x.trim()).filter(Boolean);
+  /* Reads a length: "3:45", "1:02:30", "3m 45s", "225s", or an Excel time (a fraction of a day). */
+  L.parseDuration = function (v) {
+    if (v === '' || v == null) return { value: null };
+    if (typeof v === 'number') return v > 0 && v < 1 ? { value: Math.round(v * 86400), note: 'Excel time' } : { value: null, issue: `length "${v}" is a bare number (seconds or minutes?)` };
+    const s = String(v).trim();
+    let m;
+    if ((m = /^(\d+):([0-5]\d)$/.exec(s))) return { value: +m[1] * 60 + +m[2] };
+    if ((m = /^(\d+):([0-5]\d):([0-5]\d)$/.exec(s))) return { value: +m[1] * 3600 + +m[2] * 60 + +m[3] };
+    if ((m = /^(?:(\d+)\s*m(?:in)?)?\s*(?:(\d+)\s*s(?:ec)?)?$/i.exec(s)) && (m[1] || m[2])) return { value: (+m[1] || 0) * 60 + (+m[2] || 0) };
+    return { value: null, issue: `length "${s}" not understood` };
+  };
+  /* Reads one row of a song list into song fields, keeping every original value. Anything not
+     clearly understood is left empty and listed as an issue: nothing is guessed silently. */
+  L.readImportRow = function (row, mapping, headers) {
+    const raw = {}, f = {}, issues = [];
+    mapping.forEach((field, i) => {
+      const v = row[i] == null ? '' : row[i];
+      raw[headers[i] || ('Column ' + (i + 1))] = v;
+      if (!field || String(v).trim() === '') return;
+      const s = String(v).trim();
+      switch (field) {
+        case 'title': f.title = s; break;
+        case 'altTitles': f.altTitles = splitList(s.replace(/\//g, ';')); break;
+        case 'artist': f.artist = s; break;
+        case 'songwriters': f.songwriters = splitList(s).map((name) => ({ name, status: 'imported' })); break;
+        case 'authorship': {
+          const h = L.norm(headers[i]), x = L.norm(s);
+          let a = '';
+          if (/co ?writ|with /.test(x)) a = 'cowrite';
+          else if (/^(original|orig|mine|own|self|jason)/.test(x)) a = 'original';
+          else if (/^cover/.test(x)) a = 'cover';
+          else if (/^(y|yes|x|true|1)$/.test(x)) a = h.includes('cover') ? 'cover' : h.includes('original') || h.includes('own') || h.includes('mine') ? 'original' : '';
+          else if (/^(n|no|false|0)$/.test(x)) a = h.includes('cover') ? 'original' : h.includes('original') || h.includes('own') || h.includes('mine') ? 'cover' : '';
+          if (a) f.authorship = a; else issues.push(`original/cover value "${s}" not understood (left as not yet known)`);
+          break;
+        }
+        case 'key': { const k = L.parseKey(s.replace(/\s+major$/i, '')); if (k) f.key = k.name; else issues.push(`key "${s}" not understood`); break; }
+        case 'capo': { const m = /^(?:capo\s*)?(\d{1,2})(?:st|nd|rd|th)?(?:\s*fret)?$/i.exec(s); if (m && +m[1] <= 12) f.capo = +m[1]; else if (/^(no|none|0|-)$/i.test(s)) f.capo = 0; else issues.push(`capo "${s}" not understood`); break; }
+        case 'tuning': {
+          const x = L.norm(s);
+          const map = { standard: 'standard', 'std': 'standard', 'e standard': 'standard', 'drop d': 'dropD', dadgad: 'dadgad', 'open g': 'openG', 'open d': 'openD', 'half step down': 'halfDown', 'eb': 'halfDown', 'eb standard': 'halfDown' };
+          if (map[x]) f.tuning = map[x]; else { f.tuning = 'custom'; f.tuningCustom = s; }
+          break;
+        }
+        case 'tempo': { const n = parseFloat(s); if (/free|rubato|loose/i.test(s)) f.tempo = 'free'; else if (n >= 30 && n <= 300) f.tempo = Math.round(n); else issues.push(`tempo "${s}" not understood`); break; }
+        case 'duration': { const d = L.parseDuration(v); if (d.value) f.durationSec = d.value; if (d.issue) issues.push(d.issue); break; }
+        case 'tags': f.tags = splitList(s.replace(/\//g, ';')); break;
+        case 'readiness': {
+          const x = L.norm(s);
+          const r = /^(ready|yes|y|x|true|performance ready|gig ready|done)$/.test(x) ? 'ready' : /learn|work|progress|practic/.test(x) ? 'learning' : /^idea/.test(x) ? 'idea' : /writ|draft/.test(x) ? 'writing' : /retir|drop|old|no longer/.test(x) ? 'retired' : '';
+          if (r) f.readiness = r; else issues.push(`readiness "${s}" not understood`);
+          break;
+        }
+        case 'harmonica': {
+          const m = /^([A-G][#b]?m?)(?:\s*harp)?\s*(?:\(?\s*(\d+)(?:st|nd|rd|th)?\s*(?:pos(?:ition)?)?\s*\)?)?$/i.exec(s);
+          if (m) { f.harmonicaKey = m[1]; if (m[2]) f.harmonicaPosition = m[2]; } else issues.push(`harmonica "${s}" not understood`);
+          break;
+        }
+        case 'notes': f.notes = s; break;
+        case 'year': f.year = s; break;
+      }
+    });
+    return { raw, fields: f, issues };
+  };
+  L.importKey = (fields) => L.norm(fields.title) + '|' + L.norm(fields.artist || (fields.songwriters && fields.songwriters[0] && fields.songwriters[0].name) || '');
+  /* Plans an import without changing anything: what each row would become, which rows repeat
+     inside the file, which songs are already in the library, and what was not understood.
+     Default actions never overwrite: songs already here are skipped unless chosen otherwise. */
+  L.planImport = function (rows, opts) {
+    opts = opts || {};
+    const headerRow = opts.headerRow != null ? opts.headerRow : L.findHeaderRow(rows);
+    const width = rows.reduce((w, r) => Math.max(w, r.length), 0);
+    const headers = headerRow >= 0 ? rows[headerRow].map((h) => String(h).trim()) : Array.from({ length: width }, (_, i) => 'Column ' + (i + 1));
+    const mapping = opts.mapping || (headerRow >= 0 ? headers.map(L.guessField) : headers.map((_, i) => (i === 0 ? 'title' : '')));
+    const existing = opts.songs || [];
+    const byKey = new Map(), byTitle = new Map();
+    for (const s of existing) {
+      if (s.source && s.source.importKey) byKey.set(s.source.importKey, s);
+      const t = L.norm(s.title); if (!byTitle.has(t)) byTitle.set(t, []); byTitle.get(t).push(s);
+    }
+    const seen = new Map(), items = [];
+    rows.forEach((row, i) => {
+      if (i <= headerRow) return;
+      const r = L.readImportRow(row, mapping, headers);
+      const item = { row: i + 1, raw: r.raw, fields: r.fields, issues: r.issues, status: 'new', action: 'add', match: null };
+      if (!r.fields.title) { item.status = 'no title'; item.action = 'skip'; items.push(item); return; }
+      const key = L.importKey(r.fields);
+      item.key = key;
+      if (seen.has(key)) { item.status = 'repeated in this file'; item.action = 'skip'; item.firstRow = seen.get(key); items.push(item); return; }
+      seen.set(key, item.row);
+      const sameTitle = byTitle.get(L.norm(r.fields.title)) || [];
+      const match = byKey.get(key) || sameTitle.find((s) => {
+        const a = L.norm(s.artist), b = L.norm(r.fields.artist);
+        return !a || !b || a === b;
+      });
+      if (match) { item.status = 'already in your library'; item.action = 'skip'; item.match = match.id; item.differences = L.importDifferences(match, r.fields); }
+      else if (sameTitle.length) item.note = 'a song with the same title but a different artist is already in your library';
+      items.push(item);
+    });
+    const counts = {};
+    for (const it of items) counts[it.status] = (counts[it.status] || 0) + 1;
+    return { headerRow, headers, mapping, items, counts, issues: items.reduce((n, it) => n + it.issues.length, 0) };
+  };
+  const fieldValue = (song, f) => {
+    const a = song.arrangements && song.arrangements[0];
+    switch (f) {
+      case 'key': return a && a.key; case 'capo': return a && a.capo; case 'tuning': return a && a.tuning;
+      case 'harmonicaKey': return a && a.harmonicaKey; case 'songwriters': return (song.songwriters || []).map((w) => w.name).join(', ');
+      case 'tags': return (song.tags || []).join(', '); case 'altTitles': return (song.altTitles || []).join(', ');
+      default: return song[f];
+    }
+  };
+  L.importDifferences = function (song, fields) {
+    const out = [];
+    for (const [f, v] of Object.entries(fields)) {
+      if (['title', 'notes', 'year', 'tuningCustom', 'harmonicaPosition'].includes(f)) continue;
+      const have = fieldValue(song, f), want = Array.isArray(v) ? v.map((x) => (x && x.name) || x).join(', ') : v;
+      if (have !== undefined && have !== null && have !== '' && !(f === 'authorship' && have === 'unresolved') && String(have) !== String(want)) out.push({ field: f, have, file: want });
+    }
+    return out;
+  };
+  /* Makes the song for an import row ("add"), or fills only the empty fields of an existing song
+     ("fill"). Never replaces something already filled in. Returns the song and what was filled. */
+  L.applyImport = function (item, song, ctx) {
+    const f = item.fields, filled = [], now = ctx.now || Date.now();
+    const src = { kind: 'import', fileName: ctx.fileName, sheet: ctx.sheet || '', row: item.row, raw: item.raw, importKey: item.key, importedAt: now };
+    const isNew = !song;
+    if (isNew) song = L.newSong({ title: f.title, source: src, createdAt: now });
+    else { song.imports = song.imports || []; song.imports.push(src); }
+    const a = song.arrangements[0];
+    const empty = (v) => v == null || v === '' || (Array.isArray(v) && !v.length);
+    // A new song takes everything; an existing one only gets what is empty. Values that always
+    // exist (capo 0, standard tuning, readiness) count as filled in, so they are never replaced.
+    const set = (obj, key, val, label, isEmpty) => {
+      if (empty(val)) return false;
+      if (!isNew && !(isEmpty || empty)(obj[key])) return false;
+      obj[key] = val; filled.push(label); return true;
+    };
+    set(song, 'altTitles', f.altTitles, 'other titles');
+    set(song, 'artist', f.artist, 'artist');
+    set(song, 'songwriters', f.songwriters, 'songwriters');
+    set(song, 'authorship', f.authorship, 'original/cover', (v) => empty(v) || v === 'unresolved');
+    set(song, 'tags', f.tags, 'tags');
+    if (isNew) set(song, 'readiness', f.readiness, 'readiness');
+    if (set(song, 'durationSec', f.durationSec, 'length')) song.durationStatus = 'imported';
+    if (set(song, 'tempo', f.tempo, 'tempo')) song.tempoStatus = 'imported';
+    if (set(a, 'key', f.key, 'key')) a.keyStatus = 'imported';
+    if (isNew) { set(a, 'capo', f.capo, 'capo'); set(a, 'tuning', f.tuning, 'tuning'); set(a, 'tuningCustom', f.tuningCustom, 'tuning'); }
+    if (set(a, 'harmonicaKey', f.harmonicaKey, 'harmonica')) { a.harmonicaPosition = f.harmonicaPosition || ''; a.harmonicaStatus = 'imported'; }
+    if (f.notes || f.year) {
+      const add = [f.year ? 'Year written (from song list): ' + f.year : '', f.notes ? 'Notes (from song list): ' + f.notes : ''].filter(Boolean).join('\n');
+      if (!String(song.privateNotes || '').includes(add)) { song.privateNotes = (song.privateNotes ? song.privateNotes + '\n' : '') + add; filled.push('notes'); }
+    }
+    song.history.push({ id: L.newId('h'), at: now, kind: 'import', text: `${isNew ? 'Added' : 'Filled in ' + (filled.join(', ') || 'nothing')} from ${ctx.fileName}, row ${item.row}` });
+    song.updatedAt = now;
+    return { song, filled };
+  };
+
+  /* ---------- setlists ---------- */
+  L.newSetlist = function (o) {
+    const now = Date.now();
+    return Object.assign({ id: L.newId('set'), name: 'New setlist', date: '', venue: '', notes: '', gapSec: 20, items: [], snapshot: null, createdAt: now, updatedAt: now }, o || {});
+  };
+  L.newSetItem = (songId, arrangementId) => ({ id: L.newId('item'), songId, arrangementId: arrangementId || null, introSec: 0, note: '' });
+  /* Estimated length: each song's length (or a typical length when not known), plus its
+     introduction, plus the pause between songs. */
+  L.setlistDuration = function (setlist, songsById) {
+    let total = 0, estimated = 0, intros = 0;
+    const items = setlist.items || [];
+    items.forEach((it) => {
+      const s = songsById[it.songId];
+      const snap = setlist.snapshot && setlist.snapshot.items.find((x) => x.itemId === it.id);
+      const d = (snap && snap.durationSec) || (s && s.durationSec);
+      if (d) total += d; else { total += L.DEFAULT_SONG_SEC; estimated++; }
+      intros += +it.introSec || 0;
+    });
+    const gaps = Math.max(0, items.length - 1) * (+setlist.gapSec || 0);
+    return { total: total + intros + gaps, songs: items.length, estimated, intros, gaps };
+  };
+  L.performanceVersion = function (song) {
+    const v = song.versions.find((x) => x.id === song.performVersionId);
+    return v || null;
+  };
+  /* Freezes what will be read on stage, so later writing cannot silently change a show: the chosen
+     performance version of each song, its arrangement and its performance attachments. */
+  L.snapshotSetlist = function (setlist, songsById, now) {
+    const items = [], problems = [];
+    for (const it of setlist.items) {
+      const s = songsById[it.songId];
+      if (!s) { problems.push({ itemId: it.id, text: 'a song in this setlist is no longer in the library' }); continue; }
+      const v = L.performanceVersion(s);
+      const arr = s.arrangements.find((a) => a.id === (it.arrangementId || s.performArrangementId)) || s.arrangements[0];
+      if (!v && !(s.performAttachmentIds || []).length) problems.push({ itemId: it.id, songId: s.id, text: `“${s.title}” has no performance version chosen` });
+      items.push({
+        itemId: it.id, songId: s.id, title: s.title, artist: s.artist, text: v ? v.text : '', versionId: v ? v.id : null, versionLabel: v ? v.label : '',
+        arrangement: JSON.parse(JSON.stringify(arr)), attachmentIds: (s.performAttachmentIds || []).slice(), durationSec: s.durationSec || null, tempo: s.tempo,
+      });
+    }
+    return { snapshot: { takenAt: now || Date.now(), items }, problems };
+  };
+  /* Has the song changed (its performance version or arrangement) since the snapshot was taken? */
+  L.snapshotChanged = function (snapItem, song, arrangementId) {
+    if (!song) return true;
+    const v = L.performanceVersion(song);
+    const arr = song.arrangements.find((a) => a.id === (arrangementId || song.performArrangementId)) || song.arrangements[0];
+    return (v ? v.id : null) !== snapItem.versionId || JSON.stringify(arr) !== JSON.stringify(snapItem.arrangement) ||
+      JSON.stringify(song.performAttachmentIds || []) !== JSON.stringify(snapItem.attachmentIds || []) || song.title !== snapItem.title;
+  };
+
+  /* ---------- fingerprints (for "Check a saved file") ---------- */
+  const stable = (v) => JSON.stringify(v, (k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.keys(x).sort().reduce((o, kk) => (o[kk] = x[kk], o), {}) : x));
+  const IGNORE = ['updatedAt', 'exportRequestedAt', 'exportRequestedKey', 'verifiedAt', 'verifiedKey', 'lastOpenedAt'];
+  L.recordKey = function (prefix, rec) {
+    const o = {};
+    for (const k of Object.keys(rec).sort()) if (!IGNORE.includes(k)) o[k] = rec[k];
+    return prefix + '-' + SC.crc32(new TextEncoder().encode(stable(o))).toString(16);
+  };
+  L.songKey = (s) => L.recordKey('s1', s);
+  L.setlistKey = (s) => L.recordKey('l1', s);
+
+  /* ---------- musical suggestions ---------- */
+  // Krumhansl–Kessler key profiles.
+  const MAJ = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88];
+  const MIN = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17];
+  const corr = (x, y) => {
+    const n = x.length, mx = x.reduce((a, b) => a + b) / n, my = y.reduce((a, b) => a + b) / n;
+    let s = 0, sx = 0, sy = 0;
+    for (let i = 0; i < n; i++) { s += (x[i] - mx) * (y[i] - my); sx += (x[i] - mx) ** 2; sy += (y[i] - my) ** 2; }
+    return sx && sy ? s / Math.sqrt(sx * sy) : 0;
+  };
+  /* Key candidates for a melody (notes with midi, start, end), best first. A short melody often
+     fits several keys: "uncertain" is then the honest answer, and the candidates are suggestions. */
+  L.keyCandidates = function (notes) {
+    const h = new Array(12).fill(0);
+    let n = 0;
+    for (const x of notes || []) { if (!Number.isFinite(x.midi)) continue; h[((Math.round(x.midi) % 12) + 12) % 12] += Math.max(0.05, (x.end - x.start) || 0.3); n++; }
+    if (n < 3) return { candidates: [], uncertain: true, reason: 'too few notes' };
+    const c = [];
+    for (let r = 0; r < 12; r++) {
+      const rot = (p) => p.map((_, i) => p[(i - r + 12) % 12]);
+      c.push({ key: MAJOR_NAMES[r], score: corr(h, rot(MAJ)) });
+      c.push({ key: MINOR_NAMES[r], score: corr(h, rot(MIN)) });
+    }
+    c.sort((a, b) => b.score - a.score);
+    const top = c.slice(0, 3).map((x) => ({ key: x.key, score: +x.score.toFixed(2) }));
+    const uncertain = n < 8 || top[0].score < 0.6 || top[0].score - top[1].score < 0.08;
+    return { candidates: top, uncertain, reason: n < 8 ? 'short melody' : uncertain ? 'several keys fit about equally' : '' };
+  };
+  /* Which harmonica fits a song key in a given position (1st: straight harp; 2nd: cross harp,
+     usual for blues; 3rd: often for minor keys). Returns the harmonica key. */
+  const POS_SHIFT = { 1: 0, 2: 5, 3: 10, 4: 3, 5: 8, 12: 7 };
+  L.harmonicaFor = function (songKey, position) {
+    const k = L.parseKey(songKey);
+    if (!k || POS_SHIFT[position] == null) return '';
+    return MAJOR_NAMES[(k.root + POS_SHIFT[position]) % 12]; // harmonicas are named by their major key
+  };
+  L.harmonicaSuggestions = function (songKey) {
+    const k = L.parseKey(songKey);
+    if (!k) return [];
+    return (k.minor ? [3, 2, 4] : [1, 2]).map((p) => ({ position: p, harp: L.harmonicaFor(songKey, p) }));
+  };
+
+  /* ---------- small helpers ---------- */
+  L.fmtDuration = (sec) => { if (sec == null || !isFinite(sec)) return ''; sec = Math.round(sec); const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(s).padStart(2, '0'); };
+  // Tap tempo: beats per minute from the times of the last taps (milliseconds).
+  L.tapTempo = function (times) {
+    const t = times.slice(-8);
+    if (t.length < 3) return null;
+    const gaps = []; for (let i = 1; i < t.length; i++) gaps.push(t[i] - t[i - 1]);
+    gaps.sort((a, b) => a - b);
+    const g = gaps[gaps.length >> 1];
+    return g > 150 && g < 3000 ? Math.round(60000 / g) : null;
+  };
+
+  if (typeof module !== 'undefined' && module.exports) module.exports = L;
+  else root.SongLib = L;
+})(typeof window !== 'undefined' ? window : this);

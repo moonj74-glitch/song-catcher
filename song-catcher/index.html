@@ -2,6 +2,9 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<!-- Song Catcher talks to no one: the browser refuses any connection except to Song Catcher's own
+     address, so recordings, lyrics and notes cannot be sent to an outside service. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' blob:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob: data:; object-src 'self' blob:; frame-src 'self' blob:; connect-src 'self' blob: data:; base-uri 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Song Catcher</title>
 <meta name="description" content="Hum or sing a melody and see the notes and where to play them on guitar.">
@@ -15,10 +18,16 @@
 </head>
 <body>
 <header class="top">
-  <button class="brand" id="goHome" aria-label="Song Catcher home">
+  <button class="brand" id="goHome" aria-label="Song Catcher: Capture">
     <img src="icon.svg" alt="" width="30" height="30"><span>Song Catcher</span>
   </button>
-  <span class="tag">Hum it. See it. Play it.</span>
+  <nav id="nav" class="nav" aria-label="Sections">
+    <button data-tab="capture" aria-current="page">Capture</button>
+    <button data-tab="songs">Songs</button>
+    <button data-tab="write">Write</button>
+    <button data-tab="perform">Perform</button>
+    <button data-tab="tuner" class="tuner-tab">Tuner</button>
+  </nav>
 </header>
 
 <div id="update" class="update" hidden></div>
@@ -95,6 +104,7 @@
       <span id="saveState" class="save"></span>
     </div>
     <div id="exportState" class="export-state"></div>
+    <div id="ideaSong" class="idea-song"></div>
   </section>
 
   <div id="analysisMsg" class="msg" hidden></div>
@@ -188,9 +198,212 @@
   </section>
 </main>
 
+<!-- SONGS: the library -->
+<main id="songs" class="view" hidden>
+  <div class="row-between wrap">
+    <h1 class="page">Songs</h1>
+    <div class="buttons">
+      <button id="newSong" class="primary">New song</button>
+      <label class="button">Import a song list
+        <input id="fileSongList" type="file" accept=".csv,.tsv,.txt,.xlsx,text/csv,text/plain,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
+      </label>
+    </div>
+  </div>
+  <section id="importPanel" class="card" hidden></section>
+  <div class="search-row">
+    <input id="songSearch" type="search" placeholder="Search titles, lyrics, songwriters, artists, tags" aria-label="Search songs">
+    <select id="fltAuthor" aria-label="Show"><option value="">All songs</option><option value="original">Originals</option><option value="cowrite">Co-writes</option><option value="cover">Covers</option><option value="unresolved">Not yet known</option></select>
+    <select id="fltReady" aria-label="Readiness"><option value="">Any readiness</option><option value="idea">Idea</option><option value="writing">Writing</option><option value="learning">Learning</option><option value="ready">Ready to perform</option><option value="retired">Retired</option></select>
+  </div>
+  <p id="songCount" class="muted small"></p>
+  <ul id="songList" class="ideas song-list"></ul>
+  <p id="songEmpty" class="muted" hidden>No songs yet. Start a new song, import your song list, or open a captured idea and choose “Make it a song”.</p>
+  <p class="muted small">A backup of everything (songs, lyrics, recordings, attachments and setlists) is made on the Capture screen, under “Keeping your recordings safe”.</p>
+</main>
+
+<!-- WRITE: one song -->
+<main id="write" class="view" hidden>
+  <p id="writeNone" class="card muted">No song chosen. Pick one in Songs, or start a new one there.</p>
+  <div id="writeSong" hidden>
+    <section class="card head">
+      <div class="row-between wrap">
+        <input id="wTitle" class="title" aria-label="Song title" maxlength="120">
+        <span id="wSave" class="save"></span>
+      </div>
+      <div id="wStatus" class="export-state"></div>
+      <div class="buttons">
+        <button id="wPerform">Perform this song</button>
+        <button id="wCopy">Download a song copy</button>
+        <button id="wPrint">Print the chart</button>
+        <button id="wDelete" class="danger">Delete song</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Lyrics and chords</h2>
+      <p class="muted small">Put chords in square brackets where they fall in the words: <code>[G]Down by the [C]river</code>. Label sections with a line such as <code>[Chorus]</code> or <code>{c: Verse 2}</code>. What you type is saved exactly as typed; this is the writing draft.</p>
+      <div class="chart-edit">
+        <textarea id="wDraft" spellcheck="false" rows="14" aria-label="Lyrics and chords (writing draft)"></textarea>
+        <div id="wPreview" class="chart preview" aria-label="Preview"></div>
+      </div>
+      <div class="buttons">
+        <button id="wConvert">Chords written above the words…</button>
+        <button id="wSaveVersion">Save as a version…</button>
+        <button id="wLayout">Chart layout…</button>
+      </div>
+      <p id="wPerfVersion" class="perf-version"></p>
+      <div id="wVersions"></div>
+    </section>
+
+    <details class="card">
+      <summary>Spare lines and alternate verses</summary>
+      <textarea id="wSpare" rows="5" aria-label="Spare lines and alternate verses"></textarea>
+      <p class="muted small">For lines you might use later. Never shown when performing.</p>
+    </details>
+
+    <section class="card">
+      <h2>Arrangements</h2>
+      <p class="muted small">How you play it: sounding key, capo, tuning, harmonica. The one marked for performance is used on stage unless a setlist says otherwise.</p>
+      <div id="wArrangements"></div>
+      <button id="wAddArr">Add an arrangement</button>
+    </section>
+
+    <section class="card">
+      <h2>About this song</h2>
+      <div class="form-grid">
+        <label>Whose song<select id="wAuthorship"><option value="original">Original</option><option value="cowrite">Co-write</option><option value="cover">Cover</option><option value="unresolved">Not yet known</option></select></label>
+        <label>Recording artist<input id="wArtist" placeholder="Who recorded it (for covers)"></label>
+        <label>Other titles<input id="wAlt" placeholder="Separate with ;"></label>
+        <label>Tags<input id="wTags" placeholder="folk; road songs; opener"></label>
+        <label>Readiness<select id="wReady"><option value="idea">Idea</option><option value="writing">Writing</option><option value="learning">Learning</option><option value="ready">Ready to perform</option><option value="retired">Retired</option></select></label>
+        <label>Length (m:ss)<input id="wLength" inputmode="numeric" placeholder="3:30"></label>
+        <label>Tempo (BPM)<span class="inline"><input id="wTempo" inputmode="numeric" placeholder="free" size="5"><button id="wTap" type="button">Tap</button></span></label>
+      </div>
+      <h3>Songwriters</h3>
+      <div id="wWriters"></div>
+      <div class="inline wrap"><input id="wWriterName" placeholder="Add a songwriter"><button id="wAddWriter">Add</button></div>
+      <p class="muted small">Credits you enter are yours. Credits brought in from a song list stay marked “from your song list” until you confirm them; Song Catcher never treats them as established ownership.</p>
+    </section>
+
+    <section class="card">
+      <h2>Recordings</h2>
+      <div id="wRecordings"></div>
+      <div class="buttons">
+        <button id="wScratch" class="rec-small">Record a scratch take</button>
+        <button id="wLinkIdea">Attach a captured idea…</button>
+        <label class="button">Import an audio file<input id="wAudioFile" type="file" accept="audio/*,.m4a,.mp3,.wav,.aac,.ogg,.webm,.caf" hidden></label>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Attachments</h2>
+      <p class="muted small">Lyric sheets, charts, PDFs, photos: kept exactly as added. Viewing a PDF or picture does not turn it into editable text.</p>
+      <div id="wFiles"></div>
+      <label class="button">Add a file<input id="wFile" type="file" hidden></label>
+    </section>
+
+    <section class="card">
+      <h2>History</h2>
+      <div class="inline wrap"><input id="wHistNote" placeholder="What happened (optional)"><button id="wLogPractice">Log a practice</button><button id="wLogNote">Add a note</button></div>
+      <ul id="wHistory" class="history"></ul>
+    </section>
+
+    <details class="card private">
+      <summary>Private notes</summary>
+      <textarea id="wPrivate" rows="5" aria-label="Private notes"></textarea>
+      <p class="muted small">Private: never shown when performing, never searched, never in a printed chart. They are included in your backups, and in a song copy unless you choose to leave them out because the copy is for someone else.</p>
+    </details>
+  </div>
+</main>
+
+<!-- PERFORM: setlists -->
+<main id="perform" class="view" hidden>
+  <div class="row-between wrap">
+    <h1 class="page">Perform</h1>
+    <button id="newSetlist" class="primary">New setlist</button>
+  </div>
+  <ul id="setlistList" class="ideas"></ul>
+  <p id="setEmpty" class="muted" hidden>No setlists yet.</p>
+  <section id="setEdit" class="card" hidden>
+    <div class="form-grid">
+      <label>Setlist name<input id="sName"></label>
+      <label>Date<input id="sDate" type="date"></label>
+      <label>Venue<input id="sVenue"></label>
+      <label>Pause between songs (seconds)<input id="sGap" inputmode="numeric" size="4"></label>
+    </div>
+    <p id="sDuration" class="set-duration"></p>
+    <ol id="sItems" class="set-items"></ol>
+    <div class="inline wrap"><input id="sAddSearch" type="search" placeholder="Add a song: type part of a title or lyric" aria-label="Add a song"></div>
+    <ul id="sAddResults" class="add-results"></ul>
+    <div class="buttons">
+      <button id="sPrepare" class="primary">Prepare for the show</button>
+      <button id="sStart">Start performing</button>
+      <button id="sPrint">Print songbook</button>
+      <button id="sDelete" class="danger">Delete setlist</button>
+    </div>
+    <div id="sChecks" class="checks"></div>
+  </section>
+</main>
+
+<!-- STAGE: performance mode -->
+<main id="stage" class="view stage" hidden>
+  <div class="stage-top">
+    <button id="stExit" class="stage-btn">Leave</button>
+    <div class="stage-title"><span id="stPos" class="muted"></span> <strong id="stSong"></strong><div id="stSetup" class="stage-setup"></div></div>
+    <div class="stage-tools">
+      <button id="stSmaller" class="stage-btn" aria-label="Smaller text">A−</button>
+      <button id="stBigger" class="stage-btn" aria-label="Larger text">A+</button>
+      <button id="stScroll" class="stage-btn">Scroll</button>
+      <button id="stFind" class="stage-btn">Find</button>
+    </div>
+  </div>
+  <div id="stNotice" class="stage-notice" hidden></div>
+  <div id="stFindBox" class="stage-find" hidden><input id="stFindInput" type="search" placeholder="Find a song" aria-label="Find a song"><ul id="stFindResults"></ul></div>
+  <div id="stChart" class="chart stage-chart"></div>
+  <div class="stage-bottom">
+    <button id="stPrev" class="stage-nav">‹ Previous</button>
+    <button id="stNext" class="stage-nav">Next ›</button>
+  </div>
+</main>
+
+<!-- TUNER and practice tools -->
+<main id="tuner" class="view" hidden>
+  <section class="card tuner-card">
+    <div class="row-between wrap">
+      <h1 class="page">Tuner</h1>
+      <label class="inline">Tuning<select id="tTuning"></select></label>
+    </div>
+    <div id="tStrings" class="tuner-strings" role="group" aria-label="String"></div>
+    <div id="tDisplay" class="tuner-display" aria-live="polite">
+      <div id="tNote" class="tuner-note">–</div>
+      <div class="tuner-meter"><div class="tuner-scale"></div><div id="tNeedle" class="tuner-needle"></div></div>
+      <div id="tCents" class="tuner-cents"></div>
+      <div id="tHint" class="tuner-hint">Tap Start and play one string.</div>
+    </div>
+    <div class="buttons"><button id="tStart" class="primary">Start</button><button id="tStop">Stop</button></div>
+    <p class="muted small">The tuner uses the microphone only while it is on, and lets go of it when you stop, leave this screen, or switch apps. It cannot run during a recording.</p>
+  </section>
+  <section class="card">
+    <h2>Metronome and tap tempo</h2>
+    <div class="inline wrap">
+      <label class="inline">BPM<input id="mBpm" inputmode="numeric" size="4" value="90"></label>
+      <label class="inline">Beats per bar<select id="mBeats"><option value="0">No accent</option><option value="2">2</option><option value="3">3</option><option value="4" selected>4</option><option value="6">6</option></select></label>
+      <button id="mStart" class="primary">Start</button><button id="mStop">Stop</button><button id="mTap">Tap</button>
+    </div>
+    <p id="mInfo" class="muted small"></p>
+  </section>
+</main>
+
+<dialog id="modal" class="modal"><form method="dialog"><h2 id="mdTitle"></h2><div id="mdBody"></div><div id="mdButtons" class="buttons"></div></form></dialog>
+<div id="printArea" class="print-area" aria-hidden="true"></div>
+
 <div id="progress" class="progress" hidden><div class="pbox"><div class="pl">Finding the notes…</div><div class="pbar"><div id="pfill"></div></div></div></div>
 
 <script src="detect.js"></script>
+<script src="songs.js"></script>
+<script src="tuner.js"></script>
 <script src="app.js"></script>
+<script src="library.js"></script>
+<script src="perform.js"></script>
 </body>
 </html>

@@ -170,7 +170,7 @@ async function grab(page, click) {
   let d = clone(); delete d.items[0].audio;
   let t = await tryFile('no-audio.json', d);
   ok(/Nothing was restored/.test(t) && /recording is missing/.test(t) && (await count()) === 0, 'Copy without its recording is refused: "' + t + '"');
-  d = clone(); d.version = 2;
+  d = clone(); d.version = 3; // 2 is the library backup format since 0.6.0; 3 does not exist yet
   t = await tryFile('newer.json', d);
   ok(/newer version/.test(t) && (await count()) === 0, 'Unsupported (newer) file version is refused: "' + t + '"');
   d = clone(); delete d.version;

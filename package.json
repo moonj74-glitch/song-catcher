@@ -1,10 +1,10 @@
 {
   "name": "song-catcher",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "private": true,
   "description": "Hum or sing a melody and see the notes and where to play them on guitar. The app itself (song-catcher/) has no dependencies and no build step; Playwright is only for the browser tests.",
   "scripts": {
-    "test:unit": "node tests/test-detect.js && node tests/test-merge.js && node tests/test-legacy.js && node tests/test-voice.js && node tests/test-singing.js",
+    "test:unit": "node tests/test-detect.js && node tests/test-merge.js && node tests/test-legacy.js && node tests/test-voice.js && node tests/test-singing.js && node tests/test-songs.js && node tests/test-tuner.js",
     "test": "bash tests/run-all.sh"
   },
   "devDependencies": {

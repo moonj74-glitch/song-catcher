@@ -82,6 +82,41 @@
     return { tau: tau, ap: d[found] };
   }
 
+  /* One short stretch of sound -> its pitch, for the tuner: YIN at the microphone's own sample
+     rate, refined on the raw difference curve (more exact than the smoothed one). Returns
+     { freq, clarity (0..1), rms } or null when there is no clear pitch. */
+  SC.pitchFrame = function (buf, sr, opts) {
+    opts = opts || {};
+    const N = buf.length, minF = opts.minF || 60, maxF = opts.maxF || 1400;
+    const tauMin = Math.max(2, Math.floor(sr / maxF)), tauMax = Math.min(Math.floor(N / 2), Math.ceil(sr / minF));
+    if (tauMax <= tauMin + 2) return null;
+    let s = 0, mean = 0;
+    for (let i = 0; i < N; i++) mean += buf[i];
+    mean /= N;
+    for (let i = 0; i < N; i++) s += (buf[i] - mean) * (buf[i] - mean);
+    const rms = Math.sqrt(s / N);
+    if (rms < (opts.minRms || 0.002)) return null;
+    const W = N - tauMax, d = new Float64Array(tauMax + 2), dn = new Float64Array(tauMax + 2);
+    let running = 0;
+    dn[0] = 1;
+    for (let tau = 1; tau <= tauMax + 1 && tau + W <= N; tau++) {
+      let acc = 0;
+      for (let j = 0; j < W; j++) { const v = buf[j] - buf[j + tau]; acc += v * v; }
+      d[tau] = acc; running += acc;
+      dn[tau] = running > 0 ? (acc * tau) / running : 1;
+    }
+    const thresh = opts.threshold || 0.12;
+    let found = -1;
+    for (let tau = tauMin; tau <= tauMax; tau++) {
+      if (dn[tau] < thresh) { while (tau + 1 <= tauMax && dn[tau + 1] < dn[tau]) tau++; found = tau; break; }
+    }
+    if (found < 0) return null;
+    let tau = found;
+    const a = d[found - 1], b = d[found], c = d[found + 1], den = a - 2 * b + c;
+    if (found > 1 && found < tauMax && den > 0) tau = found + (0.5 * (a - c)) / den;
+    return { freq: sr / tau, clarity: Math.max(0, 1 - dn[found]), rms };
+  };
+
   function median(arr) {
     if (!arr.length) return NaN;
     const s = Array.from(arr).sort((a, b) => a - b);

@@ -1,8 +1,14 @@
 /* Song Catcher — Stage 1 prototype app. No build step, no dependencies. */
 (() => {
   'use strict';
-  const VERSION = '0.5.0';
+  const VERSION = '0.6.0';
   const $ = (s) => document.querySelector(s);
+  /* What the other parts of the app (library.js, perform.js) can use and hook into. */
+  const core = {
+    VERSION, performing: false, view: '', tabs: {},
+    onWire: [], onReady: [], onShow: [], onRecordStart: [], onRecorded: [], onOpenIdea: [], onIdeaDeleted: [],
+  };
+  window.SCCore = core;
   const fmtTime = (s) => { s = Math.max(0, s || 0); const m = Math.floor(s / 60); const r = s - m * 60; return m + ':' + (r < 10 ? '0' : '') + r.toFixed(r < 60 && s < 600 ? 1 : 0); };
   const fmtClock = (s) => { s = Math.floor(s); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
   const fmtDate = (ms) => new Date(ms).toLocaleString(undefined, { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
@@ -11,19 +17,40 @@
 
   /* ================= storage (IndexedDB) ================= */
   let db;
+  const DB_VERSION = 2; // 1: ideas and recordings; 2: adds songs, setlists, attachments and settings
+  let closeWhenFree = false;
   function openDB() {
     return new Promise((res, rej) => {
-      const rq = indexedDB.open('song-catcher', 1);
+      const rq = indexedDB.open('song-catcher', DB_VERSION);
       rq.onupgradeneeded = () => {
+        // Adds the stores this version needs. Stores that already exist, and everything in them, are left alone.
         const d = rq.result;
-        d.createObjectStore('ideas', { keyPath: 'id' });
-        d.createObjectStore('audio');
-        d.createObjectStore('chunks');
-        d.createObjectStore('sessions', { keyPath: 'id' });
+        const stores = { ideas: { keyPath: 'id' }, audio: null, chunks: null, sessions: { keyPath: 'id' }, songs: { keyPath: 'id' }, setlists: { keyPath: 'id' }, files: { keyPath: 'id' }, settings: { keyPath: 'key' } };
+        for (const [name, o] of Object.entries(stores)) if (!d.objectStoreNames.contains(name)) d.createObjectStore(name, o || undefined);
       };
-      rq.onsuccess = () => { db = rq.result; res(); };
+      let blocked = false;
+      rq.onblocked = () => { blocked = true; notice('Song Catcher is being updated, but an older version is still open in another tab or window. Close that one (nothing in it is lost) and this one will carry on by itself.', true); };
+      rq.onsuccess = () => {
+        db = rq.result;
+        if (blocked) notice('The update finished: the other tab let go, and nothing was lost.');
+        // A newer version opened elsewhere needs this connection closed. Never in the middle of a
+        // recording or a performance: then it waits until they end.
+        db.onversionchange = () => { if (busy()) closeWhenFree = true; else closeForUpdate(); };
+        res();
+      };
       rq.onerror = () => rej(rq.error);
     });
+  }
+  const busy = () => Rec.active || core.performing;
+  function closeForUpdate() {
+    closeWhenFree = false;
+    try { saveNow(); } catch (e) {}
+    try { db.close(); } catch (e) {}
+    notice('A newer version of Song Catcher has been opened in another tab or window. Your work here is saved. Close this tab, or reload it to use the new version.', true);
+  }
+  function whenFree() {
+    if (closeWhenFree && !busy()) closeForUpdate();
+    if (updateReady && !busy()) showUpdate();
   }
   const req = (r) => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
   function txn(stores, fn) {
@@ -40,6 +67,7 @@
     del: (s, k) => txn([s], (t) => t.objectStore(s).delete(k)),
     range: (s, lo, hi) => req(db.transaction(s).objectStore(s).getAll(IDBKeyRange.bound(lo, hi))),
     rangeKeys: (s, lo, hi) => req(db.transaction(s).objectStore(s).getAllKeys(IDBKeyRange.bound(lo, hi))),
+    keys: (s) => req(db.transaction(s).objectStore(s).getAllKeys()),
   };
 
   async function askPersistence() {
@@ -128,6 +156,7 @@
   }
   async function startRecordingInner() {
     stopPlayback();
+    for (const f of core.onRecordStart) f(); // the tuner and metronome give up the audio first
     try {
       if (navigator.storage && navigator.storage.estimate) {
         const e = await navigator.storage.estimate();
@@ -239,6 +268,9 @@
   }
 
   async function stopRecording(reason) {
+    try { await stopRecordingInner(reason); } finally { whenFree(); }
+  }
+  async function stopRecordingInner(reason) {
     if (!Rec.active) return;
     Rec.active = false;
     clearInterval(Rec.timer);
@@ -276,6 +308,7 @@
       const gapNote = Rec.gaps ? ` The recording was briefly interrupted ${Rec.gaps === 1 ? 'once' : Rec.gaps + ' times'} and carried on, so a moment of sound may be missing there.` : '';
       if (why) notice(`${why} All ${fmtClock(idea.duration)} that was captured is saved on this device.${gapNote}`, true);
       else if (gapNote) notice(gapNote.trim(), true);
+      for (const f of core.onRecorded) { try { await f(idea); } catch (e) { console.error(e); } } // e.g. a scratch take for a song
       await openIdea(idea.id, true);
       return;
     }
@@ -349,7 +382,7 @@
           : r.requestedAt
             ? 'Remove this rescued recording from the page? Only do this if you are sure the downloaded file is safely on your device. It cannot be brought back here.'
             : 'Discard this rescued recording? It has not been downloaded or saved anywhere, and it cannot be brought back.';
-        if (confirm(q)) removeRescue(r);
+        if (confirm(q)) { removeRescue(r); checkRecovery(); } // any partly stored copy is offered for recovery again
       }, 'discard');
       item.append(h, p, bs);
       box.appendChild(item);
@@ -377,6 +410,7 @@
         const keys = await store.rangeKeys('chunks', r.session + '|', r.session + '|~');
         await txn(['sessions', 'chunks'], (t) => { t.objectStore('sessions').delete(r.session); keys.forEach((k) => t.objectStore('chunks').delete(k)); });
       } catch (e) {}
+      checkRecovery();
     }
     notice('The rescued recording is now saved on this device as a new idea, checked after saving.');
     await openIdea(idea.id, true);
@@ -411,11 +445,11 @@
 
   async function checkRecovery() {
     const box = $('#recovery');
-    const sessions = await store.all('sessions');
+    // Not the recording being made now, nor one whose full copy the red rescue panel holds.
+    const sessions = (await store.all('sessions')).filter((s) => !(Rec.active && s.id === Rec.session) && !rescues.some((r) => r.session === s.id));
     box.hidden = !sessions.length;
     box.innerHTML = '';
     for (const s of sessions) {
-      if (Rec.active && s.id === Rec.session) { box.hidden = sessions.length < 2; continue; }
       const keys = await store.rangeKeys('chunks', s.id + '|', s.id + '|~');
       const vals = await store.range('chunks', s.id + '|', s.id + '|~');
       const secs = vals.reduce((a, v) => a + v.byteLength / 2, 0) / (s.sampleRate || 48000);
@@ -442,8 +476,9 @@
   }
 
   /* ================= import ================= */
-  async function importAudio(file) {
-    if (!file) return;
+  async function importAudio(file, opts) {
+    if (!file) return null;
+    opts = opts || {};
     let buf;
     try { buf = await file.arrayBuffer(); } catch (e) { notice('That file could not be read (' + errName(e) + '). Nothing was imported.', true); return; }
     const title = file.name.replace(/\.[^.]+$/, '') || defaultTitle(Date.now());
@@ -455,10 +490,11 @@
       });
     } catch (e) {
       notice('Song Catcher could not save that file on this device (' + errName(e) + '). Nothing was imported; your original file is untouched.', true);
-      return;
+      return null;
     }
     askPersistence();
-    await openIdea(idea.id, true);
+    if (!opts.stay) await openIdea(idea.id, true); // staying: the notes are found when it is first opened
+    return idea.id;
   }
 
   /* ================= copies, backups, checking and restoring ================= */
@@ -564,9 +600,14 @@
     renderSaveState();
     deliver(blob, name, 'Download requested. Song Catcher cannot see whether the file finished saving. To confirm it, go to the home screen, choose \u201cCheck a saved file,\u201d and pick the downloaded copy.');
   }
-  async function exportBackup() {
-    const ideas = await store.all('ideas');
-    if (!ideas.length) { notice('There is nothing to back up yet.'); return; }
+  /* Collects ideas (with recordings), songs, attachments, setlists and settings for a file. With
+     songIds, only those songs with their own recordings and attachments (a song copy). */
+  const LIB_FILE_VERSION = 2; // 1: ideas only; 2: adds songs, setlists, attachments and settings
+  async function packLibrary(songIds) {
+    const all = !songIds;
+    const songs = (await store.all('songs')).filter((s) => all || songIds.includes(s.id));
+    const linked = new Set(songs.flatMap((s) => s.recordingIds || []));
+    const ideas = (await store.all('ideas')).filter((i) => all || linked.has(i.id));
     const items = [], keys = [], missing = [], damaged = [];
     for (const i of ideas) {
       const p = await packIdea(i);
@@ -574,18 +615,93 @@
       items.push({ idea: p.idea, audio: p.audio });
       if (p.damaged) damaged.push(i.title); else keys.push([i.id, p.key]);
     }
-    if (!items.length) { notice('None of the ideas here has its recording stored, so there is nothing complete to back up.', true); return; }
-    const d = new Date();
-    const file = { format: 'song-catcher', kind: 'backup', version: FILE_VERSION, app: VERSION, exportedAt: Date.now(), items };
-    const backupBlob = new Blob([JSON.stringify(file)], { type: 'application/json' });
-    const backupName = `Song Catcher backup ${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}.json`;
+    const fileIds = all ? await store.keys('files') : [...new Set(songs.flatMap((s) => (s.attachmentIds || []).concat(s.performAttachmentIds || [])))];
+    const files = [], badFiles = [], lostFiles = [];
+    for (const id of fileIds) {
+      const f = await store.get('files', id);
+      if (!f || !f.buf) { lostFiles.push(id); continue; }
+      const crc = SC.crc32(new Uint8Array(f.buf));
+      if (f.crc != null && (f.crc >>> 0) !== crc) badFiles.push(f.name);
+      const meta = Object.assign({}, f); delete meta.buf;
+      files.push({ meta, crc, data: b64(f.buf) });
+    }
+    const setlists = all ? await store.all('setlists') : [];
+    const settings = all ? await store.all('settings') : [];
+    return { ideas, items, keys, missing, damaged, songs, files, badFiles, lostFiles, setlists, settings };
+  }
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many || one + 's'}`;
+  function packNotes(lib) {
+    let msg = '';
+    if (lib.missing.length) msg += ` Left out because their recordings are missing from this device: ${lib.missing.map((t) => '“' + t + '”').join(', ')}.`;
+    if (lib.damaged.length) msg += ` Included, but their stored recordings no longer match the check values they were saved with and may be damaged: ${quoteList(lib.damaged)}. Keep any earlier copy or backup of ${lib.damaged.length > 1 ? 'them' : 'it'}.`;
+    if (lib.badFiles.length) msg += ` Attachments that no longer match their check values and may be damaged (included as they are): ${quoteList(lib.badFiles)}.`;
+    if (lib.lostFiles.length) msg += ` ${plural(lib.lostFiles.length, 'attachment')} linked to a song ${lib.lostFiles.length === 1 ? 'is' : 'are'} missing from this device and could not be included.`;
+    return msg;
+  }
+  const dateStamp = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+  async function markSongsRequested(songs) {
     const now = Date.now();
-    for (const [id, key] of keys) await updateIdeaFields(id, { exportRequestedAt: now, exportRequestedKey: key });
+    for (const s of songs) { s.exportRequestedAt = now; s.exportRequestedKey = window.SongLib.songKey(s); await store.put('songs', s); }
+  }
+  /* A full backup: every idea with its recording, every song (lyrics, versions, arrangements,
+     history, links to its recordings and attachments), every setlist with its show snapshot, every
+     attachment exactly as it was added, the settings, and any rescued recording held in this page.
+     Unfinished recordings (stopped by a crash) are not ideas yet: Song Catcher offers to recover
+     them first, and any still left are named in the file and in the message as not included. */
+  async function exportBackup() {
+    // A recording that is being made, or whose full copy is held in the red rescue panel (and goes
+    // into this backup from there), is not an unfinished recording waiting to be recovered.
+    const pending = async () => (await store.all('sessions')).filter((s) => !(Rec.active && s.id === Rec.session) && !rescues.some((r) => r.session === s.id));
+    let unfinished = await pending();
+    if (unfinished.length && confirm(`${unfinished.length === 1 ? 'An unfinished recording is' : unfinished.length + ' unfinished recordings are'} waiting to be recovered. Recover ${unfinished.length === 1 ? 'it' : 'them'} now, so the backup includes ${unfinished.length === 1 ? 'it' : 'them'}?`)) {
+      for (const s of unfinished) { try { await finalizeSession(s.id); } catch (e) { /* stays unfinished, and is named below */ } }
+      unfinished = await pending();
+    }
+    const lib = await packLibrary(null);
+    if (!lib.ideas.length && !lib.songs.length && !lib.setlists.length && !rescues.length) { notice('There is nothing to back up yet.' + (unfinished.length ? ' (An unfinished recording is waiting to be recovered on the Capture screen.)' : '')); return; }
+    if (!lib.items.length && !lib.songs.length && !lib.setlists.length && !rescues.length) { notice('None of the ideas here has its recording stored, so there is nothing complete to back up.', true); return; }
+    // Rescued recordings exist only in this page: include each as an idea (the same identity every time).
+    const rescued = rescues.map((r) => ({
+      rescued: true,
+      idea: newIdea({ id: 'idea_' + r.id, title: defaultTitle(r.startedAt) + ' (rescued)', createdAt: r.startedAt, source: 'recording', audioName: r.name, audioMime: 'audio/wav', audioSize: r.wav.byteLength, audioCrc: r.crc, duration: r.secs }),
+      audio: { name: r.name, mime: 'audio/wav', size: r.wav.byteLength, crc: r.crc, data: b64(r.wav) },
+    }));
+    const file = {
+      format: 'song-catcher', kind: 'backup', version: LIB_FILE_VERSION, app: VERSION, exportedAt: Date.now(),
+      items: lib.items.concat(rescued), songs: lib.songs, setlists: lib.setlists, files: lib.files, settings: lib.settings,
+      excluded: { unfinished: unfinished.map((s) => ({ startedAt: s.startedAt, title: s.title || '' })) },
+    };
+    const backupBlob = new Blob([JSON.stringify(file)], { type: 'application/json' });
+    const now = Date.now();
+    for (const [id, key] of lib.keys) await updateIdeaFields(id, { exportRequestedAt: now, exportRequestedKey: key });
+    await markSongsRequested(lib.songs);
     await renderHome();
-    let msg = `Backup download requested with ${items.length} idea${items.length > 1 ? 's' : ''}. Song Catcher cannot see whether the file finished saving. After it downloads, use “Check a saved file” to confirm it, then keep it somewhere outside this browser.`;
-    if (missing.length) msg += ` Left out because their recordings are missing from this device: ${missing.map((t) => '“' + t + '”').join(', ')}.`;
-    if (damaged.length) msg += ` Included, but their stored recordings no longer match the check values they were saved with and may be damaged: ${quoteList(damaged)}. Keep any earlier copy or backup of ${damaged.length > 1 ? 'them' : 'it'}.`;
-    deliver(backupBlob, backupName, msg, true);
+    const what = [plural(lib.items.length, 'idea'), lib.songs.length ? plural(lib.songs.length, 'song') : '', lib.setlists.length ? plural(lib.setlists.length, 'setlist') : '', lib.files.length ? plural(lib.files.length, 'attachment') : ''].filter(Boolean);
+    let msg = `Backup download requested with ${what.length > 1 ? what.slice(0, -1).join(', ') + ' and ' + what[what.length - 1] : what[0]}. Song Catcher cannot see whether the file finished saving. After it downloads, use “Check a saved file” to confirm it, then keep it somewhere outside this browser.`;
+    msg += packNotes(lib);
+    if (rescued.length) msg += ` It also includes ${plural(rescued.length, 'rescued recording')} held only in this page (restoring the backup adds ${rescued.length === 1 ? 'it' : 'them'} as ideas); the red panel stays until you deal with ${rescued.length === 1 ? 'it' : 'them'} there.`;
+    if (unfinished.length) msg += ` Not included: ${plural(unfinished.length, 'unfinished recording')} (from ${unfinished.map((s) => fmtDate(s.startedAt)).join(', ')}) still waiting to be recovered on the Capture screen.`;
+    deliver(backupBlob, `Song Catcher backup ${dateStamp()}.json`, msg, true);
+  }
+  /* One song with its own recordings and attachments, to keep or to move to another device, or
+     (with omitPrivate) to give to someone else without the song's private notes. A copy without
+     private notes is not a full copy, so it never counts as the song's safekeeping copy. */
+  async function exportSongCopy(songId, opts) {
+    const omit = !!(opts && opts.omitPrivate);
+    const lib = await packLibrary([songId]);
+    const song = lib.songs[0];
+    if (!song) { notice('That song could not be found.'); return; }
+    const songs = omit ? lib.songs.map((s) => Object.assign({}, s, { privateNotes: '' })) : lib.songs;
+    const file = { format: 'song-catcher', kind: 'song', version: LIB_FILE_VERSION, app: VERSION, exportedAt: Date.now(), items: lib.items, songs, setlists: [], files: lib.files, settings: [] };
+    if (omit) file.privateOmitted = true;
+    const blob = new Blob([JSON.stringify(file)], { type: 'application/json' });
+    const now = Date.now();
+    for (const [id, key] of lib.keys) await updateIdeaFields(id, { exportRequestedAt: now, exportRequestedKey: key });
+    if (!omit) await markSongsRequested(lib.songs);
+    const what = `“${song.title}” with ${plural(lib.items.length, 'recording')} and ${plural(lib.files.length, 'attachment')}`;
+    deliver(blob, safeName(song.title) + (omit ? ' - to share' : '') + ' - Song Catcher song.json', omit
+      ? `Download requested: ${what}, without its private notes. Because the private notes are left out, this copy does not count as a copy of the song for safekeeping.` + packNotes(lib)
+      : `Download requested: ${what}. To confirm the file, use “Check a saved file” on the Capture screen.` + packNotes(lib), true);
   }
 
   /* Reads and fully validates a Song Catcher file. Changes nothing. */
@@ -593,13 +709,49 @@
     let data;
     try { data = JSON.parse(await file.text()); } catch (e) { return { error: 'That file could not be read as a Song Catcher copy or backup. It may be damaged or incomplete. Nothing was changed.' }; }
     if (!data || data.format !== 'song-catcher' || !Array.isArray(data.items)) return { error: 'That file is not a Song Catcher copy or backup. Nothing was changed.' };
-    if (data.version !== FILE_VERSION) {
-      return { error: (typeof data.version === 'number' && data.version > FILE_VERSION)
+    if (data.version !== FILE_VERSION && data.version !== LIB_FILE_VERSION) {
+      return { error: (typeof data.version === 'number' && data.version > LIB_FILE_VERSION)
         ? 'That file was made by a newer version of Song Catcher, and this version cannot safely read it. Nothing was changed.'
         : 'That file uses a Song Catcher format this version does not recognise. Nothing was changed.' };
     }
-    if (!data.items.length) return { error: 'That file contains no ideas. Nothing was changed.' };
-    return { kind: data.kind, items: data.items.map(checkItem) };
+    const list = (k) => (data.version >= 2 && Array.isArray(data[k]) ? data[k] : []);
+    if (!data.items.length && !list('songs').length && !list('setlists').length) return { error: data.version === 1 ? 'That file contains no ideas. Nothing was changed.' : 'That file contains nothing to restore. Nothing was changed.' };
+    return {
+      kind: data.kind, version: data.version, items: data.items.map(checkItem),
+      songs: list('songs').map(checkSongItem), setlists: list('setlists').map(checkSetlistItem), files: list('files').map(checkFileItem),
+      settings: list('settings').filter((x) => x && typeof x.key === 'string'), excluded: data.excluded || null, privateOmitted: !!data.privateOmitted,
+    };
+  }
+  // A song, setlist or attachment from a file: checked completely before anything is written.
+  function checkSongItem(s, i) {
+    const label = (s && typeof s.title === 'string' && s.title) || `Song ${i + 1}`;
+    const bad = (why) => ({ ok: false, title: label, why });
+    if (!s || typeof s !== 'object' || typeof s.id !== 'string' || !s.id) return bad('its identity is missing');
+    if (typeof s.title !== 'string') return bad('its title is missing');
+    for (const k of ['altTitles', 'songwriters', 'tags', 'versions', 'arrangements', 'recordingIds', 'attachmentIds', 'performAttachmentIds', 'history']) if (s[k] != null && !Array.isArray(s[k])) return bad('its details are damaged');
+    if (s.draft != null && typeof s.draft !== 'string') return bad('its lyrics are damaged');
+    if ((s.versions || []).some((v) => !v || typeof v.id !== 'string' || typeof v.text !== 'string')) return bad('its saved versions are damaged');
+    if ((s.arrangements || []).some((a) => !a || typeof a.id !== 'string')) return bad('its arrangements are damaged');
+    const song = window.SongLib.normalizeSong(JSON.parse(JSON.stringify(s)));
+    return { ok: true, title: label, song, key: window.SongLib.songKey(song) };
+  }
+  function checkSetlistItem(l, i) {
+    const label = (l && typeof l.name === 'string' && l.name) || `Setlist ${i + 1}`;
+    const bad = (why) => ({ ok: false, title: label, why });
+    if (!l || typeof l !== 'object' || typeof l.id !== 'string' || !l.id) return bad('its identity is missing');
+    if (!Array.isArray(l.items) || l.items.some((x) => !x || typeof x.id !== 'string' || typeof x.songId !== 'string')) return bad('its list of songs is damaged');
+    const setlist = JSON.parse(JSON.stringify(l));
+    return { ok: true, title: label, setlist, key: window.SongLib.setlistKey(setlist) };
+  }
+  function checkFileItem(f, i) {
+    const label = (f && f.meta && typeof f.meta.name === 'string' && f.meta.name) || `Attachment ${i + 1}`;
+    const bad = (why) => ({ ok: false, title: label, why });
+    if (!f || !f.meta || typeof f.meta.id !== 'string' || typeof f.data !== 'string') return bad('it is incomplete in the file');
+    let buf; try { buf = unb64(f.data); } catch (e) { return bad('it is damaged in the file'); }
+    const crc = SC.crc32(new Uint8Array(buf));
+    if (f.crc != null && (f.crc >>> 0) !== crc) return bad('it is damaged in the file (its check value does not match)');
+    if (f.meta.size != null && f.meta.size !== buf.byteLength && (f.meta.crc >>> 0) === crc) return bad('it is incomplete in the file');
+    return { ok: true, title: label, id: f.meta.id, meta: f.meta, buf, crc };
   }
   function checkItem(it, i) {
     const label = (it && it.idea && typeof it.idea.title === 'string' && it.idea.title) || `Item ${i + 1}`;
@@ -656,8 +808,42 @@
     if (differ.length) parts.push(`${differ.length} ${differ.length > 1 ? 'are different versions' : 'is a different version'} from what is here now: ${quoteList(differ)}.`);
     if (absent.length) parts.push(`${absent.length} ${absent.length > 1 ? 'are' : 'is'} not in Song Catcher on this device; use “Restore a backup or copy” to bring ${absent.length > 1 ? 'them' : 'it'} in: ${quoteList(absent)}.`);
     if (damaged.length) parts.push(`${damaged.length} could not be used: ${damaged.join('; ')}.`);
+    if (r.version >= 2) parts.push(...(await checkLibraryParts(r)));
     notice(parts.join(' '), true);
-    if (cur && !$('#edit').hidden) renderSaveState(); else await renderHome();
+    if (cur && !$('#edit').hidden) renderSaveState(); else if (core.view === 'home') await renderHome();
+    for (const f of core.onShow) try { f(core.view, 'checked'); } catch (e) {}
+  }
+  const songKeyOf = (s) => window.SongLib.songKey(window.SongLib.normalizeSong(JSON.parse(JSON.stringify(s))));
+  /* The songs, setlists and attachments in a file, compared with what is here. Songs that match
+     exactly are marked as having a checked copy. */
+  async function checkLibraryParts(r) {
+    const out = [], sMatch = [], sDiffer = [], sAbsent = [], sBad = [], fOk = [], fBad = [], lMatch = [], lOther = [];
+    for (const s of r.songs) {
+      if (!s.ok) { sBad.push(`“${s.title}” (${s.why})`); continue; }
+      const lib = await store.get('songs', s.song.id);
+      if (!lib) sAbsent.push(s.title);
+      else if (songKeyOf(lib) !== s.key) sDiffer.push(s.title);
+      else { lib.verifiedAt = Date.now(); lib.verifiedKey = s.key; await store.put('songs', lib); sMatch.push(s.title); }
+    }
+    for (const f of r.files) {
+      if (!f.ok) { fBad.push(`“${f.title}” (${f.why})`); continue; }
+      const here = await store.get('files', f.id);
+      if (here && here.buf && SC.crc32(new Uint8Array(here.buf)) === f.crc) fOk.push(f.title); else fBad.push(`“${f.title}” (${here ? 'the copy on this device is different or damaged' : 'not on this device'})`);
+    }
+    for (const l of r.setlists) {
+      if (!l.ok) { lOther.push(`“${l.title}” (${l.why})`); continue; }
+      const lib = await store.get('setlists', l.setlist.id);
+      if (lib && window.SongLib.setlistKey(lib) === l.key) lMatch.push(l.title); else lOther.push(`“${l.title}” (${lib ? 'different from the one here' : 'not on this device'})`);
+    }
+    if (sMatch.length) out.push(`${plural(sMatch.length, 'song')} ${sMatch.length > 1 ? 'match' : 'matches'} exactly and ${sMatch.length > 1 ? 'are' : 'is'} now marked as having a checked copy.`);
+    if (sDiffer.length) out.push(`${plural(sDiffer.length, 'song')} ${sDiffer.length > 1 ? 'are different versions' : 'is a different version'} from what is here now: ${quoteList(sDiffer)}.`);
+    if (sAbsent.length) out.push(`${plural(sAbsent.length, 'song')} ${sAbsent.length > 1 ? 'are' : 'is'} not on this device: ${quoteList(sAbsent)}.`);
+    if (sBad.length) out.push(`Songs that could not be used: ${sBad.join('; ')}.`);
+    if (r.files.length) out.push(`${plural(fOk.length, 'attachment')} of ${r.files.length} ${fOk.length === 1 ? 'matches' : 'match'} the one stored here byte for byte.` + (fBad.length ? ` Not matching: ${fBad.join('; ')}.` : ''));
+    if (r.setlists.length) out.push(`${plural(lMatch.length, 'setlist')} of ${r.setlists.length} ${lMatch.length === 1 ? 'matches' : 'match'} exactly.` + (lOther.length ? ` Others: ${lOther.join('; ')}.` : ''));
+    if (r.privateOmitted) out.push('This copy was made for sharing, without private notes, so it is not counted as a full copy of the song.');
+    if (r.excluded && r.excluded.unfinished && r.excluded.unfinished.length) out.push(`The file notes that ${plural(r.excluded.unfinished.length, 'unfinished recording')} ${r.excluded.unfinished.length === 1 ? 'was' : 'were'} not included when it was made.`);
+    return out;
   }
 
   async function restoreFile(file) {
@@ -666,6 +852,7 @@
     if (r.error) { notice(r.error, true); return; }
     const added = [], copies = [], same = [], repaired = [], failed = [];
     let lastId = null;
+    const idMap = {}; // what each idea in the file became here, so songs keep their links
     for (const it of r.items) {
       if (!it.ok) { failed.push(`“${it.title}” (${it.why})`); continue; }
       let writtenId = null;
@@ -687,11 +874,13 @@
             repaired.push(it.title); lastId = existing.id;
             if (contentKey(Object.assign({}, existing, fields)) === it.key) {
               await updateIdeaFields(existing.id, { verifiedAt: Date.now(), verifiedKey: it.key });
+              idMap[it.inc.id] = existing.id;
               continue; // details were already identical; only the recording needed repair
             }
             // details differ: fall through and also add the file's version as a separate copy
           } else if (here.state === 'ok' && contentKey(existing) === it.key) {
             await updateIdeaFields(existing.id, { verifiedAt: Date.now(), verifiedKey: it.key });
+            idMap[it.inc.id] = existing.id;
             same.push(it.title); lastId = existing.id; continue;
           }
         }
@@ -714,7 +903,7 @@
         // Count it only after reading it back and confirming the recording is intact.
         const back = await store.get('audio', idea.id), backIdea = await store.get('ideas', idea.id);
         if (!back || !backIdea || back.buf.byteLength !== it.audio.buf.byteLength || SC.crc32(new Uint8Array(back.buf)) !== it.crc) throw new Error('the saved recording did not match when read back');
-        (isCopy ? copies : added).push(it.title); lastId = idea.id;
+        (isCopy ? copies : added).push(it.title); lastId = idea.id; idMap[it.inc.id] = idea.id;
       } catch (e) {
         if (writtenId) { try { await txn(['ideas', 'audio'], (t) => { t.objectStore('ideas').delete(writtenId); t.objectStore('audio').delete(writtenId); }); } catch (x) {} }
         failed.push(`“${it.title}” (it could not be saved on this device: ${errName(e)})`);
@@ -725,16 +914,111 @@
     if (repaired.length) parts.push(`${repaired.length} had ${repaired.length > 1 ? 'their' : 'its'} recording missing or damaged on this device, and it was put back from the file and checked after saving (notes and corrections untouched): ${quoteList(repaired)}`);
     if (copies.length) parts.push(`${copies.length} added as separate “restored copy” ideas because a different version was already here`);
     if (same.length) parts.push(`${same.length} already here and identical, recording included`);
-    let msg = (added.length || copies.length || repaired.length) ? 'Restore finished: ' + parts.join('; ') + '.' : (same.length ? 'Nothing new to restore: ' + parts.join('; ') + '.' : 'Nothing was restored.');
+    const lib = r.version >= 2 ? await restoreLibraryParts(r, idMap) : null;
+    if (lib) {
+      if (lib.sAdded.length) parts.push(`${plural(lib.sAdded.length, 'song')} restored with ${lib.sAdded.length > 1 ? 'their' : 'its'} links, checked after saving`);
+      if (lib.sCopies.length) parts.push(`${plural(lib.sCopies.length, 'song')} added as separate “restored copy” songs because a different version was already here: ${quoteList(lib.sCopies)}`);
+      if (lib.sSame.length) parts.push(`${plural(lib.sSame.length, 'song')} already here and identical`);
+      if (lib.fAdded || lib.fRepaired) parts.push(`${plural(lib.fAdded + lib.fRepaired, 'attachment')} restored byte for byte${lib.fRepaired ? ` (${lib.fRepaired} replacing a damaged copy here)` : ''}`);
+      if (lib.fSame) parts.push(`${plural(lib.fSame, 'attachment')} already here and identical`);
+      if (lib.lAdded.length || lib.lCopies.length) parts.push(`${plural(lib.lAdded.length + lib.lCopies.length, 'setlist')} restored${lib.lCopies.length ? ` (${lib.lCopies.length} as a “restored copy” because a different version was here)` : ''}`);
+      if (lib.lSame.length) parts.push(`${plural(lib.lSame.length, 'setlist')} already here and identical`);
+      failed.push(...lib.failed);
+    }
+    const anyNew = added.length || copies.length || repaired.length || (lib && (lib.sAdded.length || lib.sCopies.length || lib.fAdded || lib.fRepaired || lib.lAdded.length || lib.lCopies.length));
+    const anySame = same.length || (lib && (lib.sSame.length || lib.fSame || lib.lSame.length));
+    let msg = anyNew ? 'Restore finished: ' + parts.join('; ') + '.' : (anySame ? 'Nothing new to restore: ' + parts.join('; ') + '.' : 'Nothing was restored.');
     if (failed.length) msg += ` Not restored: ${failed.join('; ')}.`;
+    if (r.excluded && r.excluded.unfinished && r.excluded.unfinished.length) msg += ` (When this backup was made, ${plural(r.excluded.unfinished.length, 'unfinished recording')} ${r.excluded.unfinished.length === 1 ? 'was' : 'were'} not included.)`;
     notice(msg, true);
+    if (r.songs && r.songs.length && core.tabs.songs) { cur = null; await core.tabs.songs(); return; }
     if (r.items.length === 1 && lastId) await openIdea(lastId); else { show('home'); await renderHome(); }
+  }
+  /* Restores attachments, songs and setlists from a version 2 file, after its ideas. Links are
+     kept: a song points to whatever its recordings and attachments became here. Nothing already
+     here is overwritten: a different version is added as a separate "restored copy". Every write is
+     read back before it counts. */
+  async function restoreLibraryParts(r, idMap) {
+    const SL = window.SongLib;
+    const res = { fAdded: 0, fSame: 0, fRepaired: 0, sAdded: [], sCopies: [], sSame: [], lAdded: [], lCopies: [], lSame: [], failed: [] };
+    const fileMap = {}, songMap = {};
+    for (const f of r.files) {
+      if (!f.ok) { res.failed.push(`attachment “${f.title}” (${f.why})`); continue; }
+      try {
+        const here = await store.get('files', f.id);
+        if (here && here.buf && SC.crc32(new Uint8Array(here.buf)) === f.crc) { fileMap[f.id] = f.id; res.fSame++; continue; }
+        // Attachments never change once added, so a different one here under the same identity is damaged: put the file's back.
+        await store.put('files', Object.assign({}, f.meta, { id: f.id, buf: f.buf, crc: f.crc, size: f.buf.byteLength }));
+        const back = await store.get('files', f.id);
+        if (!back || !back.buf || SC.crc32(new Uint8Array(back.buf)) !== f.crc) throw new Error('the saved attachment did not match when read back');
+        fileMap[f.id] = f.id; if (here) res.fRepaired++; else res.fAdded++;
+      } catch (e) { res.failed.push(`attachment “${f.title}” (${errName(e)})`); }
+    }
+    const remap = (ids, m) => (ids || []).map((id) => m[id] || id);
+    for (const s of r.songs) {
+      if (!s.ok) { res.failed.push(`song “${s.title}” (${s.why})`); continue; }
+      const song = s.song, orig = song.id;
+      try {
+        song.recordingIds = remap(song.recordingIds, idMap);
+        song.attachmentIds = remap(song.attachmentIds, fileMap);
+        song.performAttachmentIds = remap(song.performAttachmentIds, fileMap);
+        const here = await store.get('songs', song.id);
+        if (here && songKeyOf(here) === SL.songKey(song)) {
+          here.verifiedAt = Date.now(); here.verifiedKey = songKeyOf(here); await store.put('songs', here);
+          songMap[orig] = here.id; res.sSame.push(s.title); continue;
+        }
+        const isCopy = !!here;
+        if (isCopy) { song.id = SL.newId('song'); song.title += ' (restored copy)'; }
+        song.exportRequestedAt = 0; song.exportRequestedKey = '';
+        const k = SL.songKey(song);
+        song.verifiedAt = !isCopy && k === s.key ? Date.now() : 0; song.verifiedKey = !isCopy && k === s.key ? k : '';
+        await store.put('songs', song);
+        const back = await store.get('songs', song.id);
+        if (!back || SL.songKey(back) !== k) throw new Error('the saved song did not match when read back');
+        songMap[orig] = song.id; (isCopy ? res.sCopies : res.sAdded).push(s.title);
+      } catch (e) { res.failed.push(`song “${s.title}” (${errName(e)})`); }
+    }
+    for (const l of r.setlists) {
+      if (!l.ok) { res.failed.push(`setlist “${l.title}” (${l.why})`); continue; }
+      const set = l.setlist;
+      try {
+        set.items.forEach((it) => { it.songId = songMap[it.songId] || it.songId; });
+        if (set.snapshot && Array.isArray(set.snapshot.items)) set.snapshot.items.forEach((it) => { it.songId = songMap[it.songId] || it.songId; it.attachmentIds = remap(it.attachmentIds, fileMap); });
+        const here = await store.get('setlists', set.id);
+        if (here && SL.setlistKey(here) === SL.setlistKey(set)) { res.lSame.push(l.title); continue; }
+        const isCopy = !!here;
+        if (isCopy) { set.id = SL.newId('set'); set.name += ' (restored copy)'; }
+        await store.put('setlists', set);
+        const back = await store.get('setlists', set.id);
+        if (!back || SL.setlistKey(back) !== SL.setlistKey(set)) throw new Error('the saved setlist did not match when read back');
+        (isCopy ? res.lCopies : res.lAdded).push(l.title);
+      } catch (e) { res.failed.push(`setlist “${l.title}” (${errName(e)})`); }
+    }
+    // Settings (such as the chart layout) are only filled in where none is set here.
+    for (const st of r.settings) { try { if (!(await store.get('settings', st.key))) await store.put('settings', st); } catch (e) {} }
+    return res;
   }
 
   /* ================= views ================= */
+  // Screens: home, rec, edit (Capture); songs; write; perform and stage (Perform); tuner.
+  const TAB_OF = { home: 'capture', rec: 'capture', edit: 'capture', songs: 'songs', write: 'write', perform: 'perform', stage: 'perform', tuner: 'tuner' };
   function show(v) {
-    for (const id of ['home', 'rec', 'edit']) $('#' + id).hidden = id !== v;
+    for (const el of document.querySelectorAll('main.view')) el.hidden = el.id !== v;
+    document.body.classList.toggle('on-stage', v === 'stage');
+    for (const b of document.querySelectorAll('#nav [data-tab]')) b.setAttribute('aria-current', b.dataset.tab === TAB_OF[v] ? 'page' : 'false');
+    core.view = v;
     window.scrollTo(0, 0);
+    for (const f of core.onShow) { try { f(v); } catch (e) { console.error(e); } }
+  }
+  /* Moving between Capture, Songs, Write, Perform and the Tuner. Never during a recording; the
+     note editor is saved first. */
+  async function navigate(tab, arg) {
+    if (Rec.active) { notice('Stop the recording first (the Stop and save button).'); return false; }
+    if (core.view === 'edit') { stopPlayback(); await saveNow(); cur = null; }
+    if (core.beforeLeave) { const ok = await core.beforeLeave(tab); if (ok === false) return false; }
+    if (tab === 'capture') { cur = null; await renderHome(); show('home'); return true; }
+    if (core.tabs[tab]) { await core.tabs[tab](arg); return true; }
+    return false;
   }
   async function renderHome() {
     const ideas = (await store.all('ideas')).sort((a, b) => b.lastOpenedAt - a.lastOpenedAt);
@@ -829,6 +1113,7 @@
     renderSaveState();
     renderAll();
     $('#rollScroll').scrollLeft = idea.view.scroll || 0;
+    for (const f of core.onOpenIdea) { try { await f(idea); } catch (e) { console.error(e); } } // e.g. which song this recording belongs to
     if (freshAnalysis) await analyze('first');
     // Never replace existing notes automatically: if an idea has notes but no completed analysis
     // (for example its recording was missing and has since been put back), detect while keeping them.
@@ -1451,10 +1736,20 @@
     deliver(new Blob([txt], { type: 'text/plain' }), safeName(cur.idea.title) + ' - tab.txt');
   }
   async function deleteIdea() {
-    if (!confirm(`Delete “${cur.idea.title}” from this browser? This removes the recording and notes from Song Catcher. Any copies you exported are not affected.`)) return;
-    stopPlayback();
     const id = cur.idea.id;
+    const songs = (await store.all('songs')).filter((s) => (s.recordingIds || []).includes(id));
+    const also = songs.length ? ` It is a recording of ${quoteList(songs.map((s) => s.title))}; ${songs.length === 1 ? 'that song keeps' : 'those songs keep'} everything else.` : '';
+    if (!confirm(`Delete “${cur.idea.title}” from this browser? This removes the recording and notes from Song Catcher.${also} Any copies you exported are not affected.`)) return;
+    stopPlayback();
     await txn(['ideas', 'audio'], (t) => { t.objectStore('ideas').delete(id); t.objectStore('audio').delete(id); });
+    // Songs no longer point to a recording that is gone, and their history says what happened.
+    for (const s of songs) {
+      s.recordingIds = s.recordingIds.filter((x) => x !== id);
+      s.history = (s.history || []).concat({ id: uid('h'), at: Date.now(), kind: 'note', text: `Recording “${cur.idea.title}” deleted` });
+      s.updatedAt = Date.now();
+      await store.put('songs', s);
+    }
+    for (const f of core.onIdeaDeleted) { try { f(id); } catch (e) {} }
     cur = null;
     await renderHome(); show('home');
   }
@@ -1462,7 +1757,8 @@
   /* ================= wiring ================= */
   function wire() {
     $('#ver').textContent = VERSION;
-    $('#goHome').onclick = async () => { if (Rec.active) return; stopPlayback(); await saveNow(); cur = null; await renderHome(); show('home'); };
+    $('#goHome').onclick = () => { if (!Rec.active && !core.performing) navigate('capture'); };
+    for (const b of document.querySelectorAll('#nav [data-tab]')) b.onclick = () => navigate(b.dataset.tab);
     $('#btnRecord').onclick = startRecording;
     $('#btnStop').onclick = () => stopRecording('user');
     $('#fileAudio').onchange = (e) => { importAudio(e.target.files[0]); e.target.value = ''; };
@@ -1549,6 +1845,7 @@
 
   async function boot() {
     wire();
+    for (const f of core.onWire) f();
     try { await openDB(); } catch (e) {
       notice('This browser is not letting Song Catcher store anything (private browsing can cause this). Recordings cannot be saved here.', true);
       return;
@@ -1556,16 +1853,19 @@
     try { await migrate(); } catch (e) {}
     await renderHome();
     show('home');
+    for (const f of core.onReady) { try { await f(); } catch (e) { console.error(e); } } // e.g. return to a performance in progress
     if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
       // Song Catcher opens from its saved copy. When a newer version has been fetched in the
-      // background, say so in a small bar of its own (never in place of an important message).
+      // background, say so in a small bar of its own (never in place of an important message),
+      // and never during a recording or a performance.
       const hadVersion = !!navigator.serviceWorker.controller;
-      navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadVersion) showUpdate(); });
+      navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadVersion) { updateReady = true; whenFree(); } });
       navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => {
-        document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => {}); });
+        document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && !busy()) reg.update().catch(() => {}); });
       }).catch(() => {});
     }
   }
+  let updateReady = false;
   function showUpdate() {
     const bar = $('#update');
     bar.innerHTML = '';
@@ -1573,16 +1873,28 @@
     const b = document.createElement('button'); b.className = 'primary'; b.textContent = 'Use it now';
     b.onclick = async () => {
       if (Rec.active) { notice('Finish the recording first; the new version can wait.'); return; }
+      if (core.performing) { notice('Finish the performance first; the new version can wait.'); return; }
       await saveNow();
+      if (core.beforeReload) await core.beforeReload();
       location.reload();
     };
     bar.append(s, b);
     bar.hidden = false;
   }
+  // defineProperties, not Object.assign: assign would copy the getters' values once (db, cur and
+  // updateReady would stay frozen at their start-up values) instead of reading them live.
+  Object.defineProperties(core, Object.getOwnPropertyDescriptors({
+    $, uid, safeName, fmtClock, fmtDate, fmtTime, errName, notice, show, navigate, b64, unb64, download, deliver, shareAction, quoteList, plural,
+    store, txn, req, get db() { return db; }, get rec() { return Rec; }, get cur() { return cur; },
+    startRecording, openIdea, importAudio, renderHome, storedAudio, ctx, audioSession, stopPlayback, saveNow,
+    exportBackup, exportSongCopy, checkFile, restoreFile, whenFree, defaultTitle, newIdea,
+    get updateReady() { return updateReady; }, showUpdate,
+  }));
   window.SongCatcher = {
     get cur() { return cur; }, get rec() { return Rec; }, get rescues() { return rescues; }, get audio() { return actx; }, get rowHeight() { return ROW; }, act, startPlayback, stopPlayback, contentKey, exportStatus,
     // where a note sits on screen (used by automated tests)
     noteBox(i) { const n = cur.idea.notes[i]; const s = $('#rollSpace').getBoundingClientRect(), r = $('#roll').getBoundingClientRect(); return { x0: s.left + n.start * zoom(), x1: s.left + n.end * zoom(), y: r.top + yOf(n.midi) }; },
   };
-  boot();
+  // Start once every part of the app (library.js, perform.js) has loaded.
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
 })();

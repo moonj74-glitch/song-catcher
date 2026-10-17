@@ -1,0 +1,179 @@
+// Song Catcher 0.6.0: the song library's logic — permanent identity, lyrics with chords (ChordPro),
+// chords and capo, search, song-list import (CSV and Excel, from a FICTIONAL sample list), setlists
+// and snapshots, fingerprints, and key/harmonica suggestions.
+const L = require('../song-catcher/songs.js');
+const SC = require('../song-catcher/detect.js');
+const zlib = require('zlib'), fs = require('fs'), path = require('path');
+let fails = 0;
+const ok = (c, m) => { console.log((c ? 'PASS  ' : 'FAIL  ') + m); if (!c) fails++; };
+const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+(async () => {
+  /* identity */
+  const a = L.newSong({ title: 'Same Title' }), b = L.newSong({ title: 'Same Title' });
+  ok(a.id !== b.id && /^song_/.test(a.id) && !a.id.includes('Same'), 'Every song gets its own permanent identity, not taken from its title');
+  const old = { id: 'song_x', title: 'Old record', draft: 'words', songwriters: ['Someone'] };
+  L.normalizeSong(old);
+  ok(old.title === 'Old record' && old.draft === 'words' && old.arrangements.length === 1 && old.songwriters[0].name === 'Someone' && old.authorship === 'unresolved',
+    'Filling in an older or partial song record keeps what is there and adds only what is missing');
+
+  /* charts */
+  const chart = '{title: Example}\n{key: G}\n{soc}\n[G]Down by the [C]river, [D]slow\n\n[Em]Second stanza line\n{eoc}\n[Verse 2]\nPlain words, no chords\n{c: Repeat chorus}\n{sot}\ne|--0--|\n{eot}\n# a remark';
+  const p = L.parseChart(chart);
+  const first = p.lines.find((l) => l.type === 'lyric');
+  ok(first.text === 'Down by the river, slow' && eq(first.chords, [{ pos: 0, chord: 'G' }, { pos: 12, chord: 'C' }, { pos: 19, chord: 'D' }]),
+    'Chords are anchored to the exact place in the words where they were typed');
+  ok(p.meta.title === 'Example' && p.meta.key === 'G', 'Title and key directives are read');
+  ok(p.lines.some((l) => l.type === 'section' && l.label === 'Chorus') && p.lines.some((l) => l.type === 'section' && l.label === 'Verse 2') && p.lines.some((l) => l.type === 'comment' && l.text === 'Repeat chorus'),
+    'Section labels ({soc}, a [Verse 2] line) and comments are recognised');
+  ok(p.lines.filter((l) => l.type === 'blank').length === 1 && p.lines.some((l) => l.type === 'pre' && l.text === 'e|--0--|'), 'The stanza break is kept, and tab lines are kept exactly as typed');
+  ok(L.lyricsOnly(chart).split('\n')[0] === 'Down by the river, slow', 'Words alone (for search and a lyrics-only view) drop the chords and nothing else');
+  ok(eq(L.chunks(first, 0).map((c) => c.chord + '|' + c.text), ['G|Down by the ', 'C|river, ', 'D|slow']), 'Each chord sits over its own piece of the line');
+
+  /* chords, keys, capo */
+  ok(L.transposeChord('Am7', 2) === 'Bm7' && L.transposeChord('F#m7b5', -1) === 'Fm7b5' && L.transposeChord('G/B', 1, true) === 'Ab/C' && L.transposeChord('Dsus4', 5) === 'Gsus4',
+    'Chords move correctly: Am7 up 2 = Bm7, F#m7b5 down 1 = Fm7b5, G/B up 1 = Ab/C, Dsus4 up 5 = Gsus4');
+  ok(L.transposeChord('Chorus', 3) === 'Chorus' && L.transposeChord('N.C.', 2) === 'N.C.' && L.parseChord('Chorus') === null, 'Words that are not chords are never changed');
+  const v = L.arrangementView({ key: 'A', capo: 2, chordsAre: 'sounding', tuning: 'standard' });
+  ok(v.shapesKey === 'G' && v.shiftForShapes === -2, 'Sounding key A with capo 2: shapes in G, and a chart written in sounding chords is shown in G shapes');
+  ok(L.arrangementView({ key: 'E', capo: 1 }).shapesKey === 'Eb' && L.parseKey('f# minor').name === 'F#m' && L.parseKey('F# minor').name === 'F#m' && L.parseKey('Bb').name === 'Bb',
+    'Key names follow normal spelling (E with capo 1 = Eb shapes; F# minor; Bb)');
+
+  /* chords over lyrics -> ChordPro */
+  const plain = 'G        C\nDown the road we go\nAm   D\n\nNo chords on this line';
+  const conv = L.chordsOverLyricsToChordPro(plain);
+  ok(conv.text === '[G]Down the [C]road we go\n[Am] [D]\n\nNo chords on this line' && conv.converted === 2,
+    'Chords written above the words are anchored to the same syllables; a chord-only line is kept; other lines are untouched');
+
+  /* comparing versions */
+  const d = L.diffLines('one\ntwo\nthree', 'one\n2\nthree\nfour');
+  ok(eq(d.map((x) => x.op[0] + x.text), ['sone', 'rtwo', 'a2', 'sthree', 'afour']), 'Comparing two versions shows removed and added lines');
+
+  /* search */
+  const lib = [
+    L.newSong({ title: 'River of Paper Boats', draft: '[G]Paper boats are [C]sailing home', songwriters: [{ name: 'Sample Writer', status: 'entered' }], tags: ['folk'] }),
+    L.newSong({ title: 'Lantern Road', altTitles: ['The Long Way'], artist: 'Placeholder Band', privateNotes: 'secret phrase about boats' }),
+    L.newSong({ title: 'Boats', authorship: 'cover' }),
+  ];
+  let r = L.search(lib, 'boats');
+  ok(r[0].song.title === 'Boats' && r.length === 2, 'Search puts an exact title first, then other matches');
+  ok(L.search(lib, 'sailing home')[0].song.title === 'River of Paper Boats' && L.search(lib, 'sailing home')[0].where === 'lyrics', 'A phrase from the lyrics finds the song');
+  ok(L.search(lib, 'long way')[0].song.title === 'Lantern Road' && L.search(lib, 'sample writer').length === 1 && L.search(lib, 'placeholder').length === 1 && L.search(lib, 'folk').length === 1,
+    'Other titles, songwriter, artist and tags are searched');
+  ok(!L.search(lib, 'secret phrase').length, 'Private notes are never searched');
+  ok(L.search(lib, '', { authorship: 'cover' }).length === 1, 'Songs can be filtered (covers only)');
+
+  /* CSV */
+  const rows = L.parseCSV('﻿a,"b, with comma","line\nbreak","say ""hi"""\r\n1,2,3,4\n');
+  ok(eq(rows, [['a', 'b, with comma', 'line\nbreak', 'say "hi"'], ['1', '2', '3', '4']]), 'CSV: quoted commas, line breaks and quotes inside cells are read correctly');
+  ok(eq(L.parseCSV('Title;Key\nOne;G'), [['Title', 'Key'], ['One', 'G']]), 'Semicolon-separated lists are recognised');
+
+  /* importing the FICTIONAL sample list */
+  const csv = fs.readFileSync(path.join(__dirname, 'fixtures', 'sample-song-list.csv'), 'utf8');
+  const sheet = L.parseCSV(csv);
+  let plan = L.planImport(sheet, { songs: [] });
+  ok(plan.headerRow === 1 && plan.mapping.slice(0, 11).join(',') === 'title,songwriters,artist,authorship,key,capo,duration,tags,readiness,harmonica,notes',
+    'The header row is found below a note line, and every column is matched to a field');
+  const byTitle = (t) => plan.items.find((it) => it.fields.title === t);
+  const river = byTitle('River of Paper Boats');
+  ok(river.fields.authorship === 'original' && river.fields.key === 'G' && river.fields.capo === 2 && river.fields.durationSec === 225 && eq(river.fields.tags, ['folk', 'americana']) && river.fields.harmonicaKey === 'C' && river.fields.harmonicaPosition === '2',
+    'A row is read into fields: original (from "Original? Yes"), key G, capo 2, 3:45, two tags, C harp in 2nd position');
+  ok(byTitle('The Borrowed Coat').fields.authorship === 'cover' && byTitle('Lantern Road').fields.authorship === 'cowrite' && byTitle('Quote "Test" Song').raw.Notes === 'Line one\nline two',
+    '"Original? No" means a cover; co-writes are recognised; original cell values are kept exactly');
+  ok(byTitle('Lantern Road').fields.songwriters.every((w) => w.status === 'imported') && byTitle('Lantern Road').fields.songwriters.length === 2,
+    'Songwriters from a list are marked as imported, never as confirmed ownership');
+  const rep = plan.items.find((it) => it.raw.Notes === 'repeated row');
+  ok(rep.status === 'repeated in this file' && rep.action === 'skip' && rep.firstRow === 3, 'A row repeated in the file is flagged and skipped by default');
+  const unk = byTitle('Unknown Length Tune');
+  ok(unk.issues.length === 6 && !unk.fields.key && !unk.fields.durationSec && !unk.fields.authorship,
+    `Values that are not understood are listed, not guessed (${unk.issues.length}: ${unk.issues.join('; ')})`);
+
+  // commit the import, then import the same list again
+  const library = [];
+  for (const it of plan.items.filter((x) => x.action === 'add')) library.push(L.applyImport(it, null, { fileName: 'sample-song-list.csv', now: 1000 }).song);
+  ok(library.length === 5 && library.every((s) => s.source.kind === 'import' && s.source.raw), `5 songs added, each keeping its original row (${library.length})`);
+  const coat = library.find((s) => s.title === 'The Borrowed Coat');
+  ok(coat.artist === 'The Placeholder Band' && coat.songwriters[0].name === 'Imaginary Composer' && coat.arrangements[0].key === 'D' && coat.arrangements[0].keyStatus === 'imported',
+    'Songwriter and recording artist are kept separate; the key is marked as coming from the list');
+  plan = L.planImport(sheet, { songs: library });
+  ok(plan.items.filter((x) => x.action === 'add').length === 0 && plan.items.filter((x) => x.status === 'already in your library').length === 5,
+    'Importing the same list again adds nothing: every song is recognised as already in the library');
+  // Jason changes a song in the app, then a later list has a different key: nothing is overwritten
+  const lantern = library.find((s) => s.title === 'Lantern Road');
+  lantern.arrangements[0].key = 'E';
+  const later = sheet.map((row) => row.slice());
+  later[3][4] = 'F#m'; later[3][6] = '';
+  plan = L.planImport(later, { songs: library });
+  const it2 = plan.items.find((x) => x.fields.title === 'Lantern Road');
+  ok(it2.action === 'skip' && it2.differences.some((x) => x.field === 'key' && x.have === 'E' && x.file === 'F#m'), 'A later list with a different key shows the difference and changes nothing by default');
+  lantern.durationSec = null;
+  const filled = L.applyImport(Object.assign({}, it2, { fields: Object.assign({}, it2.fields, { durationSec: 250 }) }), lantern, { fileName: 'later.csv' });
+  ok(lantern.arrangements[0].key === 'E' && lantern.durationSec === 250 && filled.filled.includes('length') && !filled.filled.includes('key'),
+    '"Fill empty fields only" fills the empty length and leaves the key Jason changed');
+
+  /* Excel: build a small .xlsx here (both compressed and stored entries, as Excel and others save) */
+  const zip = (files) => {
+    const locals = [], centrals = []; let off = 0;
+    for (const [name, text, deflate] of files) {
+      const raw = Buffer.from(text, 'utf8'), data = deflate ? zlib.deflateRawSync(raw) : raw, nb = Buffer.from(name), crc = SC.crc32(raw);
+      const lh = Buffer.alloc(30); lh.writeUInt32LE(0x04034b50, 0); lh.writeUInt16LE(20, 4); lh.writeUInt16LE(deflate ? 8 : 0, 8); lh.writeUInt32LE(crc, 14); lh.writeUInt32LE(data.length, 18); lh.writeUInt32LE(raw.length, 22); lh.writeUInt16LE(nb.length, 26);
+      const ch = Buffer.alloc(46); ch.writeUInt32LE(0x02014b50, 0); ch.writeUInt16LE(20, 4); ch.writeUInt16LE(20, 6); ch.writeUInt16LE(deflate ? 8 : 0, 10); ch.writeUInt32LE(crc, 16); ch.writeUInt32LE(data.length, 20); ch.writeUInt32LE(raw.length, 24); ch.writeUInt16LE(nb.length, 28); ch.writeUInt32LE(off, 42);
+      locals.push(lh, nb, data); centrals.push(ch, nb); off += 30 + nb.length + data.length;
+    }
+    const cd = Buffer.concat(centrals), end = Buffer.alloc(22);
+    end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(files.length, 8); end.writeUInt16LE(files.length, 10); end.writeUInt32LE(cd.length, 12); end.writeUInt32LE(off, 16);
+    return Buffer.concat([...locals, cd, end]);
+  };
+  const xlsx = zip([
+    ['xl/workbook.xml', '<workbook xmlns:r="r"><sheets><sheet name="Songs &amp; Covers" sheetId="1" r:id="rId1"/></sheets></workbook>', true],
+    ['xl/_rels/workbook.xml.rels', '<Relationships><Relationship Id="rId1" Type="ws" Target="worksheets/sheet1.xml"/></Relationships>', false],
+    ['xl/sharedStrings.xml', '<sst><si><t>Title</t></si><si><t>Length</t></si><si><r><t>Fictional </t></r><r><t>Song</t></r></si><si><t>Ampersand &amp; Song</t></si></sst>', true],
+    ['xl/worksheets/sheet1.xml', '<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="inlineStr"><is><t>Key</t></is></c></row>' +
+      '<row r="2"><c r="A2" t="s"><v>2</v></c><c r="B2"><v>0.0026041666666666665</v></c><c r="C2" t="inlineStr"><is><t>A</t></is></c></row>' +
+      '<row r="3"><c r="A3" t="s"><v>3</v></c><c r="C3" t="str"><v>Em</v></c></row></sheetData></worksheet>', true],
+  ]);
+  const sheets = await L.readXlsx(xlsx.buffer.slice(xlsx.byteOffset, xlsx.byteOffset + xlsx.length));
+  ok(sheets.length === 1 && sheets[0].name === 'Songs & Covers' && eq(sheets[0].rows[0], ['Title', 'Length', 'Key']) && sheets[0].rows[1][0] === 'Fictional Song' && eq(sheets[0].rows[2], ['Ampersand & Song', '', 'Em']),
+    'An Excel file is read: sheet name, shared and inline text, rich text, and an empty cell in the middle of a row');
+  plan = L.planImport(sheets[0].rows, { songs: [] });
+  ok(plan.items[0].fields.durationSec === 225 && plan.items[0].fields.key === 'A', 'An Excel time cell (a fraction of a day) is read as a length: 3:45');
+  let threw = false; try { await L.readXlsx(new Uint8Array([1, 2, 3]).buffer); } catch (e) { threw = /not a ZIP/.test(e.message); }
+  ok(threw, 'A file that is not an Excel file is refused with a clear reason');
+
+  /* setlists and snapshots */
+  const s1 = L.newSong({ title: 'Known Length', durationSec: 200, draft: 'v1 words' });
+  const s2 = L.newSong({ title: 'Unknown Length', draft: 'other words' });
+  s1.versions.push({ id: 'ver1', at: 1, label: 'Gig version', text: '[G]v1 words' }); s1.performVersionId = 'ver1';
+  const set = L.newSetlist({ name: 'Friday', gapSec: 20 });
+  set.items.push(L.newSetItem(s1.id), L.newSetItem(s2.id));
+  set.items[0].introSec = 30;
+  const dur = L.setlistDuration(set, { [s1.id]: s1, [s2.id]: s2 });
+  ok(dur.total === 200 + L.DEFAULT_SONG_SEC + 30 + 20 && dur.estimated === 1, `Setlist length counts song lengths, introductions and pauses, and says how many are estimates (${L.fmtDuration(dur.total)}, ${dur.estimated} estimated)`);
+  const snap = L.snapshotSetlist(set, { [s1.id]: s1, [s2.id]: s2 }, 5000);
+  ok(snap.snapshot.items[0].text === '[G]v1 words' && snap.problems.length === 1 && /no performance version/.test(snap.problems[0].text),
+    'Preparing a setlist freezes each chosen performance version, and names songs with none chosen');
+  s1.draft = 'rewritten draft'; s1.versions[0].text = 'changed in place';
+  ok(snap.snapshot.items[0].text === '[G]v1 words', 'Later writing does not change the frozen show (not even an edited version)');
+  ok(!L.snapshotChanged(snap.snapshot.items[0], s1), 'Editing only the writing draft does not count as a change to the show');
+  s1.versions.push({ id: 'ver2', at: 2, label: 'New', text: 'new' }); s1.performVersionId = 'ver2';
+  ok(L.snapshotChanged(snap.snapshot.items[0], s1), 'Choosing a different performance version is flagged as a change since the show was prepared');
+
+  /* fingerprints */
+  const k1 = L.songKey(s1);
+  s1.updatedAt = 99; s1.verifiedKey = 'x';
+  ok(L.songKey(s1) === k1, 'A song fingerprint ignores bookkeeping (save times, check marks)');
+  s1.arrangements[0].capo = 3;
+  ok(L.songKey(s1) !== k1, 'A song fingerprint changes with any real change (the capo)');
+
+  /* suggestions */
+  const scale = [60, 62, 64, 65, 67, 69, 71, 72, 67, 64, 60].map((m, i) => ({ midi: m, start: i * 0.5, end: i * 0.5 + 0.45 }));
+  const kc = L.keyCandidates(scale);
+  ok(['C', 'Am'].includes(kc.candidates[0].key), `A C major melody suggests ${kc.candidates.map((c) => c.key).join(', ')} (uncertain: ${kc.uncertain})`);
+  ok(L.keyCandidates(scale.slice(0, 4)).uncertain, 'A four-note fragment is reported as uncertain, not given a key');
+  ok(L.harmonicaFor('G', 2) === 'C' && L.harmonicaFor('G', 1) === 'G' && L.harmonicaFor('Dm', 3) === 'C' && L.harmonicaFor('Am', 4) === 'C' && L.harmonicaFor('A', 2) === 'D',
+    'Harmonica: G in 2nd position = C harp, 1st = G harp, Dm in 3rd = C, Am in 4th = C, A in 2nd = D');
+  ok(L.tapTempo([0, 500, 1000, 1500, 2000]) === 120 && L.tapTempo([0, 500]) === null, 'Tap tempo: taps half a second apart = 120 BPM (and needs at least three taps)');
+
+  console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+  process.exit(fails ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(2); });

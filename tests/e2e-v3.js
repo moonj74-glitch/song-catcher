@@ -23,11 +23,11 @@ const ready = (p) => p.waitForFunction(() => SongCatcher.cur && SongCatcher.cur.
 const notes = (p) => p.evaluate(() => SongCatcher.cur.idea.notes.map((n) => [n.start, n.end, n.midi, !!n.edited]));
 const badges = (p) => p.$$eval('#ideaList .badge', (b) => b.map((x) => x.textContent));
 // raw IndexedDB helpers that run inside the page, bypassing the app
-const idb = (p, fn, arg) => p.evaluate(async ([src, a]) => {
+// (Sent as one expression: the app's security rules forbid building code from text inside the page.)
+const idb = (p, fn, arg) => p.evaluate(`(async () => {
   const d = await new Promise((r) => { const q = indexedDB.open('song-catcher'); q.onsuccess = () => r(q.result); });
-  const run = new Function('d', 'a', 'return (' + src + ')(d, a)');
-  const out = await run(d, a); d.close(); return out;
-}, [fn.toString(), arg]);
+  const out = await (${fn.toString()})(d, ${JSON.stringify(arg === undefined ? null : arg)}); d.close(); return out;
+})()`);
 const R = (q) => new Promise((res, rej) => { q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); });
 
 async function newPage(browser) {
@@ -56,7 +56,7 @@ async function restore(page, file, re) {
   return t;
 }
 async function openByTitle(page, pred) {
-  await page.evaluate((src) => { const f = new Function('t', 'return (' + src + ')(t)'); [...document.querySelectorAll('#ideaList li button')].find((x) => f(x.querySelector('.t').textContent)).click(); }, pred.toString());
+  await page.evaluate(`(() => { const f = (${pred.toString()}); [...document.querySelectorAll('#ideaList li button')].find((x) => f(x.querySelector('.t').textContent)).click(); })()`);
   await page.waitForSelector('#edit:not([hidden])');
 }
 async function waitNotice(page, re) { await page.waitForFunction((s) => new RegExp(s).test(document.querySelector('#notice').textContent), re.source, { timeout: 15000 }); return noticeText(page); }
