@@ -125,7 +125,11 @@
       for (const id of atts) { const f = await C.store.get('files', id); if (!f || !f.buf || (f.crc != null && SC.crc32(new Uint8Array(f.buf)) !== (f.crc >>> 0))) bad.push(f ? f.name : 'an attachment'); }
       out.push(bad.length ? { ok: false, text: `Missing or damaged on this device: ${bad.join(', ')}.` } : { ok: true, text: `${atts.length} attachment${atts.length === 1 ? '' : 's'} shown on stage ${atts.length === 1 ? 'is' : 'are'} on this device and intact.` });
     }
-    // 4. Things that are good to know
+    // 4. PDF charts: how much shows inside Song Catcher depends on the browser
+    const pdfs = [];
+    for (const id of atts) { const f = await C.store.get('files', id); if (f && C.lib.fileKind(f) === 'pdf') pdfs.push(f.name); }
+    if (pdfs.length) out.push({ ok: null, text: `PDF chart${pdfs.length === 1 ? '' : 's'} on stage (${pdfs.join(', ')}): on iPhone, a PDF inside Song Catcher may show only its first page. Try ${pdfs.length === 1 ? 'it' : 'them'} on stage before the show; the “full screen” button opens the whole PDF, and a picture of each page always shows in full.` });
+    // 5. Things that are good to know
     let persisted = null; try { persisted = navigator.storage && navigator.storage.persisted ? await navigator.storage.persisted() : null; } catch (e) {}
     out.push({ ok: null, text: persisted ? 'This browser has agreed to keep Song Catcher’s data.' : 'This browser has not promised to keep Song Catcher’s data; keep a backup.' });
     out.push({ ok: null, text: 'wakeLock' in navigator ? 'This browser can keep the screen on during the show.' : 'This browser cannot keep the screen on. On iPhone, set Settings › Display & Brightness › Auto-Lock to Never for the show.' });
@@ -227,7 +231,16 @@
       const u = URL.createObjectURL(new Blob([f.buf], { type: f.mime || 'application/octet-stream' })); urls.push(u);
       const kind = C.lib.fileKind(f);
       if (kind === 'image') box.appendChild(el('img', { src: u, alt: f.name, class: 'stage-image' }));
-      else if (kind === 'pdf') box.appendChild(el('div', { class: 'stage-pdf' }, el('object', { data: u, type: 'application/pdf', 'aria-label': f.name }, el('a', { href: u, target: '_blank' }, 'Open ' + f.name))));
+      else if (kind === 'pdf') {
+        // Browsers differ: some show every page here, iPhone may show only the first, some none.
+        // The buttons always work: a full-screen view, or (on phones) Files or Books via the share sheet.
+        const share = C.shareAction(new Blob([f.buf], { type: 'application/pdf' }), f.name);
+        box.appendChild(el('div', { class: 'stage-pdf' },
+          el('object', { data: u, type: 'application/pdf', 'aria-label': f.name }, el('p', { class: 'muted' }, 'This browser cannot show the PDF here.')),
+          el('div', { class: 'stage-pdf-tools' },
+            el('button', { class: 'stage-btn', onclick: () => window.open(u, '_blank') }, 'Open ' + f.name + ' full screen'),
+            share ? el('button', { class: 'stage-btn', onclick: share.fn }, 'Open in Files or Books') : '')));
+      }
       else if (kind === 'text') box.appendChild(el('pre', { class: 'ch-pre' }, new TextDecoder().decode(f.buf)));
     }
     box.scrollTop = 0;

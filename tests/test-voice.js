@@ -74,6 +74,13 @@ const s = (midi, dur, o = {}) => Object.assign({ midi, dur, gap: 0.08 }, o);
   r = await SC.analyze(voice([s(60, .4, { gap: .2 }), s(72, .15, { gap: .2 }), s(60, .4)]), SR, {});
   ok(names(r) === 'C4 C5 C4', `A short note an octave away after a rest is kept (${names(r)})`);
 
+  // 12. A deliberate key change (the phrase repeated a semitone, then a whole step, higher) is
+  // musical movement, not drift: every note is read in the new key
+  const phrase = [60, 64, 67, 64, 62, 60];
+  const keys = [0, 1, 2].flatMap((k) => phrase.map((m) => m + k));
+  r = await SC.analyze(voice(keys.map((m) => s(m, 0.4))), SR, {});
+  ok(names(r) === keys.map(SC.midiName).join(' ') && r.driftCents < 25, `A deliberate key change up a semitone and a whole step is kept, not treated as drift (${names(r)})`);
+
   console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
   process.exit(fails ? 1 : 0);
 })();

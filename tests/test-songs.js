@@ -174,6 +174,27 @@ const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
     'Harmonica: G in 2nd position = C harp, 1st = G harp, Dm in 3rd = C, Am in 4th = C, A in 2nd = D');
   ok(L.tapTempo([0, 500, 1000, 1500, 2000]) === 120 && L.tapTempo([0, 500]) === null, 'Tap tempo: taps half a second apart = 120 BPM (and needs at least three taps)');
 
+  /* reading large files piece by piece */
+  const layoutOf = (bytes, size) => { const j = new L.JsonLayout(); for (let i = 0; i < bytes.length; i += size) j.feed(bytes.subarray(i, i + size)); return j.end(); };
+  const rebuild = (bytes, members) => {
+    const td = new TextDecoder(), txt = (a, b) => td.decode(bytes.subarray(a, b)), out = {};
+    for (const m of members) out[JSON.parse(txt(m.kStart, m.kEnd))] = m.array ? m.elements.map(([a, b]) => JSON.parse(txt(a, b))) : JSON.parse(txt(m.start, m.end));
+    return out;
+  };
+  const big = 'QUJD'.repeat(50000);
+  const doc = { format: 'song-catcher', kind: 'backup', version: 2, exportedAt: 1760000000000, empty: [], nested: { a: [1, { b: '}]' }] }, n: null, t: true,
+    items: [{ idea: { title: 'Quote "inside" \\ back\\slash', notes: [[0.1, 0.5, 64], [1, 2, 62]] }, audio: { data: big } }, { idea: { title: 'Café — “Ünïcode” 🎸' }, audio: { data: 'AAAA' } }, 7, 'text, with comma ] and bracket'],
+    songs: [{ id: 's1', title: 'Song, with {braces}' }] };
+  const bytes = new TextEncoder().encode(JSON.stringify(doc, null, 1));
+  let allSame = true;
+  for (const size of [1, 2, 7, 64, 4096, 1 << 22]) allSame = allSame && eq(rebuild(bytes, layoutOf(bytes, size)), doc);
+  ok(allSame, 'Large files: every member and list element is found exactly, read in pieces of 1 byte up to 4 MB (escaped quotes, backslashes, accents, emoji, brackets inside text)');
+  const bom = new Uint8Array([0xef, 0xbb, 0xbf, ...new TextEncoder().encode('{"a":[1,2]}')]);
+  ok(eq(rebuild(bom, layoutOf(bom, 3)), { a: [1, 2] }) && eq(layoutOf(new TextEncoder().encode(' {} '), 1), []), 'A byte-order mark at the start and an empty file object are accepted');
+  const bad = (t) => { try { layoutOf(typeof t === 'string' ? new TextEncoder().encode(t) : t, 5); return false; } catch (e) { return true; } };
+  ok(bad(bytes.subarray(0, bytes.length - 10)) && bad(bytes.subarray(0, 300)) && bad('[1,2]') && bad('{"a":1} extra') && bad('{"a":[1,2}') && bad(fs.readFileSync(path.join(__dirname, 'mary.wav'))) && bad(''),
+    'Cut-off files, lists instead of objects, extra data, mismatched brackets, a WAV file and an empty file are all refused');
+
   console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
   process.exit(fails ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(2); });

@@ -389,6 +389,7 @@
     if (chosen) await linkIdea(chosen);
   }
   async function recordScratch() {
+    stopPlayer(); // one thing uses the sound at a time
     await saveSong();
     pendingScratch = current.id;
     await C.startRecording();
@@ -435,12 +436,16 @@
     viewUrl = URL.createObjectURL(new Blob([f.buf], { type: f.mime || 'application/octet-stream' }));
     let body;
     if (kind === 'image') body = el('img', { src: viewUrl, alt: f.name, class: 'att-image' });
-    else if (kind === 'pdf') body = el('div', {}, el('iframe', { src: viewUrl, title: f.name, class: 'att-pdf' }), el('p', { class: 'muted small' }, 'If the PDF does not show here, use Open.'));
+    else if (kind === 'pdf') body = el('div', {}, el('iframe', { src: viewUrl, title: f.name, class: 'att-pdf' }), el('p', { class: 'muted small' }, 'If the PDF does not show here, or only its first page shows (as on iPhone), use Open' + (C.shareAction(new Blob(), 'x.pdf') ? ' or “Share or Save to Files” to read it in Files or Books.' : '.')));
     else if (kind === 'text') body = el('pre', { class: 'raw' }, new TextDecoder().decode(f.buf));
     else body = el('p', {}, 'Song Catcher cannot show this kind of file; it is kept exactly as added. Use Open or Download.');
-    const r = await modal(f.name, body, [{ label: 'Open', value: 'open' }, { label: 'Download', value: 'download' }, { label: 'Close', value: null, primary: true }]);
-    if (r === 'open') window.open(viewUrl, '_blank');
-    if (r === 'download') C.download(new Blob([f.buf], { type: f.mime || 'application/octet-stream' }), f.name);
+    // Open and Share run inside the tap itself: phones refuse new windows and the share sheet otherwise.
+    const blob = new Blob([f.buf], { type: f.mime || 'application/octet-stream' });
+    const share = C.shareAction(blob, f.name);
+    const r = await modal(f.name, body, [{ label: 'Open', value: () => { window.open(viewUrl, '_blank'); return 'open'; } }]
+      .concat(share ? [{ label: share.label, value: () => { share.fn(); return 'share'; } }] : [{ label: 'Download', value: 'download' }])
+      .concat([{ label: 'Close', value: null, primary: true }]));
+    if (r === 'download') C.download(blob, f.name);
   }
   function toggleStage(id) {
     const on = current.performAttachmentIds.includes(id);

@@ -628,6 +628,93 @@
       JSON.stringify(song.performAttachmentIds || []) !== JSON.stringify(snapItem.attachmentIds || []) || song.title !== snapItem.title;
   };
 
+  /* ---------- reading large Song Catcher files ---------- */
+  /* Finds where things are in a JSON file too large to hold comfortably as one piece of text (a
+     phone can close a page that grows too big): the byte range of each top-level member's name and
+     value and, for members whose value is a list, of each element. Feed it the file's bytes in
+     order, a few megabytes at a time. It does not check the JSON fully: each piece is parsed on
+     its own afterwards, which does. end() throws if the file is not one complete JSON object.
+     (Bytes are scanned as they are: in UTF-8 no byte of a multi-byte character can be mistaken for
+     a quote, bracket, brace or comma.) */
+  const WS = new Set([0x20, 0x09, 0x0a, 0x0d]);
+  L.JsonLayout = class {
+    constructor() {
+      this.pos = 0; this.depth = 0; this.state = 'start'; this.inStr = false; this.esc = false; this.strRole = '';
+      this.members = []; this.m = null; this.kStart = -1; this.el = -1; this.last = -1;
+    }
+    fail(why) { throw new Error(why + ' (at byte ' + this.pos + ')'); }
+    feed(u) {
+      let i = 0, bs = -2;
+      const n = u.length;
+      while (i < n) {
+        const p = this.pos + i;
+        if (this.inStr) {
+          if (this.esc) { this.esc = false; i++; continue; }
+          // jump to the next quote or backslash (a recording's text has neither until its end)
+          const q = u.indexOf(0x22, i);
+          if (bs < i && bs !== -1) bs = u.indexOf(0x5c, i);
+          if (bs !== -1 && (q === -1 || bs < q)) { this.esc = true; i = bs + 1; continue; }
+          if (q === -1) { i = n; break; }
+          i = q; this.inStr = false; this.last = this.pos + q;
+          if (this.strRole === 'key') { this.kEnd = this.pos + q + 1; this.state = 'colon'; }
+          else if (this.strRole === 'value') { this.m.end = this.pos + q + 1; this.state = 'after'; }
+          i++; continue;
+        }
+        const b = u[i];
+        if (WS.has(b) || (this.state === 'start' && p < 3 && (b === 0xef || b === 0xbb || b === 0xbf))) { i++; continue; } // spaces, or a byte-order mark
+        if (this.depth >= 2) this.inside(b, p);
+        else this.top(b, p);
+        this.last = p;
+        i++;
+      }
+      this.pos += n;
+    }
+    // inside a member's value (a list or an object)
+    inside(b, p) {
+      const m = this.m, listLevel = this.depth === 2 && m.array;
+      if (listLevel && b === 0x2c) { m.elements.push(this.el === -1 ? [p, p] : [this.el, this.last + 1]); this.el = -1; return; }
+      if (b === 0x7d || b === 0x5d) {
+        if (listLevel) { if (b !== 0x5d) this.fail('mismatched brackets'); if (this.el !== -1) m.elements.push([this.el, this.last + 1]); this.el = -1; }
+        if (--this.depth === 1) { m.end = p + 1; this.state = 'after'; }
+        return;
+      }
+      if (listLevel && this.el === -1) this.el = p;
+      if (b === 0x22) { this.inStr = true; this.strRole = 'inner'; }
+      else if (b === 0x7b || b === 0x5b) this.depth++;
+    }
+    // the top-level object: names, colons, values, commas
+    top(b, p) {
+      switch (this.state) {
+        case 'start': if (b !== 0x7b) this.fail('not a JSON object'); this.depth = 1; this.state = 'key'; return;
+        case 'key':
+          if (b === 0x7d && !this.members.length) { this.depth = 0; this.state = 'done'; return; }
+          if (b !== 0x22) this.fail('a name was expected');
+          this.kStart = p; this.inStr = true; this.strRole = 'key'; return;
+        case 'colon': if (b !== 0x3a) this.fail('a colon was expected'); this.state = 'value'; return;
+        case 'value':
+          this.m = { kStart: this.kStart, kEnd: this.kEnd, start: p, end: -1, array: b === 0x5b, elements: b === 0x5b ? [] : null };
+          this.members.push(this.m);
+          if (b === 0x5b || b === 0x7b) { this.depth = 2; this.el = -1; this.state = 'inside'; }
+          else if (b === 0x22) { this.inStr = true; this.strRole = 'value'; }
+          else this.state = 'scalar';
+          return;
+        case 'scalar':
+          if (b === 0x2c || b === 0x7d) { this.m.end = this.last + 1; this.state = 'after'; this.top(b, p); }
+          return;
+        case 'after':
+          if (b === 0x2c) { this.state = 'key'; return; }
+          if (b === 0x7d) { this.depth = 0; this.state = 'done'; return; }
+          this.fail('a comma was expected');
+          return;
+        default: this.fail('extra data after the end');
+      }
+    }
+    end() {
+      if (this.state !== 'done' || this.inStr) throw new Error('the file is incomplete');
+      return this.members;
+    }
+  };
+
   /* ---------- fingerprints (for "Check a saved file") ---------- */
   const stable = (v) => JSON.stringify(v, (k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.keys(x).sort().reduce((o, kk) => (o[kk] = x[kk], o), {}) : x));
   const IGNORE = ['updatedAt', 'exportRequestedAt', 'exportRequestedKey', 'verifiedAt', 'verifiedKey', 'lastOpenedAt'];

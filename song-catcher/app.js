@@ -1,7 +1,7 @@
 /* Song Catcher — Stage 1 prototype app. No build step, no dependencies. */
 (() => {
   'use strict';
-  const VERSION = '0.6.0';
+  const VERSION = '0.6.1';
   const $ = (s) => document.querySelector(s);
   /* What the other parts of the app (library.js, perform.js) can use and hook into. */
   const core = {
@@ -519,14 +519,20 @@
     if (!touchDevice || !navigator.share || !navigator.canShare) return null;
     let file;
     try { file = new File([blob], name, { type: blob.type || 'application/octet-stream' }); if (!navigator.canShare({ files: [file] })) return null; } catch (e) { return null; }
-    return {
+    const action = {
       label: 'Share or Save to Files',
       fn: async () => {
-        try { await navigator.share({ files: [file], title: name }); } catch (e) {
-          if (!e || e.name !== 'AbortError') notice('Sharing did not work here (' + errName(e) + '). Use the download instead.', true);
+        // Whatever happens, nothing here claims the file was saved: only "Check a saved file" can.
+        try {
+          await navigator.share({ files: [file], title: name });
+          notice(`Shared \u201c${name}\u201d. Song Catcher cannot see where it went; to confirm a saved copy, use \u201cCheck a saved file\u201d with it.`, true);
+        } catch (e) {
+          if (e && e.name === 'AbortError') notice(`Sharing was cancelled, so nothing was saved through the share sheet. You can try again.`, true, [action]);
+          else notice('Sharing did not work here (' + errName(e) + '). Nothing was saved through the share sheet; use the download instead.', true);
         }
       },
     };
+    return action;
   }
   /* Downloads a file and, on phones, offers the share sheet as well. */
   function deliver(blob, name, msg, keep) {
@@ -579,7 +585,29 @@
     const crc = SC.crc32(new Uint8Array(au.buf));
     if (idea.audioCrc == null) { idea.audioCrc = crc; idea.audioSize = au.buf.byteLength; await store.put('ideas', idea); }
     const damaged = (idea.audioCrc >>> 0) !== crc;
-    return { idea, key: contentKey(idea), damaged, audio: { name: au.name, mime: au.mime, size: au.buf.byteLength, crc, data: b64(au.buf) } };
+    const audio = { name: au.name, mime: au.mime, size: au.buf.byteLength, crc };
+    return { idea, key: contentKey(idea), damaged, audio, part: itemPart(idea, audio, au.buf) };
+  }
+  /* Files are built in pieces (Blobs), never as one long string: a backup of a large library
+     would otherwise need several times its own size in memory, and a phone can close a page that
+     grows too big. A recording is turned into text a little at a time. The file is the same JSON
+     as before; only the way it is put together changed. */
+  function b64Blob(buf) {
+    const u = new Uint8Array(buf), out = [];
+    for (let i = 0; i < u.length; i += 0xC000) out.push(btoa(String.fromCharCode.apply(null, u.subarray(i, i + 0xC000)))); // 0xC000 is a multiple of 3, so the pieces join up exactly
+    return new Blob(out);
+  }
+  // One idea with its recording: {"idea":…,"audio":{"name":…,…,"data":"…"}}
+  const itemPart = (idea, audio, buf, rescued) => new Blob([(rescued ? '{"rescued":true,' : '{') + '"idea":' + JSON.stringify(idea) + ',"audio":' + JSON.stringify(audio).slice(0, -1) + ',"data":"', b64Blob(buf), '"}}']);
+  const filePart = (meta, crc, buf) => new Blob(['{"meta":' + JSON.stringify(meta) + ',"crc":' + crc + ',"data":"', b64Blob(buf), '"}']);
+  const listOf = (parts) => parts.flatMap((x, i) => (i ? [',', x] : [x]));
+  // A whole Song Catcher file from its parts: head fields, then the lists, then tail fields.
+  function catcherFile(head, lib, tail) {
+    const fields = (o) => Object.entries(o).filter(([, v]) => v !== undefined).map(([k, v]) => ',' + JSON.stringify(k) + ':' + JSON.stringify(v)).join('');
+    const out = ['{"format":"song-catcher"' + fields(head) + ',"items":[', ...listOf(lib.items), ']'];
+    if (lib.songs) out.push(',"songs":' + JSON.stringify(lib.songs) + ',"setlists":' + JSON.stringify(lib.setlists) + ',"files":[', ...listOf(lib.files), '],"settings":' + JSON.stringify(lib.settings));
+    out.push(fields(tail || {}) + '}');
+    return new Blob(out, { type: 'application/json' });
   }
   const damagedText = 'The recording stored on this device no longer matches the check value it was saved with, so it may be damaged. The copy holds the recording exactly as it is stored now. If you have an earlier Song Catcher copy or backup of this idea, keep it: “Restore a backup or copy” can put the original recording back.';
   async function updateIdeaFields(id, fields) {
@@ -592,8 +620,7 @@
     await saveNow();
     const p = await packIdea(cur.idea);
     if (!p.audio) { notice('The original recording for this idea is missing from this device, so a complete copy cannot be made.', true); return; }
-    const file = { format: 'song-catcher', kind: 'idea', version: FILE_VERSION, app: VERSION, exportedAt: Date.now(), items: [{ idea: p.idea, audio: p.audio }] };
-    const blob = new Blob([JSON.stringify(file)], { type: 'application/json' });
+    const blob = catcherFile({ kind: 'idea', version: FILE_VERSION, app: VERSION, exportedAt: Date.now() }, { items: [p.part] });
     const name = safeName(cur.idea.title) + ' - Song Catcher copy.json';
     if (p.damaged) { deliver(blob, name, 'Download requested. ' + damagedText, true); return; }
     await updateIdeaFields(cur.idea.id, { exportRequestedAt: Date.now(), exportRequestedKey: p.key });
@@ -612,7 +639,7 @@
     for (const i of ideas) {
       const p = await packIdea(i);
       if (!p.audio) { missing.push(i.title); continue; }
-      items.push({ idea: p.idea, audio: p.audio });
+      items.push(p.part);
       if (p.damaged) damaged.push(i.title); else keys.push([i.id, p.key]);
     }
     const fileIds = all ? await store.keys('files') : [...new Set(songs.flatMap((s) => (s.attachmentIds || []).concat(s.performAttachmentIds || [])))];
@@ -623,7 +650,7 @@
       const crc = SC.crc32(new Uint8Array(f.buf));
       if (f.crc != null && (f.crc >>> 0) !== crc) badFiles.push(f.name);
       const meta = Object.assign({}, f); delete meta.buf;
-      files.push({ meta, crc, data: b64(f.buf) });
+      files.push(filePart(meta, crc, f.buf));
     }
     const setlists = all ? await store.all('setlists') : [];
     const settings = all ? await store.all('settings') : [];
@@ -661,17 +688,11 @@
     if (!lib.ideas.length && !lib.songs.length && !lib.setlists.length && !rescues.length) { notice('There is nothing to back up yet.' + (unfinished.length ? ' (An unfinished recording is waiting to be recovered on the Capture screen.)' : '')); return; }
     if (!lib.items.length && !lib.songs.length && !lib.setlists.length && !rescues.length) { notice('None of the ideas here has its recording stored, so there is nothing complete to back up.', true); return; }
     // Rescued recordings exist only in this page: include each as an idea (the same identity every time).
-    const rescued = rescues.map((r) => ({
-      rescued: true,
-      idea: newIdea({ id: 'idea_' + r.id, title: defaultTitle(r.startedAt) + ' (rescued)', createdAt: r.startedAt, source: 'recording', audioName: r.name, audioMime: 'audio/wav', audioSize: r.wav.byteLength, audioCrc: r.crc, duration: r.secs }),
-      audio: { name: r.name, mime: 'audio/wav', size: r.wav.byteLength, crc: r.crc, data: b64(r.wav) },
-    }));
-    const file = {
-      format: 'song-catcher', kind: 'backup', version: LIB_FILE_VERSION, app: VERSION, exportedAt: Date.now(),
-      items: lib.items.concat(rescued), songs: lib.songs, setlists: lib.setlists, files: lib.files, settings: lib.settings,
-      excluded: { unfinished: unfinished.map((s) => ({ startedAt: s.startedAt, title: s.title || '' })) },
-    };
-    const backupBlob = new Blob([JSON.stringify(file)], { type: 'application/json' });
+    const rescued = rescues.map((r) => itemPart(
+      newIdea({ id: 'idea_' + r.id, title: defaultTitle(r.startedAt) + ' (rescued)', createdAt: r.startedAt, source: 'recording', audioName: r.name, audioMime: 'audio/wav', audioSize: r.wav.byteLength, audioCrc: r.crc, duration: r.secs }),
+      { name: r.name, mime: 'audio/wav', size: r.wav.byteLength, crc: r.crc }, r.wav, true));
+    const backupBlob = catcherFile({ kind: 'backup', version: LIB_FILE_VERSION, app: VERSION, exportedAt: Date.now() }, Object.assign({}, lib, { items: lib.items.concat(rescued) }),
+      { excluded: { unfinished: unfinished.map((s) => ({ startedAt: s.startedAt, title: s.title || '' })) } });
     const now = Date.now();
     for (const [id, key] of lib.keys) await updateIdeaFields(id, { exportRequestedAt: now, exportRequestedKey: key });
     await markSongsRequested(lib.songs);
@@ -692,9 +713,7 @@
     const song = lib.songs[0];
     if (!song) { notice('That song could not be found.'); return; }
     const songs = omit ? lib.songs.map((s) => Object.assign({}, s, { privateNotes: '' })) : lib.songs;
-    const file = { format: 'song-catcher', kind: 'song', version: LIB_FILE_VERSION, app: VERSION, exportedAt: Date.now(), items: lib.items, songs, setlists: [], files: lib.files, settings: [] };
-    if (omit) file.privateOmitted = true;
-    const blob = new Blob([JSON.stringify(file)], { type: 'application/json' });
+    const blob = catcherFile({ kind: 'song', version: LIB_FILE_VERSION, app: VERSION, exportedAt: Date.now() }, { items: lib.items, songs, setlists: [], files: lib.files, settings: [] }, { privateOmitted: omit || undefined });
     const now = Date.now();
     for (const [id, key] of lib.keys) await updateIdeaFields(id, { exportRequestedAt: now, exportRequestedKey: key });
     if (!omit) await markSongsRequested(lib.songs);
@@ -704,22 +723,48 @@
       : `Download requested: ${what}. To confirm the file, use “Check a saved file” on the Capture screen.` + packNotes(lib), true);
   }
 
-  /* Reads and fully validates a Song Catcher file. Changes nothing. */
+  /* Reads and fully validates a Song Catcher file. Changes nothing. The file is read a few
+     megabytes at a time and one recording at a time, never as one long string, so a backup of a
+     large library does not need several times its size in memory. Recordings and attachments are
+     checked here and read again from the file when they are written (and checked again then). */
+  const sliceText = (file, a, b) => file.slice(a, b).text();
   async function readCatcherFile(file) {
     let data;
-    try { data = JSON.parse(await file.text()); } catch (e) { return { error: 'That file could not be read as a Song Catcher copy or backup. It may be damaged or incomplete. Nothing was changed.' }; }
+    const lists = {};
+    try {
+      const lay = new window.SongLib.JsonLayout(), step = 4 << 20;
+      for (let a = 0; a < file.size; a += step) lay.feed(new Uint8Array(await file.slice(a, Math.min(file.size, a + step)).arrayBuffer()));
+      const head = [];
+      for (const m of lay.end()) {
+        const key = JSON.parse(await sliceText(file, m.kStart, m.kEnd));
+        if (m.array) lists[key] = m.elements;
+        head.push(JSON.stringify(key) + ':' + (m.array ? '[]' : await sliceText(file, m.start, m.end)));
+      }
+      data = JSON.parse('{' + head.join(',') + '}');
+    } catch (e) { return { error: 'That file could not be read as a Song Catcher copy or backup. It may be damaged or incomplete. Nothing was changed.' }; }
     if (!data || data.format !== 'song-catcher' || !Array.isArray(data.items)) return { error: 'That file is not a Song Catcher copy or backup. Nothing was changed.' };
     if (data.version !== FILE_VERSION && data.version !== LIB_FILE_VERSION) {
       return { error: (typeof data.version === 'number' && data.version > LIB_FILE_VERSION)
         ? 'That file was made by a newer version of Song Catcher, and this version cannot safely read it. Nothing was changed.'
         : 'That file uses a Song Catcher format this version does not recognise. Nothing was changed.' };
     }
-    const list = (k) => (data.version >= 2 && Array.isArray(data[k]) ? data[k] : []);
-    if (!data.items.length && !list('songs').length && !list('setlists').length) return { error: data.version === 1 ? 'That file contains no ideas. Nothing was changed.' : 'That file contains nothing to restore. Nothing was changed.' };
+    const ranges = (k) => ((k === 'items' || data.version >= 2) && lists[k] ? lists[k] : []);
+    if (!ranges('items').length && !ranges('songs').length && !ranges('setlists').length) return { error: data.version === 1 ? 'That file contains no ideas. Nothing was changed.' : 'That file contains nothing to restore. Nothing was changed.' };
+    // Each piece is parsed on its own; one that cannot be parsed is reported as damaged.
+    const each = async (k, check) => { const out = []; for (const [i, r] of ranges(k).entries()) { let x; try { x = JSON.parse(await sliceText(file, r[0], r[1])); } catch (e) { x = undefined; } out.push(check(x, i, file, r)); } return out; };
     return {
-      kind: data.kind, version: data.version, items: data.items.map(checkItem),
-      songs: list('songs').map(checkSongItem), setlists: list('setlists').map(checkSetlistItem), files: list('files').map(checkFileItem),
-      settings: list('settings').filter((x) => x && typeof x.key === 'string'), excluded: data.excluded || null, privateOmitted: !!data.privateOmitted,
+      kind: data.kind, version: data.version, items: await each('items', checkItem),
+      songs: await each('songs', checkSongItem), setlists: await each('setlists', checkSetlistItem), files: await each('files', checkFileItem),
+      settings: (await each('settings', (x) => x)).filter((x) => x && typeof x.key === 'string'), excluded: data.excluded || null, privateOmitted: !!data.privateOmitted,
+    };
+  }
+  // Reads one recording or attachment again from the file when it is about to be written, and
+  // checks it again (the file must not have changed in the meantime).
+  function loader(file, r, crc, size, pick) {
+    return async () => {
+      const buf = unb64(pick(JSON.parse(await sliceText(file, r[0], r[1]))));
+      if (buf.byteLength !== size || SC.crc32(new Uint8Array(buf)) !== crc) throw new Error('the file read differently the second time; it may have been changed or moved');
+      return buf;
     };
   }
   // A song, setlist or attachment from a file: checked completely before anything is written.
@@ -743,7 +788,7 @@
     const setlist = JSON.parse(JSON.stringify(l));
     return { ok: true, title: label, setlist, key: window.SongLib.setlistKey(setlist) };
   }
-  function checkFileItem(f, i) {
+  function checkFileItem(f, i, file, r) {
     const label = (f && f.meta && typeof f.meta.name === 'string' && f.meta.name) || `Attachment ${i + 1}`;
     const bad = (why) => ({ ok: false, title: label, why });
     if (!f || !f.meta || typeof f.meta.id !== 'string' || typeof f.data !== 'string') return bad('it is incomplete in the file');
@@ -751,9 +796,9 @@
     const crc = SC.crc32(new Uint8Array(buf));
     if (f.crc != null && (f.crc >>> 0) !== crc) return bad('it is damaged in the file (its check value does not match)');
     if (f.meta.size != null && f.meta.size !== buf.byteLength && (f.meta.crc >>> 0) === crc) return bad('it is incomplete in the file');
-    return { ok: true, title: label, id: f.meta.id, meta: f.meta, buf, crc };
+    return { ok: true, title: label, id: f.meta.id, meta: f.meta, crc, size: buf.byteLength, load: loader(file, r, crc, buf.byteLength, (x) => x.data) };
   }
-  function checkItem(it, i) {
+  function checkItem(it, i, file, r) {
     const label = (it && it.idea && typeof it.idea.title === 'string' && it.idea.title) || `Item ${i + 1}`;
     const bad = (why) => ({ ok: false, title: label, why });
     if (!it || typeof it !== 'object' || !it.idea || typeof it.idea !== 'object') return bad('its details are missing');
@@ -780,7 +825,7 @@
     if (it.audio.crc != null && (it.audio.crc >>> 0) !== crc) return bad('its original recording is damaged (its check value does not match)');
     return {
       ok: true, title: label, inc, crc, key: contentKey(inc, crc),
-      audio: { buf, mime: typeof it.audio.mime === 'string' ? it.audio.mime : '', name: typeof it.audio.name === 'string' && it.audio.name ? it.audio.name : safeName(label) + '.wav' },
+      audio: { size: buf.byteLength, load: loader(file, r, crc, buf.byteLength, (x) => x.audio.data), mime: typeof it.audio.mime === 'string' ? it.audio.mime : '', name: typeof it.audio.name === 'string' && it.audio.name ? it.audio.name : safeName(label) + '.wav' },
     };
   }
   const quoteList = (arr) => arr.map((t) => '“' + t + '”').join(', ');
@@ -797,7 +842,7 @@
       if (!lib) { absent.push(it.title); continue; }
       if (contentKey(lib) !== it.key) { differ.push(it.title); continue; }
       // Same idea on paper: now confirm the recording really stored here is the same one.
-      const here = await storedAudio(lib.id, it.crc, it.audio.buf.byteLength);
+      const here = await storedAudio(lib.id, it.crc, it.audio.size);
       if (here.state !== 'ok') { localBad.push(it.title); continue; }
       await updateIdeaFields(lib.id, { verifiedAt: Date.now(), verifiedKey: it.key });
       match.push(it.title);
@@ -860,16 +905,16 @@
         const existing = await store.get('ideas', it.inc.id);
         if (existing) {
           // Never trust the idea's details alone: look at the recording actually stored here.
-          const here = await storedAudio(existing.id, it.crc, it.audio.buf.byteLength);
+          const here = await storedAudio(existing.id, it.crc, it.audio.size);
           const sameRecording = (existing.audioCrc >>> 0) === it.crc || existing.audioCrc == null;
           if (here.state !== 'ok' && sameRecording) {
             // This idea's own recording is missing or damaged on this device: put it back from the file.
-            try { await writeAudioChecked(existing.id, it.audio, it.crc); } catch (e) {
+            try { await writeAudioChecked(existing.id, Object.assign({}, it.audio, { buf: await it.audio.load() }), it.crc); } catch (e) {
               failed.push(`“${it.title}” (its recording is ${here.state === 'missing' ? 'missing' : 'damaged'} on this device and could not be put back: ${errName(e)})`);
               continue;
             }
             // (Restore is only offered on the home screen, so no editor has this idea open.)
-            const fields = { audioCrc: it.crc, audioSize: it.audio.buf.byteLength, audioName: existing.audioName || it.audio.name, analysisError: '' };
+            const fields = { audioCrc: it.crc, audioSize: it.audio.size, audioName: existing.audioName || it.audio.name, analysisError: '' };
             await updateIdeaFields(existing.id, fields); // notes and corrections are left exactly as they are
             repaired.push(it.title); lastId = existing.id;
             if (contentKey(Object.assign({}, existing, fields)) === it.key) {
@@ -887,7 +932,7 @@
         const idea = Object.assign(newIdea({}), it.inc);
         idea.notes = it.inc.notes.map((n) => Object.assign({}, n, { id: typeof n.id === 'string' && n.id ? n.id : uid('n') }));
         idea.cleared = Array.isArray(it.inc.cleared) ? it.inc.cleared.map((c) => [c[0], c[1]]) : [];
-        idea.audioCrc = it.crc; idea.audioSize = it.audio.buf.byteLength;
+        idea.audioCrc = it.crc; idea.audioSize = it.audio.size;
         idea.exportRequestedAt = 0; idea.exportRequestedKey = ''; idea.keySchema = KEY_SCHEMA;
         const isCopy = !!existing;
         if (isCopy) {
@@ -895,14 +940,15 @@
           idea.verifiedAt = 0; idea.verifiedKey = '';
         } else { idea.verifiedAt = Date.now(); idea.verifiedKey = it.key; } // the file it came from was just read and checked
         idea.lastOpenedAt = Date.now();
+        const buf = await it.audio.load();
         writtenId = idea.id;
         await txn(['ideas', 'audio'], (t) => {
-          t.objectStore('audio').put({ buf: it.audio.buf, mime: it.audio.mime, name: it.audio.name }, idea.id);
+          t.objectStore('audio').put({ buf, mime: it.audio.mime, name: it.audio.name }, idea.id);
           t.objectStore('ideas').put(idea);
         });
         // Count it only after reading it back and confirming the recording is intact.
         const back = await store.get('audio', idea.id), backIdea = await store.get('ideas', idea.id);
-        if (!back || !backIdea || back.buf.byteLength !== it.audio.buf.byteLength || SC.crc32(new Uint8Array(back.buf)) !== it.crc) throw new Error('the saved recording did not match when read back');
+        if (!back || !backIdea || back.buf.byteLength !== it.audio.size || SC.crc32(new Uint8Array(back.buf)) !== it.crc) throw new Error('the saved recording did not match when read back');
         (isCopy ? copies : added).push(it.title); lastId = idea.id; idMap[it.inc.id] = idea.id;
       } catch (e) {
         if (writtenId) { try { await txn(['ideas', 'audio'], (t) => { t.objectStore('ideas').delete(writtenId); t.objectStore('audio').delete(writtenId); }); } catch (x) {} }
@@ -948,7 +994,8 @@
         const here = await store.get('files', f.id);
         if (here && here.buf && SC.crc32(new Uint8Array(here.buf)) === f.crc) { fileMap[f.id] = f.id; res.fSame++; continue; }
         // Attachments never change once added, so a different one here under the same identity is damaged: put the file's back.
-        await store.put('files', Object.assign({}, f.meta, { id: f.id, buf: f.buf, crc: f.crc, size: f.buf.byteLength }));
+        const buf = await f.load();
+        await store.put('files', Object.assign({}, f.meta, { id: f.id, buf, crc: f.crc, size: buf.byteLength }));
         const back = await store.get('files', f.id);
         if (!back || !back.buf || SC.crc32(new Uint8Array(back.buf)) !== f.crc) throw new Error('the saved attachment did not match when read back');
         fileMap[f.id] = f.id; if (here) res.fRepaired++; else res.fAdded++;
