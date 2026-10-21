@@ -603,28 +603,32 @@
     return v || null;
   };
   /* Freezes what will be read on stage, so later writing cannot silently change a show: the chosen
-     performance version of each song, its arrangement and its performance attachments. */
+     performance version of each song, its arrangement and its performance attachments. A song with
+     no performance version chosen gets its writing draft as it is now (named in notes), so the
+     stage is never blank for a song whose words exist; a song with nothing to show is a problem. */
   L.snapshotSetlist = function (setlist, songsById, now) {
-    const items = [], problems = [];
+    const items = [], problems = [], notes = [];
     for (const it of setlist.items) {
       const s = songsById[it.songId];
       if (!s) { problems.push({ itemId: it.id, text: 'a song in this setlist is no longer in the library' }); continue; }
       const v = L.performanceVersion(s);
       const arr = s.arrangements.find((a) => a.id === (it.arrangementId || s.performArrangementId)) || s.arrangements[0];
-      if (!v && !(s.performAttachmentIds || []).length) problems.push({ itemId: it.id, songId: s.id, text: `“${s.title}” has no performance version chosen` });
+      const draft = !v && String(s.draft || '').trim() ? s.draft : '';
+      if (!v && !draft && !(s.performAttachmentIds || []).length) problems.push({ itemId: it.id, songId: s.id, text: `“${s.title}” has nothing to show: no performance version, no words and no stage attachment` });
+      else if (!v) notes.push({ itemId: it.id, songId: s.id, text: `“${s.title}” has no performance version chosen, so ${draft ? 'its writing draft as it is now' : 'only its stage attachment'} is in the show` });
       items.push({
-        itemId: it.id, songId: s.id, title: s.title, artist: s.artist, text: v ? v.text : '', versionId: v ? v.id : null, versionLabel: v ? v.label : '',
+        itemId: it.id, songId: s.id, title: s.title, artist: s.artist, text: v ? v.text : draft, versionId: v ? v.id : null, versionLabel: v ? v.label : '', draftUsed: !!draft,
         arrangement: JSON.parse(JSON.stringify(arr)), attachmentIds: (s.performAttachmentIds || []).slice(), durationSec: s.durationSec || null, tempo: s.tempo,
       });
     }
-    return { snapshot: { takenAt: now || Date.now(), items }, problems };
+    return { snapshot: { takenAt: now || Date.now(), items }, problems, notes };
   };
   /* Has the song changed (its performance version or arrangement) since the snapshot was taken? */
   L.snapshotChanged = function (snapItem, song, arrangementId) {
     if (!song) return true;
     const v = L.performanceVersion(song);
     const arr = song.arrangements.find((a) => a.id === (arrangementId || song.performArrangementId)) || song.arrangements[0];
-    return (v ? v.id : null) !== snapItem.versionId || JSON.stringify(arr) !== JSON.stringify(snapItem.arrangement) ||
+    return (v ? v.id : null) !== snapItem.versionId || (snapItem.draftUsed && !v && song.draft !== snapItem.text) || JSON.stringify(arr) !== JSON.stringify(snapItem.arrangement) ||
       JSON.stringify(song.performAttachmentIds || []) !== JSON.stringify(snapItem.attachmentIds || []) || song.title !== snapItem.title;
   };
 

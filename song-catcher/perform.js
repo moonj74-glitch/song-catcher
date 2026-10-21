@@ -94,15 +94,15 @@
   async function prepare() {
     await saveSetNow();
     const byId = await songsById();
-    const { snapshot, problems } = L.snapshotSetlist(set, byId);
+    const { snapshot, problems, notes } = L.snapshotSetlist(set, byId);
     set.snapshot = snapshot;
     await sets.put(set);
-    const checks = await offlineChecks(set, problems);
+    const checks = await offlineChecks(set, problems, notes);
     renderChecks(checks);
     await renderSet(); await renderSetlists();
     return checks;
   }
-  async function offlineChecks(l, problems) {
+  async function offlineChecks(l, problems, notes) {
     const out = [];
     // 1. Song Catcher itself saved for use without a connection
     let app = { ok: false, text: 'Song Catcher itself is not saved for offline use here. Open it once from its web address (with a connection) as a Home Screen app.' };
@@ -117,7 +117,10 @@
     }
     out.push(app);
     // 2. Every song's chart is part of the prepared show
-    out.push(problems.length ? { ok: false, text: 'Not ready: ' + problems.map((p) => p.text).join('; ') + '.' } : { ok: true, text: `All ${l.snapshot.items.length} songs have their performance version frozen in the show.` });
+    const total = l.snapshot.items.length, missing = l.items.length - total;
+    if (missing) problems = [{ text: `${missing} song${missing === 1 ? ' is' : 's are'} no longer in the library` }].concat(problems.filter((p) => !/no longer in the library/.test(p.text)));
+    out.push(problems.length ? { ok: false, text: 'Not ready: ' + problems.map((p) => p.text).join('; ') + '.' } : { ok: true, text: `All ${total} song${total === 1 ? '' : 's'} ${total === 1 ? 'is' : 'are'} frozen in the show${(notes || []).length ? '' : ', each with its performance version'}.` });
+    if ((notes || []).length) out.push({ ok: null, text: notes.map((n) => n.text).join('; ') + '. Choose a performance version in Write and prepare again to use that instead.' });
     // 3. Attachments shown on stage are on this device and intact
     const atts = [...new Set(l.snapshot.items.flatMap((x) => x.attachmentIds || []))];
     if (atts.length) {
@@ -169,7 +172,7 @@
     return l.items.map((it) => {
       const snap = l.snapshot && l.snapshot.items.find((x) => x.itemId === it.id);
       const s = byId[it.songId];
-      if (snap) return { itemId: it.id, songId: it.songId, title: snap.title, text: snap.text, arrangement: snap.arrangement, attachmentIds: snap.attachmentIds || [], note: it.note || '', changed: s ? L.snapshotChanged(snap, s, it.arrangementId) : false, durationSec: snap.durationSec };
+      if (snap) return { itemId: it.id, songId: it.songId, title: snap.title, text: snap.text, arrangement: snap.arrangement, attachmentIds: snap.attachmentIds || [], note: it.note || '', changed: s ? L.snapshotChanged(snap, s, it.arrangementId) : false, durationSec: snap.durationSec, draftShown: !!snap.draftUsed, prepared: true };
       // not prepared: what would be prepared now
       const arr = s ? (s.arrangements.find((a) => a.id === it.arrangementId) || C.lib.performArr(s)) : L.newArrangement();
       const v = s && L.performanceVersion(s);
@@ -219,7 +222,7 @@
     if (resumed) notes.push('Returned to your performance where you left it.');
     if (it.changed) notes.push('This song has changed since the show was prepared; the prepared version is shown.');
     if (it.unprepared) notes.push('This setlist is not prepared: showing the current performance version.');
-    if (it.draftShown) notes.push('No performance version chosen: showing the writing draft.');
+    if (it.draftShown) notes.push(it.prepared ? 'No performance version chosen: showing the writing draft as it was when the show was prepared.' : 'No performance version chosen: showing the writing draft.');
     if (it.extra) notes.push('Not in the setlist (found with Find).');
     if (wakeNote) notes.push(wakeNote);
     $('#stNotice').hidden = !notes.length; $('#stNotice').textContent = notes.join(' ');

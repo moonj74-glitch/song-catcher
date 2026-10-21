@@ -150,8 +150,13 @@ const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const dur = L.setlistDuration(set, { [s1.id]: s1, [s2.id]: s2 });
   ok(dur.total === 200 + L.DEFAULT_SONG_SEC + 30 + 20 && dur.estimated === 1, `Setlist length counts song lengths, introductions and pauses, and says how many are estimates (${L.fmtDuration(dur.total)}, ${dur.estimated} estimated)`);
   const snap = L.snapshotSetlist(set, { [s1.id]: s1, [s2.id]: s2 }, 5000);
-  ok(snap.snapshot.items[0].text === '[G]v1 words' && snap.problems.length === 1 && /no performance version/.test(snap.problems[0].text),
-    'Preparing a setlist freezes each chosen performance version, and names songs with none chosen');
+  ok(snap.snapshot.items[0].text === '[G]v1 words' && snap.problems.length === 0 && snap.notes.length === 1 && /“Unknown Length” has no performance version chosen, so its writing draft as it is now/.test(snap.notes[0].text) && snap.snapshot.items[1].text === 'other words' && snap.snapshot.items[1].draftUsed,
+    'Preparing a setlist freezes each chosen performance version; a song with none chosen gets its writing draft frozen instead (and is named), so the stage is never blank');
+  const s3 = L.newSong({ title: 'Empty' });
+  const empty = L.snapshotSetlist(L.newSetlist({ items: [L.newSetItem(s3.id), L.newSetItem('song_gone')] }), { [s3.id]: s3 });
+  ok(empty.problems.length === 2 && /nothing to show/.test(empty.problems[0].text) && /no longer in the library/.test(empty.problems[1].text), 'A song with nothing to show, and a song no longer in the library, are reported as problems');
+  s2.draft = 'other words, rewritten';
+  ok(L.snapshotChanged(snap.snapshot.items[1], s2), 'A frozen draft that is rewritten later is flagged as changed since the show was prepared');
   s1.draft = 'rewritten draft'; s1.versions[0].text = 'changed in place';
   ok(snap.snapshot.items[0].text === '[G]v1 words', 'Later writing does not change the frozen show (not even an edited version)');
   ok(!L.snapshotChanged(snap.snapshot.items[0], s1), 'Editing only the writing draft does not count as a change to the show');
