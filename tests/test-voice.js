@@ -81,6 +81,33 @@ const s = (midi, dur, o = {}) => Object.assign({ midi, dur, gap: 0.08 }, o);
   r = await SC.analyze(voice(keys.map((m) => s(m, 0.4))), SR, {});
   ok(names(r) === keys.map(SC.midiName).join(' ') && r.driftCents < 25, `A deliberate key change up a semitone and a whole step is kept, not treated as drift (${names(r)})`);
 
+  // 13. A microphone with a constant offset (DC) does not join repeated notes
+  let allThree = true;
+  for (const dc of [0.01, 0.02, 0.05, 0.1]) {
+    const x = voice([{ midi: 64, dur: 1.2, gap: 0, dip: [0.4, 0.8] }]).map((v) => v + dc);
+    allThree = allThree && names(await SC.analyze(x, SR, {})) === 'E4 E4 E4';
+  }
+  ok(allThree, 'A note sung three times stays three notes even with a constant offset from the microphone (0.01 to 0.1)');
+
+  // 14. One damaged sample (not a number) does not wipe out the recording
+  const n = 44100 * 2.5, z = new Float32Array(n), sc5 = [60, 62, 64, 65, 67];
+  for (let i = 0; i < n; i++) { const k = Math.min(4, Math.floor(i / (n / 5))), u = i % (n / 5); z[i] = 0.3 * Math.sin(2 * Math.PI * 440 * Math.pow(2, (sc5[k] - 69) / 12) * i / 44100) * (u < 800 ? u / 800 : 1); }
+  z[1000] = NaN; z[50000] = Infinity;
+  r = await SC.analyze(z, 44100, {});
+  ok(names(r) === 'C4 D4 E4 F4 G4', `A file with damaged samples still gives its notes (${names(r)})`);
+
+  // 15. MIDI: the same pitch again before the first has ended
+  const mf = SC.midiFile([{ start: 0, end: 0.501, midi: 60 }, { start: 0.5, end: 1, midi: 60 }]);
+  const evs = []; let pos = 22, tick = 0; // after the file and track headers: read every event
+  while (pos < mf.length) {
+    let d = 0, b; do { b = mf[pos++]; d = (d << 7) | (b & 0x7f); } while (b & 0x80);
+    tick += d; const st = mf[pos++];
+    if (st === 0xff) { pos++; const len = mf[pos++]; pos += len; continue; } // name, tempo, end of track
+    if ((st & 0xf0) === 0xc0) { pos++; continue; } // instrument
+    evs.push([tick, st & 0xf0]); pos += 2;
+  }
+  ok(JSON.stringify(evs) === JSON.stringify([[0, 0x90], [480, 0x80], [480, 0x90], [960, 0x80]]), 'MIDI: a note ends before the same pitch starts again, so neither is cut short (' + JSON.stringify(evs) + ')');
+
   console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
   process.exit(fails ? 1 : 0);
 })();

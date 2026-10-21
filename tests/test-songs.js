@@ -179,6 +179,20 @@ const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
     'Harmonica: G in 2nd position = C harp, 1st = G harp, Dm in 3rd = C, Am in 4th = C, A in 2nd = D');
   ok(L.tapTempo([0, 500, 1000, 1500, 2000]) === 120 && L.tapTempo([0, 500]) === null, 'Tap tempo: taps half a second apart = 120 BPM (and needs at least three taps)');
 
+  /* final-pass fixes: lengths typed into Excel, file encodings, separators, tabs, row numbers */
+  const xl = L.parseDuration(0.15625); // "3:45" typed into Excel is stored as 3 hours 45 minutes
+  ok(xl.value === 225 && /read as 3:45 \(minutes:seconds\)/.test(xl.note) && L.parseDuration(225 / 86400).value === 225, 'A length typed as 3:45 in Excel (stored as 3 hours 45 minutes) is read as 3:45 and the preview says so; a real 0:03:45 stays 3:45');
+  const cp1252 = Buffer.from([0x54, 0x69, 0x74, 0x6c, 0x65, 0x0a, 0x43, 0x61, 0x66, 0xe9, 0x20, 0x42, 0x6c, 0x75, 0x65, 0x73]); // "Title\nCafé Blues" saved by Excel on Windows
+  const u16 = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('Title\nCafé Blues', 'utf16le')]);
+  ok(L.decodeText(cp1252).endsWith('Café Blues') && L.decodeText(u16).endsWith('Café Blues') && L.decodeText(Buffer.from('Title\nCafé Blues')).endsWith('Café Blues'), 'Song lists saved as Windows-1252, UTF-16 or UTF-8 all keep their accents');
+  const tsv = L.parseCSV('Title\tWriters\nSong A\tSmith, Jones, Lee\nSong B\tAnn, Bo\n');
+  ok(tsv[1][0] === 'Song A' && tsv[1][1] === 'Smith, Jones, Lee', 'A tab-separated list with commas inside cells is split on tabs');
+  const tabbed = L.chordsOverLyricsToChordPro('G\tC\tD\nDown by the river where we go');
+  ok(tabbed.text === '[G]Down by [C]the rive[D]r where we go', 'Chords written above the words with tabs land where they appear on the page (tab stops of 8): ' + tabbed.text);
+  const numbered = L.parseCSV('Note line\n\nTitle,Key\nSong A,G\n\nSong B,D\n');
+  const nplan = L.planImport(numbered, {});
+  ok(numbered[1].n === 3 && nplan.items.map((x) => x.row).join(',') === '4,6', 'Rows keep the numbers a spreadsheet shows them with, blank rows included (' + nplan.items.map((x) => x.row).join(',') + ')');
+
   /* reading large files piece by piece */
   const layoutOf = (bytes, size) => { const j = new L.JsonLayout(); for (let i = 0; i < bytes.length; i += size) j.feed(bytes.subarray(i, i + size)); return j.end(); };
   const rebuild = (bytes, members) => {

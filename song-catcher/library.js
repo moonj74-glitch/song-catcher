@@ -27,11 +27,17 @@
       const d = $('#modal');
       let done = false;
       const onCancel = (e) => { e.preventDefault(); finish(null); };
+      // Enter (iPhone "return") in a text box submits the dialog's form: treat it as the main button,
+      // never as a silent close that leaves the action half done.
+      const main = (buttons || []).find((x) => x.primary);
+      const onSubmit = (e) => { e.preventDefault(); if (main) finish(typeof main.value === 'function' ? main.value() : main.value); };
+      const native = typeof d.showModal === 'function';
       const finish = (v) => {
         if (done) return;
         done = true; closeModal = null;
         d.removeEventListener('cancel', onCancel);
-        try { if (d.open) d.close(); } catch (e) { d.removeAttribute('open'); }
+        d.querySelector('form').removeEventListener('submit', onSubmit);
+        if (native) { try { if (d.open) d.close(); } catch (e) { d.removeAttribute('open'); } } else { d.removeAttribute('open'); d.classList.remove('no-native'); }
         resolve(v);
       };
       closeModal = finish;
@@ -43,7 +49,8 @@
         bs.appendChild(el('button', { type: 'button', class: x.primary ? 'primary' : x.danger ? 'danger' : '', 'data-value': String(x.value), onclick: () => finish(typeof x.value === 'function' ? x.value() : x.value) }, x.label));
       }
       d.addEventListener('cancel', onCancel);
-      if (!d.open) { if (d.showModal) d.showModal(); else d.setAttribute('open', ''); }
+      d.querySelector('form').addEventListener('submit', onSubmit);
+      if (native) { if (!d.open) d.showModal(); } else { d.classList.add('no-native'); d.setAttribute('open', ''); }
     });
   }
 
@@ -136,12 +143,15 @@
   }
 
   /* ================= Write: one song ================= */
-  let current = null, saveTimer = null, previewTimer = null, lastSongId = null, taps = [];
+  // dirty: the song open here has changes not yet saved. Only then is it written back, so this
+  // screen never puts an older copy over something another screen saved meanwhile (a logged show,
+  // a recording added from Capture, a "Copy checked" mark).
+  let current = null, dirty = false, saveTimer = null, previewTimer = null, lastSongId = null, taps = [];
   async function openSong(id) {
     if (current) await saveSong();
     const s = await songsStore.get(id);
     if (!s) { C.notice('That song could not be found.'); return; }
-    current = L.normalizeSong(s);
+    current = L.normalizeSong(s); dirty = false;
     lastSongId = id;
     await loadLayout();
     fillWrite();
@@ -154,16 +164,16 @@
   }
   function changed(what) {
     if (!current) return;
-    current.updatedAt = Date.now();
+    current.updatedAt = Date.now(); dirty = true;
     $('#wSave').textContent = 'Saving…';
     clearTimeout(saveTimer);
     saveTimer = setTimeout(saveSong, 400);
     if (what === 'status') renderStatus();
   }
-  async function saveSong() {
+  async function saveSong(force) {
     clearTimeout(saveTimer);
-    if (!current) return;
-    try { await songsStore.put(current); $('#wSave').textContent = '✓ Saved on this device'; }
+    if (!current || (!dirty && !force)) return;
+    try { await songsStore.put(current); dirty = false; $('#wSave').textContent = '✓ Saved on this device'; }
     catch (e) { $('#wSave').textContent = 'Not saved'; C.notice('Song Catcher could not save this song on this device (' + C.errName(e) + '). Download a song copy to be safe.', true); }
     renderStatus();
   }
@@ -344,7 +354,7 @@
   }
 
   /* ---------- recordings ---------- */
-  let pendingScratch = null;
+  let pendingScratch = null, scratchStarting = false;
   async function renderRecordings() {
     const box = $('#wRecordings'); box.innerHTML = '';
     if (!current.recordingIds.length) { box.appendChild(el('p', { class: 'muted small' }, 'No recordings attached yet.')); return; }
@@ -391,8 +401,9 @@
   async function recordScratch() {
     stopPlayer(); // one thing uses the sound at a time
     await saveSong();
-    pendingScratch = current.id;
+    pendingScratch = current.id; scratchStarting = true;
     await C.startRecording();
+    scratchStarting = false;
     if (!C.rec.active) pendingScratch = null;
   }
 
@@ -472,12 +483,31 @@
       const f = await C.store.get('files', id);
       const ok = await modal('Remove attachment?', `Remove “${f ? f.name : 'this attachment'}” from this song and from this device? Copies you have elsewhere are not affected.`, [{ label: 'Remove', value: true, danger: true }, { label: 'Cancel', value: false }]);
       if (!ok) return;
-      await C.store.del('files', id);
-      addHistory('attachment', `Removed attachment “${f ? f.name : id}”`);
+      const kept = !(await deleteFileUnlessShown(id));
+      addHistory('attachment', `Removed attachment “${f ? f.name : id}”` + (kept ? ' (still kept on this device: another song or a prepared show uses it)' : ''));
     }
     current.attachmentIds = current.attachmentIds.filter((x) => x !== id);
     current.performAttachmentIds = current.performAttachmentIds.filter((x) => x !== id);
     changed(); await renderFiles(); renderHistory();
+  }
+
+  // A show that was already prepared keeps the attachments it shows: such a file is only marked,
+  // and goes once no prepared show and no song uses it (see pruneFiles, after Prepare or Delete setlist).
+  async function deleteFileUnlessShown(id) {
+    // Another song may use the same file (a "restored copy" shares its attachments): then it stays.
+    const others = (await C.store.all('songs')).some((x) => x.id !== (current && current.id) && (x.attachmentIds || []).concat(x.performAttachmentIds || []).includes(id));
+    if (others) return false;
+    const shown = (await C.store.all('setlists')).some((l) => l.snapshot && l.snapshot.items.some((x) => (x.attachmentIds || []).includes(id)));
+    if (!shown) { await C.store.del('files', id); return true; }
+    const f = await C.store.get('files', id);
+    if (f && !f.keptForShow) { f.keptForShow = true; await C.store.put('files', f); }
+    return false;
+  }
+  async function pruneFiles() {
+    const used = new Set();
+    for (const s of await C.store.all('songs')) for (const id of (s.attachmentIds || []).concat(s.performAttachmentIds || [])) used.add(id);
+    for (const l of await C.store.all('setlists')) if (l.snapshot) for (const x of l.snapshot.items) for (const id of x.attachmentIds || []) used.add(id);
+    for (const id of await C.store.keys('files')) { if (used.has(id)) continue; const f = await C.store.get('files', id); if (f && f.keptForShow) await C.store.del('files', id); }
   }
 
   /* ---------- history ---------- */
@@ -493,7 +523,7 @@
     const ok = await modal('Delete this song?', `Delete “${current.title}” with its lyrics, versions, arrangements, history and attachments from this device? Its recordings stay in Capture.${sets.length ? ` It is in ${sets.length === 1 ? 'a setlist' : sets.length + ' setlists'} (${sets.map((l) => l.name).join(', ')}); a show that was already prepared keeps its frozen copy.` : ''} Copies and backups you have elsewhere are not affected.`, [{ label: 'Delete', value: true, danger: true }, { label: 'Cancel', value: false }]);
     if (!ok) return;
     clearTimeout(saveTimer);
-    for (const id of current.attachmentIds) { try { await C.store.del('files', id); } catch (e) {} }
+    for (const id of current.attachmentIds) { try { await deleteFileUnlessShown(id); } catch (e) {} }
     await songsStore.del(current.id);
     current = null; lastSongId = null;
     await showSongs();
@@ -516,7 +546,7 @@
     const done = () => { document.body.classList.remove('printing'); window.removeEventListener('afterprint', done); };
     window.addEventListener('afterprint', done);
     try { window.print(); } catch (e) {}
-    setTimeout(done, 1000);
+    setTimeout(done, 60000); // only the print preview uses this layout; iPhone returns from print() before showing it
   }
 
   /* ---------- layout settings ---------- */
@@ -560,7 +590,7 @@
     try {
       if (/\.xlsx$/i.test(file.name) || /spreadsheetml/.test(file.type)) sheets = await L.readXlsx(buf);
       else if (/\.xls$/i.test(file.name)) throw new Error('older Excel files (.xls) cannot be read; in Excel choose Save As, and pick “Excel Workbook (.xlsx)” or “CSV”');
-      else sheets = [{ name: file.name, rows: L.parseCSV(new TextDecoder().decode(buf)) }];
+      else sheets = [{ name: file.name, rows: L.parseCSV(L.decodeText(buf), /\.tsv$/i.test(file.name) ? '\t' : undefined) }];
     } catch (e) { C.notice(`“${file.name}” could not be read as a song list: ${e.message || C.errName(e)}. Nothing was imported.`, true); return; }
     sheets = sheets.filter((s) => s.rows.length);
     if (!sheets.length) { C.notice(`“${file.name}” has no rows to import. Nothing was imported.`, true); return; }
@@ -580,7 +610,7 @@
       s.value = String(imp.sheet);
       box.appendChild(el('label', { class: 'inline' }, 'Sheet', s));
     }
-    box.appendChild(el('p', {}, plan.headerRow >= 0 ? `Column names found in row ${plan.headerRow + 1}.` : 'No column names found: the first column is read as the title.'));
+    box.appendChild(el('p', {}, plan.headerRow >= 0 ? `Column names found in row ${(sh.rows[plan.headerRow] && sh.rows[plan.headerRow].n) || plan.headerRow + 1}.` : 'No column names found: the first column is read as the title.'));
     const mapTable = el('div', { class: 'map-grid' });
     plan.headers.forEach((h, i) => {
       const s = el('select', { 'aria-label': 'Field for ' + h, 'data-col': String(i), onchange: (e) => { const m = plan.mapping.slice(); m[i] = e.target.value; replan({ mapping: m }); } });
@@ -599,7 +629,7 @@
       const opts = it.status === 'no title' ? [['skip', 'Skip (no title)']] : it.match ? [['skip', 'Skip (already in your library)'], ['fill', 'Fill in empty fields only'], ['add', 'Add as a separate song']] : it.status === 'repeated in this file' ? [['skip', 'Skip (repeat of row ' + it.firstRow + ')'], ['add', 'Add anyway']] : [['add', 'Add'], ['skip', 'Skip']];
       for (const [v, t] of opts) act.appendChild(el('option', { value: v }, t));
       act.value = it.action;
-      const notes = [].concat(it.issues, it.note ? [it.note] : [], (it.differences || []).map((d) => `${d.field}: here “${d.have}”, in the file “${d.file}”`));
+      const notes = [].concat(it.issues, it.notes || [], it.note ? [it.note] : [], (it.differences || []).map((d) => `${d.field}: here “${d.have}”, in the file “${d.file}”`));
       tb.appendChild(el('tr', { class: it.status === 'new' ? '' : 'flag' }, el('td', {}, String(it.row)), el('td', {}, it.fields.title || el('em', {}, '(none)')), el('td', {}, act), el('td', { class: 'small' }, notes.join('; '))));
     }
     table.appendChild(tb);
@@ -667,7 +697,7 @@
     for (const s of all.slice(0, 300)) body.appendChild(el('button', { type: 'button', class: 'pick-item', onclick: () => closeModal(s.id) }, s.title));
     const chosen = await modal('Add this recording to a song', body, [{ label: 'Cancel', value: null }]);
     if (!chosen) return;
-    const s = await songsStore.get(chosen);
+    const s = (current && current.id === chosen && !dirty) ? current : await songsStore.get(chosen);
     if (!s.recordingIds.includes(idea.id)) {
       s.recordingIds.push(idea.id);
       s.history.push({ id: L.newId('h'), at: Date.now(), kind: 'recording', text: `Attached recording “${idea.title}”` });
@@ -726,6 +756,7 @@
   C.beforeLeave = async () => { if (current) await saveSong(); stopPlayer(); return true; };
   C.beforeReload = async () => { if (current) await saveSong(); };
   C.onOpenIdea.push(renderIdeaSong);
+  C.onRecordStart.push(() => { if (!scratchStarting) pendingScratch = null; }); // an ordinary recording is never a scratch take
   C.onRecorded.push(async (idea) => {
     if (!pendingScratch) return;
     const s = await songsStore.get(pendingScratch);
@@ -740,5 +771,5 @@
   C.onShow.push((v, why) => { if (why === 'checked' && v === 'write' && current) songsStore.get(current.id).then((s) => { if (s) { current.verifiedAt = s.verifiedAt; current.verifiedKey = s.verifiedKey; renderStatus(); } }); });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && current) saveSong(); });
 
-  C.lib = { renderChart, applyLayout, loadLayout, get layout() { return layout; }, modal, el, openSong, setupLine, doPrint, performArr, songStatus, fileKind, saveSong, get current() { return current; } };
+  C.lib = { renderChart, applyLayout, loadLayout, get layout() { return layout; }, modal, el, openSong, setupLine, doPrint, performArr, songStatus, fileKind, saveSong, pruneFiles, get current() { return current; } };
 })();
