@@ -111,6 +111,19 @@ const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   ok(lantern.arrangements[0].key === 'E' && lantern.durationSec === 250 && filled.filled.includes('length') && !filled.filled.includes('key'),
     '"Fill empty fields only" fills the empty length and leaves the key Jason changed');
 
+  /* Distinct compositions can share a title; all names below are fictional. */
+  const creditRows = [['Title', 'Author', 'Artist'], ['Morning Road', 'Writer Alpha', ''], ['Morning Road', 'Writer Beta', '']];
+  const creditFirst = L.planImport(creditRows.slice(0, 2));
+  const creditSong = L.applyImport(creditFirst.items[0], null, { fileName: 'fictional-credits.csv' }).song;
+  const creditNext = L.planImport([creditRows[0], creditRows[2]], { songs: [creditSong] });
+  ok(creditNext.items[0].action === 'add' && !creditNext.items[0].match, 'Same title with a different songwriter stays a separate composition');
+  const unknownCredit = L.newSong({ title: 'Morning Road' });
+  ok(L.planImport(creditRows.slice(0, 2), { songs: [unknownCredit] }).items[0].action === 'add', 'Missing credits do not silently prove that a matching title is a duplicate');
+  creditSong.title = 'Renamed locally'; creditSong.songwriters = [{ name: 'Corrected local attribution', status: 'confirmed' }];
+  ok(L.planImport(creditRows.slice(0, 2), { songs: [creditSong] }).items[0].action === 'skip', 'An exact original source row is recognised after local title and credit corrections');
+  const co = L.planImport([['Title', 'Songwriters', 'Artist'], ['Morning Road', 'Writer Alpha; Writer Beta', 'Example Band'], ['Morning Road', 'Writer Alpha; Writer Gamma', 'Example Band']]);
+  ok(co.items.every((x) => x.action === 'add'), 'A common artist and first writer do not collapse different co-writer lists');
+
   /* Excel: build a small .xlsx here (both compressed and stored entries, as Excel and others save) */
   const zip = (files) => {
     const locals = [], centrals = []; let off = 0;

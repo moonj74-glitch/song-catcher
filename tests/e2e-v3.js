@@ -254,7 +254,8 @@ async function waitNotice(page, re) { await page.waitForFunction((s) => new RegE
   await page.screenshot({ path: OUT + '/rescue-panel.png' });
   // other notices replace the old message: the panel and its button must remain
   await page.click('#notice button:last-child');
-  await page.click('#btnBackup');
+  await grab(page, () => page.click('#btnBackup'), 'rescue-backup.json');
+  await waitNotice(page, /Backup download requested/);
   await page.setInputFiles('#fileRestore', MARY); // not a Song Catcher file: shows an error notice
   await waitNotice(page, /not a Song Catcher|could not be read/);
   ok(await page.isVisible('#rescue [data-act="download"]'), 'After other messages replace the notice, the download button is still there');

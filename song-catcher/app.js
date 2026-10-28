@@ -1,7 +1,7 @@
 /* Song Catcher — Stage 1 prototype app. No build step, no dependencies. */
 (() => {
   'use strict';
-  const VERSION = '0.6.1';
+  const VERSION = '0.6.2';
   const $ = (s) => document.querySelector(s);
   /* What the other parts of the app (library.js, perform.js) can use and hook into. */
   const core = {
@@ -795,7 +795,8 @@
     let buf; try { buf = unb64(f.data); } catch (e) { return bad('it is damaged in the file'); }
     const crc = SC.crc32(new Uint8Array(buf));
     if (f.crc != null && (f.crc >>> 0) !== crc) return bad('it is damaged in the file (its check value does not match)');
-    if (f.meta.size != null && f.meta.size !== buf.byteLength && (f.meta.crc >>> 0) === crc) return bad('it is incomplete in the file');
+    if (f.meta.crc != null && (f.meta.crc >>> 0) !== crc) return bad('its bytes no longer match the original attachment check value');
+    if (f.meta.size != null && f.meta.size !== buf.byteLength) return bad('it is incomplete in the file');
     return { ok: true, title: label, id: f.meta.id, meta: f.meta, crc, size: buf.byteLength, load: loader(file, r, crc, buf.byteLength, (x) => x.data) };
   }
   function checkItem(it, i, file, r) {
@@ -823,6 +824,7 @@
     if ((it.audio.size != null && it.audio.size !== buf.byteLength) || (inc.audioSize && inc.audioSize !== buf.byteLength)) return bad('its original recording is incomplete');
     const crc = SC.crc32(new Uint8Array(buf));
     if (it.audio.crc != null && (it.audio.crc >>> 0) !== crc) return bad('its original recording is damaged (its check value does not match)');
+    if (inc.audioCrc != null && (inc.audioCrc >>> 0) !== crc) return bad('its bytes no longer match the original recording check value');
     return {
       ok: true, title: label, inc, crc, key: contentKey(inc, crc),
       audio: { size: buf.byteLength, load: loader(file, r, crc, buf.byteLength, (x) => x.audio.data), mime: typeof it.audio.mime === 'string' ? it.audio.mime : '', name: typeof it.audio.name === 'string' && it.audio.name ? it.audio.name : safeName(label) + '.wav' },
@@ -859,21 +861,59 @@
     for (const f of core.onShow) try { f(core.view, 'checked'); } catch (e) {}
   }
   const songKeyOf = (s) => window.SongLib.songKey(window.SongLib.normalizeSong(JSON.parse(JSON.stringify(s))));
+  const sameBytes = (a, b) => {
+    if (!a || !b || a.byteLength !== b.byteLength) return false;
+    const x = new Uint8Array(a), y = new Uint8Array(b);
+    for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false;
+    return true;
+  };
+  // A song record alone is not a complete copy. Check every linked recording and stage/chart
+  // attachment in both the file and local storage, one at a time to bound memory use.
+  async function linkedCopyProblems(song, r, ideaMap = {}, fileMap = {}, restoring = false) {
+    const issues = [];
+    const ideas = new Map(r.items.filter((x) => x.ok).map((x) => [x.inc.id, x]));
+    const files = new Map(r.files.filter((x) => x.ok).map((x) => [x.id, x]));
+    for (const id of new Set(song.recordingIds || [])) {
+      const item = ideas.get(id);
+      if (!item) { issues.push('a linked recording is missing or damaged in the file'); continue; }
+      const localId = ideaMap[id] || id;
+      const here = await store.get('ideas', localId), audio = await store.get('audio', localId);
+      if (!here || !audio || !audio.buf || (!restoring && contentKey(here) !== item.key)) { issues.push('a linked recording is missing or different on this device'); continue; }
+      try { if (!sameBytes(audio.buf, await item.audio.load())) issues.push('a linked recording is damaged or different on this device'); }
+      catch (e) { issues.push('a linked recording could not be checked'); }
+    }
+    for (const id of new Set([...(song.attachmentIds || []), ...(song.performAttachmentIds || [])])) {
+      const item = files.get(id);
+      if (!item) { issues.push('a linked attachment is missing or damaged in the file'); continue; }
+      const here = await store.get('files', fileMap[id] || id);
+      try { if (!here || !sameBytes(here.buf, await item.load())) issues.push('a linked attachment is missing, damaged or different on this device'); }
+      catch (e) { issues.push('a linked attachment could not be checked'); }
+    }
+    return [...new Set(issues)];
+  }
   /* The songs, setlists and attachments in a file, compared with what is here. Songs that match
      exactly are marked as having a checked copy. */
   async function checkLibraryParts(r) {
-    const out = [], sMatch = [], sDiffer = [], sAbsent = [], sBad = [], fOk = [], fBad = [], lMatch = [], lOther = [];
+    const out = [], sMatch = [], sDiffer = [], sAbsent = [], sBad = [], sIncomplete = [], fOk = [], fBad = [], lMatch = [], lOther = [];
     for (const s of r.songs) {
       if (!s.ok) { sBad.push(`“${s.title}” (${s.why})`); continue; }
       const lib = await store.get('songs', s.song.id);
       if (!lib) sAbsent.push(s.title);
       else if (songKeyOf(lib) !== s.key) sDiffer.push(s.title);
-      else { lib.verifiedAt = Date.now(); lib.verifiedKey = s.key; await store.put('songs', lib); sMatch.push(s.title); }
+      else {
+        const problems = await linkedCopyProblems(s.song, r);
+        if (problems.length) {
+          lib.verifiedAt = 0; lib.verifiedKey = ''; await store.put('songs', lib);
+          sIncomplete.push(`“${s.title}” (${problems.join('; ')})`);
+        } else if (!r.privateOmitted) {
+          lib.verifiedAt = Date.now(); lib.verifiedKey = s.key; await store.put('songs', lib); sMatch.push(s.title);
+        }
+      }
     }
     for (const f of r.files) {
       if (!f.ok) { fBad.push(`“${f.title}” (${f.why})`); continue; }
       const here = await store.get('files', f.id);
-      if (here && here.buf && SC.crc32(new Uint8Array(here.buf)) === f.crc) fOk.push(f.title); else fBad.push(`“${f.title}” (${here ? 'the copy on this device is different or damaged' : 'not on this device'})`);
+      if (here && sameBytes(here.buf, await f.load())) fOk.push(f.title); else fBad.push(`“${f.title}” (${here ? 'the copy on this device is different or damaged' : 'not on this device'})`);
     }
     for (const l of r.setlists) {
       if (!l.ok) { lOther.push(`“${l.title}” (${l.why})`); continue; }
@@ -884,6 +924,7 @@
     if (sDiffer.length) out.push(`${plural(sDiffer.length, 'song')} ${sDiffer.length > 1 ? 'are different versions' : 'is a different version'} from what is here now: ${quoteList(sDiffer)}.`);
     if (sAbsent.length) out.push(`${plural(sAbsent.length, 'song')} ${sAbsent.length > 1 ? 'are' : 'is'} not on this device: ${quoteList(sAbsent)}.`);
     if (sBad.length) out.push(`Songs that could not be used: ${sBad.join('; ')}.`);
+    if (sIncomplete.length) out.push(`Song copies not marked as checked because linked material is incomplete: ${sIncomplete.join('; ')}.`);
     if (r.files.length) out.push(`${plural(fOk.length, 'attachment')} of ${r.files.length} ${fOk.length === 1 ? 'matches' : 'match'} the one stored here byte for byte.` + (fBad.length ? ` Not matching: ${fBad.join('; ')}.` : ''));
     if (r.setlists.length) out.push(`${plural(lMatch.length, 'setlist')} of ${r.setlists.length} ${lMatch.length === 1 ? 'matches' : 'match'} exactly.` + (lOther.length ? ` Others: ${lOther.join('; ')}.` : ''));
     if (r.privateOmitted) out.push('This copy was made for sharing, without private notes, so it is not counted as a full copy of the song.');
@@ -962,13 +1003,14 @@
     if (same.length) parts.push(`${same.length} already here and identical, recording included`);
     const lib = r.version >= 2 ? await restoreLibraryParts(r, idMap) : null;
     if (lib) {
-      if (lib.sAdded.length) parts.push(`${plural(lib.sAdded.length, 'song')} restored with ${lib.sAdded.length > 1 ? 'their' : 'its'} links, checked after saving`);
+      if (lib.sAdded.length) parts.push(`${plural(lib.sAdded.length, 'song')} restored as song records, checked after saving`);
       if (lib.sCopies.length) parts.push(`${plural(lib.sCopies.length, 'song')} added as separate “restored copy” songs because a different version was already here: ${quoteList(lib.sCopies)}`);
       if (lib.sSame.length) parts.push(`${plural(lib.sSame.length, 'song')} already here and identical`);
       if (lib.fAdded || lib.fRepaired) parts.push(`${plural(lib.fAdded + lib.fRepaired, 'attachment')} restored byte for byte${lib.fRepaired ? ` (${lib.fRepaired} replacing a damaged copy here)` : ''}`);
       if (lib.fSame) parts.push(`${plural(lib.fSame, 'attachment')} already here and identical`);
       if (lib.lAdded.length || lib.lCopies.length) parts.push(`${plural(lib.lAdded.length + lib.lCopies.length, 'setlist')} restored${lib.lCopies.length ? ` (${lib.lCopies.length} as a “restored copy” because a different version was here)` : ''}`);
       if (lib.lSame.length) parts.push(`${plural(lib.lSame.length, 'setlist')} already here and identical`);
+      if (lib.incomplete.length) parts.push(`Incomplete song recovery: lyrics and details were kept for ${quoteList(lib.incomplete)}, but linked recordings or attachments are missing, damaged or could not be restored; these songs are not marked as having a complete checked copy`);
       failed.push(...lib.failed);
     }
     const anyNew = added.length || copies.length || repaired.length || (lib && (lib.sAdded.length || lib.sCopies.length || lib.fAdded || lib.fRepaired || lib.lAdded.length || lib.lCopies.length));
@@ -984,46 +1026,66 @@
      kept: a song points to whatever its recordings and attachments became here. Nothing already
      here is overwritten: a different version is added as a separate "restored copy". Every write is
      read back before it counts. */
+  // Read the committed value back. If it cannot be verified, undo only this write.
+  async function putAndCheck(storeName, value, id, matches) {
+    const previous = await store.get(storeName, id);
+    await store.put(storeName, value);
+    try {
+      const back = await store.get(storeName, id);
+      if (!matches(back, value)) throw new Error('the saved record did not match when read back');
+      return back;
+    } catch (error) {
+      try {
+        if (previous) await store.put(storeName, previous); else await store.del(storeName, id);
+        const back = await store.get(storeName, id);
+        if (previous ? !matches(back, previous) : !!back) throw new Error('rollback could not be verified');
+      } catch (rollbackError) {
+        throw new Error('the restore could not be verified and its rollback could not be confirmed; keep the backup and check this record before trying again');
+      }
+      throw new Error('the restore could not be verified; its write was undone');
+    }
+  }
   async function restoreLibraryParts(r, idMap) {
     const SL = window.SongLib;
-    const res = { fAdded: 0, fSame: 0, fRepaired: 0, sAdded: [], sCopies: [], sSame: [], lAdded: [], lCopies: [], lSame: [], failed: [] };
+    const res = { fAdded: 0, fSame: 0, fRepaired: 0, sAdded: [], sCopies: [], sSame: [], lAdded: [], lCopies: [], lSame: [], failed: [], incomplete: [] };
     const fileMap = {}, songMap = {};
     for (const f of r.files) {
       if (!f.ok) { res.failed.push(`attachment “${f.title}” (${f.why})`); continue; }
       try {
-        const here = await store.get('files', f.id);
-        if (here && here.buf && SC.crc32(new Uint8Array(here.buf)) === f.crc) { fileMap[f.id] = f.id; res.fSame++; continue; }
-        // Attachments never change once added, so a different one here under the same identity is damaged: put the file's back.
-        const buf = await f.load();
-        await store.put('files', Object.assign({}, f.meta, { id: f.id, buf, crc: f.crc, size: buf.byteLength }));
-        const back = await store.get('files', f.id);
-        if (!back || !back.buf || SC.crc32(new Uint8Array(back.buf)) !== f.crc) throw new Error('the saved attachment did not match when read back');
+        const here = await store.get('files', f.id), buf = await f.load();
+        if (here && sameBytes(here.buf, buf)) { fileMap[f.id] = f.id; res.fSame++; continue; }
+        // Attachments never change once added; a failed repair must put the previous copy back.
+        const value = Object.assign({}, f.meta, { id: f.id, buf, crc: f.crc, size: buf.byteLength });
+        await putAndCheck('files', value, f.id, (a, b) => a && a.id === b.id && a.name === b.name && a.mime === b.mime && a.size === b.size && a.crc === b.crc && sameBytes(a.buf, b.buf));
         fileMap[f.id] = f.id; if (here) res.fRepaired++; else res.fAdded++;
-      } catch (e) { res.failed.push(`attachment “${f.title}” (${errName(e)})`); }
+      } catch (e) { res.failed.push(`attachment “${f.title}” (${e.message || errName(e)})`); }
     }
     const remap = (ids, m) => (ids || []).map((id) => m[id] || id);
     for (const s of r.songs) {
       if (!s.ok) { res.failed.push(`song “${s.title}” (${s.why})`); continue; }
-      const song = s.song, orig = song.id;
+      const song = JSON.parse(JSON.stringify(s.song)), orig = song.id;
       try {
+        const problems = await linkedCopyProblems(s.song, r, idMap, fileMap, true);
+        if (problems.length) res.incomplete.push(s.title);
         song.recordingIds = remap(song.recordingIds, idMap);
         song.attachmentIds = remap(song.attachmentIds, fileMap);
         song.performAttachmentIds = remap(song.performAttachmentIds, fileMap);
         const here = await store.get('songs', song.id);
         if (here && songKeyOf(here) === SL.songKey(song)) {
-          here.verifiedAt = Date.now(); here.verifiedKey = songKeyOf(here); await store.put('songs', here);
+          if (problems.length) { here.verifiedAt = 0; here.verifiedKey = ''; }
+          else if (!r.privateOmitted) { here.verifiedAt = Date.now(); here.verifiedKey = songKeyOf(here); }
+          await putAndCheck('songs', here, here.id, (a, b) => a && SL.songKey(a) === SL.songKey(b) && a.verifiedKey === b.verifiedKey);
           songMap[orig] = here.id; res.sSame.push(s.title); continue;
         }
         const isCopy = !!here;
         if (isCopy) { song.id = SL.newId('song'); song.title += ' (restored copy)'; }
         song.exportRequestedAt = 0; song.exportRequestedKey = '';
         const k = SL.songKey(song);
-        song.verifiedAt = !isCopy && k === s.key ? Date.now() : 0; song.verifiedKey = !isCopy && k === s.key ? k : '';
-        await store.put('songs', song);
-        const back = await store.get('songs', song.id);
-        if (!back || SL.songKey(back) !== k) throw new Error('the saved song did not match when read back');
+        const complete = !isCopy && k === s.key && !problems.length && !r.privateOmitted;
+        song.verifiedAt = complete ? Date.now() : 0; song.verifiedKey = complete ? k : '';
+        await putAndCheck('songs', song, song.id, (a, b) => a && SL.songKey(a) === SL.songKey(b) && a.verifiedKey === b.verifiedKey);
         songMap[orig] = song.id; (isCopy ? res.sCopies : res.sAdded).push(s.title);
-      } catch (e) { res.failed.push(`song “${s.title}” (${errName(e)})`); }
+      } catch (e) { res.failed.push(`song “${s.title}” (${e.message || errName(e)})`); }
     }
     for (const l of r.setlists) {
       if (!l.ok) { res.failed.push(`setlist “${l.title}” (${l.why})`); continue; }
@@ -1035,11 +1097,9 @@
         if (here && SL.setlistKey(here) === SL.setlistKey(set)) { res.lSame.push(l.title); continue; }
         const isCopy = !!here;
         if (isCopy) { set.id = SL.newId('set'); set.name += ' (restored copy)'; }
-        await store.put('setlists', set);
-        const back = await store.get('setlists', set.id);
-        if (!back || SL.setlistKey(back) !== SL.setlistKey(set)) throw new Error('the saved setlist did not match when read back');
+        await putAndCheck('setlists', set, set.id, (a, b) => a && SL.setlistKey(a) === SL.setlistKey(b));
         (isCopy ? res.lCopies : res.lAdded).push(l.title);
-      } catch (e) { res.failed.push(`setlist “${l.title}” (${errName(e)})`); }
+      } catch (e) { res.failed.push(`setlist “${l.title}” (${e.message || errName(e)})`); }
     }
     // Settings (such as the chart layout) are only filled in where none is set here.
     for (const st of r.settings) { try { if (!(await store.get('settings', st.key))) await store.put('settings', st); } catch (e) {} }
@@ -1106,7 +1166,7 @@
       : `${unchecked} of your ${ideas.length} ideas ${unchecked === 1 ? 'has' : 'have'} no checked copy outside this browser.`;
     await checkRecovery();
   }
-  /* iPhone and iPad: Safari can erase a website's saved data after 7 days without a visit,
+  /* iPhone and iPad: Browser storage may be removed; keep checked backups,
      while a Home Screen app keeps its own data (and its own separate library). */
   const isIOS = (() => { try { return /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1); } catch (e) { return false; } })();
   const standalone = (() => { try { return navigator.standalone === true || matchMedia('(display-mode: standalone)').matches; } catch (e) { return false; } })();
@@ -1117,7 +1177,7 @@
     box.innerHTML = '';
     const h = document.createElement('strong'); h.textContent = 'On iPhone, add Song Catcher to your Home Screen before you record.';
     const p = document.createElement('span');
-    p.textContent = 'Tap the Share button, choose \u201cAdd to Home Screen,\u201d then open Song Catcher from the new icon. In an ordinary Safari tab, Safari can erase this site\u2019s saved recordings after 7 days without a visit. The Home Screen app keeps its own, separate set of recordings: to move anything recorded here, download a backup here and restore it there.';
+    p.textContent = 'Tap the Share button, choose \u201cAdd to Home Screen,\u201d then open Song Catcher from the new icon. Browser storage may be removed, so keep a backup and use Check a saved file to verify it. The Home Screen app keeps its own, separate set of recordings: to move anything recorded here, download a backup here and restore it there.';
     box.append(h, p);
   }
 
@@ -1156,6 +1216,7 @@
     $('#zoom').value = idea.view.zoom;
     $('#spacing').value = idea.spacing;
     $('#createdAt').textContent = fmtDate(idea.createdAt);
+    $('#progress').hidden = true;
     show('edit');
     renderSaveState();
     renderAll();
@@ -1180,12 +1241,17 @@
   }
 
   /* mode: 'first' (new idea), 'keep' (detect again, protecting corrections), 'fresh' (start over) */
+  let analysisSerial = 0;
   async function analyze(mode) {
-    const idea = cur.idea;
+    const editor = cur; if (!editor) return;
+    const idea = editor.idea, job = ++analysisSerial;
+    const current = () => cur === editor && job === analysisSerial;
     const pr = $('#progress'); pr.hidden = false; $('#pfill').style.width = '0%';
     try {
       const a = await decodeAudio(idea.id);
-      const r = await SC.analyze(a.mono, a.sr, { sensitivity: +idea.sensitivity }, (p) => ($('#pfill').style.width = Math.round(p * 100) + '%'));
+      if (!current()) return;
+      const r = await SC.analyze(a.mono, a.sr, { sensitivity: +idea.sensitivity }, (p) => { if (current()) $('#pfill').style.width = Math.round(p * 100) + '%'; });
+      if (!current()) return; // navigation or a newer detection owns the screen now
       if (mode === 'keep' || mode === 'fresh') pushUndo();
       if (mode === 'keep') idea.notes = SC.mergeKeepingEdits(r.notes, idea.notes, idea.cleared);
       else { idea.notes = r.notes; idea.cleared = []; }
@@ -1193,6 +1259,7 @@
       idea.analyzedAt = Date.now(); idea.analysisError = '';
       cur.sel = null;
     } catch (e) {
+      if (!current()) return;
       idea.analysisError = e && e.message === 'missing' ? 'missing' : 'decode';
       if (!idea.notes.length) idea.analyzedAt = 0; // notes already found are kept and still count as analysed
     }

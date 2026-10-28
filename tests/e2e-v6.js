@@ -374,7 +374,7 @@ const DRAFT2 = DRAFT1.replace('Paper boats are', 'Paper lanterns') + '\n[E]One m
   let { context: ctxQ, page: q } = await openApp(browser);
   await q.setInputFiles('#fileRestore', backup);
   t = await waitNotice(q, /Restore finished/);
-  ok(/1 idea restored/.test(t) && /2 songs restored with their links/.test(t) && /1 attachment restored byte for byte/.test(t) && /1 setlist restored/.test(t), 'Restored into an empty library: "' + t.slice(0, 110) + '…"');
+  ok(/1 idea restored/.test(t) && /2 songs restored as song records, checked after saving/.test(t) && /1 attachment restored byte for byte/.test(t) && /1 setlist restored/.test(t), 'Restored into an empty library: "' + t.slice(0, 110) + '…"');
   ok(await q.evaluate(() => SCCore.view === 'songs') && (await q.$$('#songList button[data-song]')).length === 2, 'After restoring, the Songs screen lists both songs');
   const linkInfo = (pg) => idb(pg, async (d, a, all, get) => {
     const songs = await all('songs'), s = songs.find((x) => x.title === 'Lantern Song (test)');

@@ -151,6 +151,7 @@ const names = (p) => p.evaluate(() => SongCatcher.cur.idea.notes.map((n) => SC.m
 
   // 9. import an existing voice memo
   await page.click('#goHome');
+  await page.waitForSelector('#home:not([hidden])');
   await page.setInputFiles('#fileAudio', path.join(__dirname, 'mary.wav'));
   await page.waitForSelector('#edit:not([hidden])');
   await page.waitForFunction(() => SongCatcher.cur && SongCatcher.cur.idea.analyzedAt > 0, null, { timeout: 20000 });
@@ -160,6 +161,7 @@ const names = (p) => p.evaluate(() => SongCatcher.cur.idea.notes.map((n) => SC.m
   // 10. import a file the browser cannot decode: it must still be saved
   require('fs').writeFileSync(SHOTS + '/broken.mp3', Buffer.from('not really audio'));
   await page.click('#goHome');
+  await page.waitForSelector('#home:not([hidden])');
   await page.setInputFiles('#fileAudio', SHOTS + '/broken.mp3');
   await page.waitForSelector('#edit:not([hidden])');
   await page.waitForFunction(() => document.querySelector('#progress').hidden && !document.querySelector('#analysisMsg').hidden);

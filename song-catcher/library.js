@@ -571,7 +571,7 @@
   function renderImport() {
     const box = $('#importPanel'); box.hidden = false; box.innerHTML = '';
     const sh = imp.sheets[imp.sheet], plan = imp.plan;
-    const replan = (opts) => { imp.plan = L.planImport(sh.rows, Object.assign({ songs: imp.songs, headerRow: imp.plan.headerRow }, opts)); renderImport(); };
+    const replan = (opts) => { imp.page = 0; imp.plan = L.planImport(sh.rows, Object.assign({ songs: imp.songs, headerRow: imp.plan.headerRow }, opts)); renderImport(); };
     box.appendChild(el('h2', {}, `Import from “${imp.file.name}”`));
     box.appendChild(el('p', { class: 'muted small' }, 'Nothing has been imported yet. Check how the columns are read and what will happen to each row, then choose Import. Original values are kept with every song, and the file itself is kept unchanged as an attachment record.'));
     if (imp.sheets.length > 1) {
@@ -594,7 +594,9 @@
     box.appendChild(el('p', { id: 'importSummary' }, `${counts}. ${plan.issues ? plan.issues + ' value' + (plan.issues === 1 ? '' : 's') + ' not understood (left empty, kept in the original row).' : ''}`));
     const table = el('table', { class: 'import-table' }, el('thead', {}, el('tr', {}, el('th', {}, 'Row'), el('th', {}, 'Title'), el('th', {}, 'What happens'), el('th', {}, 'Notes'))));
     const tb = el('tbody');
-    for (const it of plan.items.slice(0, 300)) {
+    const pageSize = 100, pages = Math.max(1, Math.ceil(plan.items.length / pageSize));
+    imp.page = Math.min(imp.page || 0, pages - 1);
+    for (const it of plan.items.slice(imp.page * pageSize, (imp.page + 1) * pageSize)) {
       const act = el('select', { 'aria-label': 'Action for row ' + it.row, 'data-row': String(it.row), onchange: (e) => { it.action = e.target.value; renderImportButton(); } });
       const opts = it.status === 'no title' ? [['skip', 'Skip (no title)']] : it.match ? [['skip', 'Skip (already in your library)'], ['fill', 'Fill in empty fields only'], ['add', 'Add as a separate song']] : it.status === 'repeated in this file' ? [['skip', 'Skip (repeat of row ' + it.firstRow + ')'], ['add', 'Add anyway']] : [['add', 'Add'], ['skip', 'Skip']];
       for (const [v, t] of opts) act.appendChild(el('option', { value: v }, t));
@@ -604,7 +606,10 @@
     }
     table.appendChild(tb);
     box.appendChild(el('div', { class: 'table-scroll' }, table));
-    if (plan.items.length > 300) box.appendChild(el('p', { class: 'muted small' }, `Showing the first 300 of ${plan.items.length} rows; the rest follow the default for their status.`));
+    if (pages > 1) box.appendChild(el('div', { class: 'buttons' },
+      el('button', { id: 'importPrevious', disabled: imp.page === 0, onclick: () => { imp.page--; renderImport(); } }, 'Previous rows'),
+      el('span', {}, `Page ${imp.page + 1} of ${pages} · ${plan.items.length} rows total`),
+      el('button', { id: 'importNext', disabled: imp.page === pages - 1, onclick: () => { imp.page++; renderImport(); } }, 'Next rows')));
     box.appendChild(el('div', { class: 'buttons' }, el('button', { id: 'importGo', class: 'primary', onclick: commitImport }, ''), el('button', { onclick: () => { imp = null; box.hidden = true; } }, 'Cancel')));
     renderImportButton();
   }
@@ -615,16 +620,28 @@
     b.disabled = !n && !f;
   }
   async function commitImport() {
-    const ctx = { fileName: imp.file.name, sheet: imp.sheets[imp.sheet].name, now: Date.now() };
-    const byId = Object.fromEntries(imp.songs.map((s) => [s.id, s]));
+    if (!imp || imp.busy) return;
+    const job = imp; job.busy = true;
+    $('#importPanel').querySelectorAll('button, select').forEach((b) => { b.disabled = true; });
+    const ctx = { fileName: job.file.name, sheet: job.sheets[job.sheet].name, now: Date.now() };
     let added = 0, filled = 0; const failed = [];
     // The list itself is kept exactly as it was, so every imported value can be traced back.
-    const src = { id: L.newId('file'), songId: null, name: imp.file.name, mime: imp.file.type || '', size: imp.buf.byteLength, crc: SC.crc32(new Uint8Array(imp.buf)), buf: imp.buf, addedAt: ctx.now, role: 'import-source' };
-    try { await C.store.put('files', src); } catch (e) { failed.push(`the original file could not be kept (${C.errName(e)})`); }
-    for (const it of imp.plan.items) {
+    const src = { id: L.newId('file'), songId: null, name: job.file.name, mime: job.file.type || '', size: job.buf.byteLength, crc: SC.crc32(new Uint8Array(job.buf)), buf: job.buf, addedAt: ctx.now, role: 'import-source' };
+    try {
+      await C.store.put('files', src);
+      const back = await C.store.get('files', src.id);
+      if (!back || !back.buf || back.buf.byteLength !== src.size || SC.crc32(new Uint8Array(back.buf)) !== src.crc) throw new Error('The saved source file did not match');
+    } catch (e) {
+      job.busy = false;
+      C.notice(`No songs were imported because the original list could not be kept (${C.errName(e)}). The preview is still available; free some space and try again.`, true);
+      if (imp === job) renderImport();
+      return;
+    }
+    for (const it of job.plan.items) {
       if (it.action !== 'add' && it.action !== 'fill') continue;
       try {
-        const target = it.action === 'fill' ? byId[it.match] : null;
+        const target = it.action === 'fill' ? await C.store.get('songs', it.match) : null;
+        if (it.action === 'fill' && !target) throw new Error('The song is no longer in the library');
         const r = L.applyImport(it, target, ctx);
         const srcRec = target ? r.song.imports[r.song.imports.length - 1] : r.song.source;
         srcRec.fileId = src.id; // which kept file this row came from
@@ -632,8 +649,8 @@
         if (target) filled++; else added++;
       } catch (e) { failed.push(`row ${it.row} (${C.errName(e)})`); }
     }
-    $('#importPanel').hidden = true;
-    imp = null;
+    job.busy = false;
+    if (imp === job) { $('#importPanel').hidden = true; imp = null; }
     C.notice(`Song list imported: ${added} song${added === 1 ? '' : 's'} added${filled ? `, ${filled} filled in (only empty fields)` : ''}. Nothing already in your library was overwritten.${failed.length ? ' Problems: ' + failed.join('; ') + '.' : ''}`, true);
     await renderSongList();
   }

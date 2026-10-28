@@ -483,7 +483,16 @@
     });
     return { raw, fields: f, issues };
   };
-  L.importKey = (fields) => L.norm(fields.title) + '|' + L.norm(fields.artist || (fields.songwriters && fields.songwriters[0] && fields.songwriters[0].name) || '');
+  const writerNames = (s) => (s.songwriters || []).map((w) => L.norm(w.name || w)).filter(Boolean).sort();
+  L.importKey = (fields) => JSON.stringify([L.norm(fields.title), L.norm(fields.artist), writerNames(fields)]);
+  const rawRowKey = (raw) => JSON.stringify(Object.keys(raw || {}).sort().map((k) => [k, raw[k]]));
+  const matchingCredits = (a, b) => {
+    const aa = L.norm(a.artist), ba = L.norm(b.artist), aw = writerNames(a), bw = writerNames(b);
+    if (aa && ba && aa !== ba) return false;
+    if (aw.length && bw.length && JSON.stringify(aw) !== JSON.stringify(bw)) return false;
+    // A title alone cannot establish that two compositions are the same.
+    return !!((aa && ba) || (aw.length && bw.length));
+  };
   /* Plans an import without changing anything: what each row would become, which rows repeat
      inside the file, which songs are already in the library, and what was not understood.
      Default actions never overwrite: songs already here are skipped unless chosen otherwise. */
@@ -494,9 +503,10 @@
     const headers = headerRow >= 0 ? rows[headerRow].map((h) => String(h).trim()) : Array.from({ length: width }, (_, i) => 'Column ' + (i + 1));
     const mapping = opts.mapping || (headerRow >= 0 ? headers.map(L.guessField) : headers.map((_, i) => (i === 0 ? 'title' : '')));
     const existing = opts.songs || [];
-    const byKey = new Map(), byTitle = new Map();
+    const byKey = new Map(), byTitle = new Map(), byRaw = new Map();
     for (const s of existing) {
       if (s.source && s.source.importKey) byKey.set(s.source.importKey, s);
+      for (const src of [s.source, ...(s.imports || [])]) if (src && src.raw) byRaw.set(rawRowKey(src.raw), s);
       const t = L.norm(s.title); if (!byTitle.has(t)) byTitle.set(t, []); byTitle.get(t).push(s);
     }
     const seen = new Map(), items = [];
@@ -510,12 +520,9 @@
       if (seen.has(key)) { item.status = 'repeated in this file'; item.action = 'skip'; item.firstRow = seen.get(key); items.push(item); return; }
       seen.set(key, item.row);
       const sameTitle = byTitle.get(L.norm(r.fields.title)) || [];
-      const match = byKey.get(key) || sameTitle.find((s) => {
-        const a = L.norm(s.artist), b = L.norm(r.fields.artist);
-        return !a || !b || a === b;
-      });
+      const match = byRaw.get(rawRowKey(r.raw)) || byKey.get(key) || sameTitle.find((s) => matchingCredits(s, r.fields));
       if (match) { item.status = 'already in your library'; item.action = 'skip'; item.match = match.id; item.differences = L.importDifferences(match, r.fields); }
-      else if (sameTitle.length) item.note = 'a song with the same title but a different artist is already in your library';
+      else if (sameTitle.length) item.note = 'A song with this title is already here, but its credits differ or are incomplete. Kept separate; review before importing.';
       items.push(item);
     });
     const counts = {};
