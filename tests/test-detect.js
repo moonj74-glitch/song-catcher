@@ -45,6 +45,18 @@ async function check(label, x, expect, extra) {
   // speed
   const long = voice(Array.from({ length: 60 }, (_, i) => s(55 + (i % 8), 0.5)));
   const t0 = Date.now(); await SC.analyze(long, SR, {}); console.log(`Speed: ${(long.length / SR).toFixed(0)} s of audio analysed in ${Date.now() - t0} ms`);
+  // Which notes the tab cannot show, and why (high whistles)
+  const ok = (c, m) => { if (!c) fails++; console.log(`${c ? 'PASS' : 'FAIL'}  ${m}`); };
+  const whistle = [96, 98, 100, 101, 103, 104]; // C7 D7 E7 F7 G7 G#7
+  const w2 = SC.tabRange(whistle, -2);
+  ok(w2.out.join() === '5' && SC.midiName(w2.high) === 'G7' && w2.others.length === 0 && SC.fingerTab(whistle.map((m) => m - 24))[5] === null,
+    'Two octaves down the tab reaches whistled notes up to G7; a detected G#7 cannot be placed by any octave setting, and the report says so');
+  const mixed = [60, 64, 67, 98, 100]; // a sung C4 E4 G4, then a whistled D7 E7
+  const km = SC.chooseOctaveShift(mixed), wm = SC.tabRange(mixed, km);
+  ok(km === -2 && wm.out.join() === '0' && SC.midiName(wm.low) === 'E4' && wm.others.join() === '0,1,-1',
+    `Mixed melody: the automatic setting (two octaves down) places the whistled notes but not the sung C4; the report names it and the settings that would place it (${JSON.stringify(wm)})`);
+  ok(SC.tabRange([60, 64, 67], 0).out.length === 0 && SC.tabRange([60, 64, 67], 0).others.length === 0, 'Notes within reach report nothing');
+
   console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
   process.exit(fails ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(2); });

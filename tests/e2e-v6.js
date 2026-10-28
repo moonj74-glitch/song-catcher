@@ -277,7 +277,7 @@ const DRAFT2 = DRAFT1.replace('Paper boats are', 'Paper lanterns') + '\n[E]One m
   await p.waitForSelector('#sChecks .check-list li');
   let checks = await p.$$eval('#sChecks .check-list li', (a) => a.map((x) => x.className + ' ' + x.textContent));
   ok(checks.some((c) => /^ok .*saved on this device and opens without a connection/.test(c)), 'Prepare: Song Catcher itself is confirmed saved for use without a connection');
-  ok(checks.some((c) => /^bad .*Second Song \(no version\)” has no performance version/.test(c)), 'Prepare: the song with nothing to show is reported as not ready');
+  ok(checks.some((c) => /^info .*“Second Song \(no version\)” has no performance version chosen, so its writing draft as it is now is in the show/.test(c)), 'Prepare: the song without a performance version is named, and its writing draft is frozen into the show instead');
   ok(checks.some((c) => /^ok .*1 attachment shown on stage is on this device and intact/.test(c)), 'Prepare: the stage attachment is checked byte for byte');
   ok(checks.some((c) => /screen on/.test(c)), 'Prepare: says whether this browser can keep the screen on');
   // later writing must not change the prepared show
@@ -290,6 +290,8 @@ const DRAFT2 = DRAFT1.replace('Paper boats are', 'Paper lanterns') + '\n[E]One m
   ok(/Performance version: “Version 2”/.test(await p.textContent('#wPerfVersion')), 'A later edit is saved as Version 2 and chosen for performance');
   await tab(p, 'perform');
   await p.waitForSelector('#sItems li');
+  // the list on screen is from before Write was opened until the Perform screen has redrawn it
+  await p.waitForFunction(() => /changed since the show was prepared/.test(document.querySelector('#sItems li:first-child').textContent), null, { timeout: 5000 }).catch(() => {});
   ok(/changed since the show was prepared/.test(await p.textContent('#sItems li:first-child')), 'The setlist flags the song as changed since the show was prepared');
   // performance mode
   await p.click('#sStart');
@@ -313,7 +315,7 @@ const DRAFT2 = DRAFT1.replace('Paper boats are', 'Paper lanterns') + '\n[E]One m
   await p.click('#stNext');
   await p.waitForFunction(() => document.querySelector('#stPos').textContent === '2 / 2', null, { timeout: 3000 }).catch(() => {});
   st = await stage();
-  ok(st.pos === '2 / 2' && st.song === 'Second Song (no version)', 'Next: song 2 of 2');
+  ok(st.pos === '2 / 2' && st.song === 'Second Song (no version)' && /Just a draft line/.test(st.text) && /writing draft as it was when the show was prepared/.test(st.notice), 'Next: song 2 of 2, showing its frozen writing draft and saying so (not a blank page)');
   await p.keyboard.press('ArrowLeft');
   await p.waitForFunction(() => document.querySelector('#stPos').textContent === '1 / 2');
   await p.keyboard.press('ArrowRight');

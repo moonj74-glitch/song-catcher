@@ -19,6 +19,8 @@
 
   /* ---------- audio preparation ---------- */
   SC.resample = function (x, sr, target) {
+    // A damaged file can hold samples that are not numbers; one would spoil every sample after it.
+    for (let i = 0; i < x.length; i++) if (!Number.isFinite(x[i])) { x = Float32Array.from(x, (v) => (Number.isFinite(v) ? v : 0)); break; }
     if (Math.abs(sr - target) < 1) return Float32Array.from(x);
     const ratio = sr / target;
     let y = x;
@@ -141,8 +143,13 @@
     const rms = new Float32Array(nFrames), ap = new Float32Array(nFrames).fill(1);
     for (let i = 0; i < nFrames; i++) {
       const off = i * hop;
+      // Loudness around the frame's own average: a microphone's constant offset (DC) would
+      // otherwise fill in the dips between repeated notes and join them.
+      let mu = 0;
+      for (let j = 0; j < N; j++) mu += x[off + j];
+      mu /= N;
       let s = 0;
-      for (let j = 0; j < N; j++) s += x[off + j] * x[off + j];
+      for (let j = 0; j < N; j++) { const v = x[off + j] - mu; s += v * v; }
       rms[i] = Math.sqrt(s / N);
       t[i] = (off + N / 2) / sr;
     }
@@ -609,6 +616,21 @@
     return c;
   };
 
+  /* Which notes the tab cannot show at an octave setting, and why. The tab reaches sounding pitches
+     from the open low string to the last fret of the high string (E2 to G5 in standard tuning with
+     15 frets), and one octave setting applies to the whole melody. So at setting k it shows sung
+     notes from low - 12k to high - 12k; detection reads whistles up to about G#7, one semitone
+     above the highest note any setting (two octaves down) can place. Returns the indexes of the
+     notes out of range, that sung range, and the other settings that would place all of them.
+     Nothing is changed: the notes keep their pitch; the setting stays the user's choice. */
+  SC.tabRange = function (midis, k, tuning, maxFret) {
+    tuning = tuning || SC.STANDARD_TUNING; maxFret = maxFret == null ? SC.MAX_FRET : maxFret;
+    const lo = Math.min.apply(null, tuning), hi = Math.max.apply(null, tuning) + maxFret;
+    const fits = (m, sh) => m + 12 * sh >= lo && m + 12 * sh <= hi;
+    const out = [];
+    midis.forEach((m, i) => { if (!fits(m, k)) out.push(i); });
+    return { out, low: lo - 12 * k, high: hi - 12 * k, others: out.length ? [0, 1, -1, 2, -2].filter((sh) => sh !== k && out.every((i) => fits(midis[i], sh))) : [] };
+  };
   SC.chooseOctaveShift = function (midis, tuning, maxFret) {
     tuning = tuning || SC.STANDARD_TUNING; maxFret = maxFret == null ? SC.MAX_FRET : maxFret;
     if (!midis.length) return 0;
@@ -700,11 +722,22 @@
   SC.midiFile = function (notes, octaveShift) {
     const tps = 960; // 120 bpm, 480 ticks per quarter -> 960 ticks per second
     const ev = [];
-    for (const nt of notes) {
+    const sorted = notes.slice().sort((a, b) => a.start - b.start);
+    sorted.forEach((nt, k) => {
       const p = Math.max(0, Math.min(127, nt.midi + 12 * (octaveShift || 0)));
-      ev.push({ t: Math.round(nt.start * tps), o: 1, b: [0x90, p, 90] });
-      ev.push({ t: Math.max(Math.round(nt.start * tps) + 1, Math.round(nt.end * tps)), o: 0, b: [0x80, p, 0] });
-    }
+      const on = Math.round(nt.start * tps);
+      let off = Math.max(on + 1, Math.round(nt.end * tps));
+      // The same pitch again before this one ends (possible in an imported file): end this one first,
+      // or the player would cut the next one short and leave a note-off with nothing to end.
+      for (let j = k + 1; j < sorted.length; j++) {
+        const q = sorted[j], pq = Math.max(0, Math.min(127, q.midi + 12 * (octaveShift || 0)));
+        const qOn = Math.round(q.start * tps);
+        if (qOn >= off) break;
+        if (pq === p) { off = Math.max(on + 1, qOn); break; }
+      }
+      ev.push({ t: on, o: 1, b: [0x90, p, 90] });
+      ev.push({ t: off, o: 0, b: [0x80, p, 0] });
+    });
     ev.sort((a, b) => a.t - b.t || a.o - b.o);
     const vlq = (n) => { const out = [n & 0x7f]; while ((n >>= 7)) out.unshift((n & 0x7f) | 0x80); return out; };
     const name = Array.from('Song Catcher melody').map((c) => c.charCodeAt(0));

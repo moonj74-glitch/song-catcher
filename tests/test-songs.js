@@ -163,8 +163,13 @@ const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const dur = L.setlistDuration(set, { [s1.id]: s1, [s2.id]: s2 });
   ok(dur.total === 200 + L.DEFAULT_SONG_SEC + 30 + 20 && dur.estimated === 1, `Setlist length counts song lengths, introductions and pauses, and says how many are estimates (${L.fmtDuration(dur.total)}, ${dur.estimated} estimated)`);
   const snap = L.snapshotSetlist(set, { [s1.id]: s1, [s2.id]: s2 }, 5000);
-  ok(snap.snapshot.items[0].text === '[G]v1 words' && snap.problems.length === 1 && /no performance version/.test(snap.problems[0].text),
-    'Preparing a setlist freezes each chosen performance version, and names songs with none chosen');
+  ok(snap.snapshot.items[0].text === '[G]v1 words' && snap.problems.length === 0 && snap.notes.length === 1 && /“Unknown Length” has no performance version chosen, so its writing draft as it is now/.test(snap.notes[0].text) && snap.snapshot.items[1].text === 'other words' && snap.snapshot.items[1].draftUsed,
+    'Preparing a setlist freezes each chosen performance version; a song with none chosen gets its writing draft frozen instead (and is named), so the stage is never blank');
+  const s3 = L.newSong({ title: 'Empty' });
+  const empty = L.snapshotSetlist(L.newSetlist({ items: [L.newSetItem(s3.id), L.newSetItem('song_gone')] }), { [s3.id]: s3 });
+  ok(empty.problems.length === 2 && /nothing to show/.test(empty.problems[0].text) && /no longer in the library/.test(empty.problems[1].text), 'A song with nothing to show, and a song no longer in the library, are reported as problems');
+  s2.draft = 'other words, rewritten';
+  ok(L.snapshotChanged(snap.snapshot.items[1], s2), 'A frozen draft that is rewritten later is flagged as changed since the show was prepared');
   s1.draft = 'rewritten draft'; s1.versions[0].text = 'changed in place';
   ok(snap.snapshot.items[0].text === '[G]v1 words', 'Later writing does not change the frozen show (not even an edited version)');
   ok(!L.snapshotChanged(snap.snapshot.items[0], s1), 'Editing only the writing draft does not count as a change to the show');
@@ -186,6 +191,20 @@ const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   ok(L.harmonicaFor('G', 2) === 'C' && L.harmonicaFor('G', 1) === 'G' && L.harmonicaFor('Dm', 3) === 'C' && L.harmonicaFor('Am', 4) === 'C' && L.harmonicaFor('A', 2) === 'D',
     'Harmonica: G in 2nd position = C harp, 1st = G harp, Dm in 3rd = C, Am in 4th = C, A in 2nd = D');
   ok(L.tapTempo([0, 500, 1000, 1500, 2000]) === 120 && L.tapTempo([0, 500]) === null, 'Tap tempo: taps half a second apart = 120 BPM (and needs at least three taps)');
+
+  /* final-pass fixes: lengths typed into Excel, file encodings, separators, tabs, row numbers */
+  const xl = L.parseDuration(0.15625); // "3:45" typed into Excel is stored as 3 hours 45 minutes
+  ok(xl.value === 225 && /read as 3:45 \(minutes:seconds\)/.test(xl.note) && L.parseDuration(225 / 86400).value === 225, 'A length typed as 3:45 in Excel (stored as 3 hours 45 minutes) is read as 3:45 and the preview says so; a real 0:03:45 stays 3:45');
+  const cp1252 = Buffer.from([0x54, 0x69, 0x74, 0x6c, 0x65, 0x0a, 0x43, 0x61, 0x66, 0xe9, 0x20, 0x42, 0x6c, 0x75, 0x65, 0x73]); // "Title\nCafé Blues" saved by Excel on Windows
+  const u16 = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('Title\nCafé Blues', 'utf16le')]);
+  ok(L.decodeText(cp1252).endsWith('Café Blues') && L.decodeText(u16).endsWith('Café Blues') && L.decodeText(Buffer.from('Title\nCafé Blues')).endsWith('Café Blues'), 'Song lists saved as Windows-1252, UTF-16 or UTF-8 all keep their accents');
+  const tsv = L.parseCSV('Title\tWriters\nSong A\tSmith, Jones, Lee\nSong B\tAnn, Bo\n');
+  ok(tsv[1][0] === 'Song A' && tsv[1][1] === 'Smith, Jones, Lee', 'A tab-separated list with commas inside cells is split on tabs');
+  const tabbed = L.chordsOverLyricsToChordPro('G\tC\tD\nDown by the river where we go');
+  ok(tabbed.text === '[G]Down by [C]the rive[D]r where we go', 'Chords written above the words with tabs land where they appear on the page (tab stops of 8): ' + tabbed.text);
+  const numbered = L.parseCSV('Note line\n\nTitle,Key\nSong A,G\n\nSong B,D\n');
+  const nplan = L.planImport(numbered, {});
+  ok(numbered[1].n === 3 && nplan.items.map((x) => x.row).join(',') === '4,6', 'Rows keep the numbers a spreadsheet shows them with, blank rows included (' + nplan.items.map((x) => x.row).join(',') + ')');
 
   /* reading large files piece by piece */
   const layoutOf = (bytes, size) => { const j = new L.JsonLayout(); for (let i = 0; i < bytes.length; i += size) j.feed(bytes.subarray(i, i + size)); return j.end(); };

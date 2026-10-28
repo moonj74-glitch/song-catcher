@@ -29,13 +29,14 @@
     }
   }
   async function newSetlist() {
+    await saveSetNow(); // the one being left keeps its last edit (the list is redrawn below)
     const d = new Date();
     set = L.newSetlist({ name: 'Setlist ' + d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }), date: d.toISOString().slice(0, 10) });
     await sets.put(set);
     await renderSetlists(); await renderSet();
     $('#sName').select();
   }
-  async function openSet(id) { set = await sets.get(id); $('#sChecks').innerHTML = ''; await renderSet(); $('#setEdit').scrollIntoView({ block: 'start' }); }
+  async function openSet(id) { await saveSetNow(); renderSetlists(); set = await sets.get(id); $('#sChecks').innerHTML = ''; await renderSet(); $('#setEdit').scrollIntoView({ block: 'start' }); }
   function setChanged(rerender) {
     set.updatedAt = Date.now();
     clearTimeout(setTimer);
@@ -62,7 +63,8 @@
       const arrSel = el('select', { 'aria-label': 'Arrangement', onchange: (e) => { it.arrangementId = e.target.value || null; setChanged(true); } }, el('option', { value: '' }, 'Performance arrangement'));
       for (const a of s ? s.arrangements : []) arrSel.appendChild(el('option', { value: a.id }, a.name + (a.key ? ' (' + a.key + (a.capo ? ', capo ' + a.capo : '') + ')' : '')));
       arrSel.value = it.arrangementId || '';
-      const move = (d) => { const j = i + d; if (j < 0 || j >= set.items.length) return; [set.items[i], set.items[j]] = [set.items[j], set.items[i]]; setChanged(true); };
+      // look the row up when tapped: a double tap must not act on a row that has since moved
+      const move = (d) => { const k = set.items.indexOf(it), j = k + d; if (k < 0 || j < 0 || j >= set.items.length) return; [set.items[k], set.items[j]] = [set.items[j], set.items[k]]; setChanged(true); };
       ol.appendChild(el('li', { 'data-item': it.id },
         el('div', { class: 'row-between wrap' },
           el('span', {}, el('strong', {}, s ? s.title : snap ? snap.title : 'Missing song'), s && s.durationSec ? ` · ${L.fmtDuration(s.durationSec)}` : ' · length not known',
@@ -70,7 +72,7 @@
           el('span', { class: 'buttons' },
             el('button', { 'aria-label': 'Move up', onclick: () => move(-1), disabled: i === 0 }, '↑'),
             el('button', { 'aria-label': 'Move down', onclick: () => move(1), disabled: i === set.items.length - 1 }, '↓'),
-            el('button', { onclick: () => { set.items.splice(i, 1); setChanged(true); } }, 'Remove'))),
+            el('button', { onclick: () => { const k = set.items.indexOf(it); if (k >= 0) { set.items.splice(k, 1); setChanged(true); } } }, 'Remove'))),
         el('div', { class: 'inline wrap' }, arrSel,
           el('label', { class: 'inline' }, 'Introduction', el('input', { size: 3, inputmode: 'numeric', value: it.introSec || '', placeholder: '0', 'aria-label': 'Introduction seconds', onchange: (e) => { it.introSec = Math.max(0, Math.round(+e.target.value || 0)); setChanged(true); } }), 's'),
           el('input', { value: it.note || '', placeholder: 'Note for this show', 'aria-label': 'Note for this show', oninput: (e) => { it.note = e.target.value; setChanged(); } }))));
@@ -94,15 +96,16 @@
   async function prepare() {
     await saveSetNow();
     const byId = await songsById();
-    const { snapshot, problems } = L.snapshotSetlist(set, byId);
+    const { snapshot, problems, notes } = L.snapshotSetlist(set, byId);
     set.snapshot = snapshot;
     await sets.put(set);
-    const checks = await offlineChecks(set, problems);
+    const checks = await offlineChecks(set, problems, notes);
+    try { await C.lib.pruneFiles(); } catch (e) {} // attachments kept only for the show this replaces
     renderChecks(checks);
     await renderSet(); await renderSetlists();
     return checks;
   }
-  async function offlineChecks(l, problems) {
+  async function offlineChecks(l, problems, notes) {
     const out = [];
     // 1. Song Catcher itself saved for use without a connection
     let app = { ok: false, text: 'Song Catcher itself is not saved for offline use here. Open it once from its web address (with a connection) as a Home Screen app.' };
@@ -117,7 +120,10 @@
     }
     out.push(app);
     // 2. Every song's chart is part of the prepared show
-    out.push(problems.length ? { ok: false, text: 'Not ready: ' + problems.map((p) => p.text).join('; ') + '.' } : { ok: true, text: `All ${l.snapshot.items.length} songs have their performance version frozen in the show.` });
+    const total = l.snapshot.items.length, missing = l.items.length - total;
+    if (missing) problems = [{ text: `${missing} song${missing === 1 ? ' is' : 's are'} no longer in the library` }].concat(problems.filter((p) => !/no longer in the library/.test(p.text)));
+    out.push(problems.length ? { ok: false, text: 'Not ready: ' + problems.map((p) => p.text).join('; ') + '.' } : { ok: true, text: `All ${total} song${total === 1 ? '' : 's'} ${total === 1 ? 'is' : 'are'} frozen in the show${(notes || []).length ? '' : ', each with its performance version'}.` });
+    if ((notes || []).length) out.push({ ok: null, text: notes.map((n) => n.text).join('; ') + '. Choose a performance version in Write and prepare again to use that instead.' });
     // 3. Attachments shown on stage are on this device and intact
     const atts = [...new Set(l.snapshot.items.flatMap((x) => x.attachmentIds || []))];
     if (atts.length) {
@@ -132,7 +138,7 @@
     // 5. Things that are good to know
     let persisted = null; try { persisted = navigator.storage && navigator.storage.persisted ? await navigator.storage.persisted() : null; } catch (e) {}
     out.push({ ok: null, text: persisted ? 'This browser has agreed to keep Song Catcher’s data.' : 'This browser has not promised to keep Song Catcher’s data; keep a backup.' });
-    out.push({ ok: null, text: 'wakeLock' in navigator ? 'This browser can keep the screen on during the show.' : 'This browser cannot keep the screen on. On iPhone, set Settings › Display & Brightness › Auto-Lock to Never for the show.' });
+    out.push({ ok: null, text: 'wakeLock' in navigator ? 'This browser says it can keep the screen on during the show. Check it once before the show: if the screen still dims, set Auto-Lock to Never (on iPhone: Settings › Display & Brightness › Auto-Lock).' : 'This browser cannot keep the screen on. On iPhone, set Settings › Display & Brightness › Auto-Lock to Never for the show.' });
     return out;
   }
   function renderChecks(checks) {
@@ -145,7 +151,10 @@
   async function deleteSet() {
     const ok = await modal('Delete setlist?', `Delete “${set.name}”? The songs themselves are not affected.`, [{ label: 'Delete', value: true, danger: true }, { label: 'Cancel', value: false }]);
     if (!ok) return;
-    await sets.del(set.id); set = null; $('#setEdit').hidden = true; await renderSetlists();
+    clearTimeout(setTimer); // a pending save must not bring the deleted setlist back
+    await sets.del(set.id); set = null; $('#setEdit').hidden = true;
+    try { await C.lib.pruneFiles(); } catch (e) {}
+    await renderSetlists();
   }
   async function printSongbook() {
     await saveSetNow();
@@ -169,11 +178,11 @@
     return l.items.map((it) => {
       const snap = l.snapshot && l.snapshot.items.find((x) => x.itemId === it.id);
       const s = byId[it.songId];
-      if (snap) return { itemId: it.id, songId: it.songId, title: snap.title, text: snap.text, arrangement: snap.arrangement, attachmentIds: snap.attachmentIds || [], note: it.note || '', changed: s ? L.snapshotChanged(snap, s, it.arrangementId) : false, durationSec: snap.durationSec };
-      // not prepared: what would be prepared now
+      if (snap) return { itemId: it.id, songId: it.songId, title: snap.title, text: snap.text, arrangement: snap.arrangement, attachmentIds: snap.attachmentIds || [], note: it.note || '', changed: s ? L.snapshotChanged(snap, s, it.arrangementId) : false, durationSec: snap.durationSec, draftShown: !!snap.draftUsed, prepared: true };
+      // not prepared (the whole setlist, or this song added since): what would be prepared now
       const arr = s ? (s.arrangements.find((a) => a.id === it.arrangementId) || C.lib.performArr(s)) : L.newArrangement();
       const v = s && L.performanceVersion(s);
-      return { itemId: it.id, songId: it.songId, title: s ? s.title : 'Missing song', text: v ? v.text : '', arrangement: arr, attachmentIds: s ? s.performAttachmentIds || [] : [], note: it.note || '', unprepared: true, noVersion: !v, durationSec: s && s.durationSec };
+      return { itemId: it.id, songId: it.songId, title: s ? s.title : 'Missing song', text: v ? v.text : s ? s.draft || '' : '', arrangement: arr, attachmentIds: s ? s.performAttachmentIds || [] : [], note: it.note || '', unprepared: !l.snapshot, addedLater: !!l.snapshot, draftShown: !!s && !v, durationSec: s && s.durationSec };
     });
   }
   async function startSet() {
@@ -203,10 +212,22 @@
     await saveState();
     await renderStage(resumed);
   }
-  async function saveState() { if (perf) await C.store.put('settings', { key: PERF_KEY, value: { setId: perf.setId || null, songId: perf.songId || null, index: perf.index, size: perf.size, startedAt: perf.startedAt, extras: perf.items.filter((x) => x.extra).map((x) => ({ songId: x.songId, after: x.after })) } }); }
-  let urls = [];
+  async function saveState() { if (perf) await C.store.put('settings', { key: PERF_KEY, value: { setId: perf.setId || null, songId: perf.songId || null, index: perf.index, size: perf.size, startedAt: perf.startedAt, extras: perf.items.map((x, at) => (x.extra ? { songId: x.songId, at } : null)).filter(Boolean) } }); }
+  let urls = [], renderGen = 0;
+  function stageNotes(it, resumed) {
+    const notes = [];
+    if (resumed) notes.push('Returned to your performance where you left it.');
+    if (it.changed) notes.push('This song has changed since the show was prepared; the prepared version is shown.');
+    if (it.unprepared) notes.push('This setlist is not prepared: showing the current performance version.');
+    if (it.addedLater) notes.push('Added since the show was prepared: showing it as it is now.');
+    if (it.draftShown) notes.push(it.prepared ? 'No performance version chosen: showing the writing draft as it was when the show was prepared.' : 'No performance version chosen: showing the writing draft.');
+    if (it.extra) notes.push('Not in the setlist (found with Find).');
+    if (wakeNote) notes.push(wakeNote);
+    $('#stNotice').hidden = !notes.length; $('#stNotice').textContent = notes.join(' ');
+  }
   async function renderStage(resumed) {
     stopScroll();
+    const gen = ++renderGen; // a newer render (a quick second tap on Next) makes this one stop
     const it = perf.items[perf.index];
     urls.forEach((u) => URL.revokeObjectURL(u)); urls = [];
     $('#stPos').textContent = perf.items.length > 1 ? `${perf.index + 1} / ${perf.items.length}` : '';
@@ -215,18 +236,12 @@
     const setup = [it.arrangement && it.arrangement.key ? `Key ${it.arrangement.key}` : '', v.capo ? `Capo ${v.capo}${it.arrangement.key ? ` (${v.shapesKey} shapes)` : ''}` : 'No capo',
       v.tuningLabel, it.arrangement && it.arrangement.harmonicaKey ? `Harmonica ${it.arrangement.harmonicaKey}${it.arrangement.harmonicaPosition ? ' ' + ({ 1: '1st', 2: '2nd', 3: '3rd' }[it.arrangement.harmonicaPosition] || it.arrangement.harmonicaPosition + 'th') + ' pos.' : ''}` : ''].filter(Boolean);
     $('#stSetup').textContent = setup.join(' · ') + (it.arrangement && it.arrangement.notes ? ' — ' + it.arrangement.notes : '') + (it.note ? ' — ' + it.note : '');
-    const notes = [];
-    if (resumed) notes.push('Returned to your performance where you left it.');
-    if (it.changed) notes.push('This song has changed since the show was prepared; the prepared version is shown.');
-    if (it.unprepared) notes.push('This setlist is not prepared: showing the current performance version.');
-    if (it.draftShown) notes.push('No performance version chosen: showing the writing draft.');
-    if (it.extra) notes.push('Not in the setlist (found with Find).');
-    if (wakeNote) notes.push(wakeNote);
-    $('#stNotice').hidden = !notes.length; $('#stNotice').textContent = notes.join(' ');
+    stageNotes(it, resumed);
     const box = $('#stChart');
     C.lib.renderChart(box, it.text, { size: perf.size, shift: v.shiftForShapes, flats: L.prefersFlats(v.shapesKey), empty: it.attachmentIds.length ? '' : 'No lyrics or chords for this song.' });
     for (const id of it.attachmentIds) {
       const f = await C.store.get('files', id);
+      if (gen !== renderGen) return;
       if (!f) { box.appendChild(el('p', { class: 'muted' }, 'An attachment for this song is missing from this device.')); continue; }
       const u = URL.createObjectURL(new Blob([f.buf], { type: f.mime || 'application/octet-stream' })); urls.push(u);
       const kind = C.lib.fileKind(f);
@@ -311,9 +326,12 @@
     const l = await sets.get(perf.setId);
     const label = `Performed in “${l.name}”${l.venue ? ' at ' + l.venue : ''}${l.date ? ' (' + l.date + ')' : ''}`;
     for (const id of [...new Set(perf.items.filter((x) => !x.extra).map((x) => x.songId))]) {
+      const entry = { id: L.newId('h'), at: Date.now(), kind: 'performance', text: label };
+      const cur = C.lib.current;
+      if (cur && cur.id === id) { cur.history.push(entry); await C.lib.saveSong(true); continue; } // the copy open in Write is the one that gets saved
       const s = await C.store.get('songs', id);
       if (!s) continue;
-      s.history = (s.history || []).concat({ id: L.newId('h'), at: Date.now(), kind: 'performance', text: label });
+      s.history = (s.history || []).concat(entry);
       await C.store.put('songs', s);
     }
   }
@@ -332,7 +350,7 @@
   async function playExtra(song) {
     closeFind();
     const v = L.performanceVersion(song);
-    perf.items.splice(perf.index + 1, 0, { itemId: 'extra-' + song.id, songId: song.id, title: song.title, text: v ? v.text : song.draft, arrangement: C.lib.performArr(song), attachmentIds: song.performAttachmentIds || [], note: '', extra: true, draftShown: !v, after: perf.index });
+    perf.items.splice(perf.index + 1, 0, { itemId: 'extra-' + song.id, songId: song.id, title: song.title, text: v ? v.text : song.draft, arrangement: C.lib.performArr(song), attachmentIds: song.performAttachmentIds || [], note: '', extra: true, draftShown: !v });
     perf.index++;
     await saveState(); await renderStage();
   }
@@ -348,10 +366,13 @@
       if (!l) { await C.store.del('settings', PERF_KEY); return; }
       set = l;
       perf = { setId: l.id, title: l.name, items: await itemsForSet(l, byId), index: 0, size: v.size, startedAt: v.startedAt };
-      for (const x of (v.extras || []).sort((a, b) => a.after - b.after)) {
-        const s = byId[x.songId]; if (!s) continue;
+      // Songs added with Find go back exactly where they were (their place in the list as it was
+      // saved; "after" is how version 0.6.1 saved them). One whose song has gone is left out.
+      let skipped = 0;
+      for (const x of (v.extras || []).map((e) => ({ songId: e.songId, at: e.at != null ? e.at : e.after + 1 })).sort((a, b) => a.at - b.at)) {
+        const s = byId[x.songId]; if (!s) { skipped++; continue; }
         const pv = L.performanceVersion(s);
-        perf.items.splice(x.after + 1, 0, { itemId: 'extra-' + s.id, songId: s.id, title: s.title, text: pv ? pv.text : s.draft, arrangement: C.lib.performArr(s), attachmentIds: s.performAttachmentIds || [], note: '', extra: true, draftShown: !pv, after: x.after });
+        perf.items.splice(Math.min(x.at - skipped, perf.items.length), 0, { itemId: 'extra-' + s.id, songId: s.id, title: s.title, text: pv ? pv.text : s.draft, arrangement: C.lib.performArr(s), attachmentIds: s.performAttachmentIds || [], note: '', extra: true, draftShown: !pv });
       }
     } else if (v.songId && byId[v.songId]) {
       const s = byId[v.songId], pv = L.performanceVersion(s);
@@ -380,7 +401,11 @@
   }
   async function startTuner() {
     if (C.rec.active) { C.notice('The tuner cannot run during a recording.'); return; }
-    if (tun.on) return;
+    if (tun.on || tun.starting) return; // a second tap while the microphone is being opened
+    tun.starting = true; $('#tStart').disabled = true;
+    try { await startTunerInner(); } finally { tun.starting = false; if (!tun.on) $('#tStart').disabled = false; }
+  }
+  async function startTunerInner() {
     stopMetronome();
     C.stopPlayback();
     C.audioSession('play-and-record');
@@ -389,10 +414,12 @@
     let stream;
     try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } }); }
     catch (e) { C.audioSession('playback'); C.notice('The tuner could not use the microphone (' + C.errName(e) + '). Check the microphone permission for this site.', true); return; }
-    if (C.rec.active || C.view !== 'tuner') { stream.getTracks().forEach((t) => t.stop()); C.audioSession('playback'); return; }
+    // Left the screen, hid the app or started recording while the microphone was being opened: let it go.
+    if (C.rec.active || C.view !== 'tuner' || document.visibilityState === 'hidden') { stream.getTracks().forEach((t) => t.stop()); C.audioSession('playback'); return; }
     try { await c.resume(); } catch (e) {}
     tun.stream = stream; tun.src = c.createMediaStreamSource(stream);
-    tun.an = c.createAnalyser(); tun.an.fftSize = 4096;
+    // Enough samples for two cycles of the low E string (82 Hz), even on 176.4 or 192 kHz audio interfaces
+    tun.an = c.createAnalyser(); tun.an.fftSize = c.sampleRate > 100000 ? 8192 : 4096;
     tun.src.connect(tun.an);
     tun.buf = new Float32Array(tun.an.fftSize);
     tun.steady.reset(); tun.on = true;
@@ -437,6 +464,7 @@
   const met = { on: false, timer: 0, next: 0, beat: 0, taps: [] };
   function startMetronome() {
     if (C.rec.active) { C.notice('The metronome cannot run during a recording.'); return; }
+    if (met.on) stopMetronome(); // pressing Start again (for a new tempo) replaces the running one
     if (tun.on) stopTuner();
     const bpm = Math.max(30, Math.min(300, +$('#mBpm').value || 90));
     $('#mBpm').value = bpm;
@@ -481,12 +509,13 @@
     $('#stFind').onclick = () => { const b = $('#stFindBox'); b.hidden = !b.hidden; if (!b.hidden) { $('#stFindInput').focus(); renderFind(); } };
     $('#stFindInput').oninput = renderFind;
     document.addEventListener('keydown', (e) => {
-      if (C.view !== 'stage' || !perf || e.target.matches('input, textarea, select')) return;
+      if (C.view !== 'stage' || !perf || $('#modal').open || e.target.matches('input, textarea, select')) return;
       if (['ArrowRight', 'PageDown'].includes(e.key)) { e.preventDefault(); go(1); }
       else if (['ArrowLeft', 'PageUp'].includes(e.key)) { e.preventDefault(); go(-1); }
     });
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible' && C.performing && !wake) requestWake().then(() => renderStage());
+      // Back from the lock screen: ask again to keep the screen on, without redrawing the song (that would jump to the top)
+      if (document.visibilityState === 'visible' && C.performing && !wake && perf) requestWake().then(() => { if (perf) stageNotes(perf.items[perf.index]); });
       if (document.visibilityState === 'hidden') { if (tun.on) stopTuner(); stopMetronome(); }
     });
     $('#tTuning').onchange = (e) => { tun.tuning = e.target.value; tun.target = null; tun.steady.reset(); renderStrings(); };

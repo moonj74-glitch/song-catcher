@@ -194,9 +194,13 @@
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
       if (!L.isChordLine(line)) { out.push(line); continue; }
+      // Positions are columns on the page: a tab moves to the next multiple of 8, and an accent typed
+      // as a separate mark takes no column of its own.
+      const page = (t) => { let o = ''; for (const ch of String(t).normalize('NFC')) o += ch === '\t' ? ' '.repeat(8 - (o.length % 8)) : ch; return o; };
       const chords = []; const re = /\S+/g; let m;
-      while ((m = re.exec(line))) chords.push({ pos: m.index, chord: m[0] });
-      const next = lines[i + 1];
+      const cl = /\t/.test(line) ? page(line) : line;
+      while ((m = re.exec(cl))) chords.push({ pos: m.index, chord: m[0] });
+      const next = lines[i + 1] != null && (/\t/.test(lines[i + 1]) || /\t/.test(line) || lines[i + 1] !== lines[i + 1].normalize('NFC')) ? page(lines[i + 1]) : lines[i + 1];
       converted++;
       if (next != null && next.trim() && !L.isChordLine(next) && !/^\s*[[{#]/.test(next)) {
         let lyric = next; // insert from the right so earlier positions stay valid
@@ -265,14 +269,28 @@
   };
 
   /* ---------- reading song lists: CSV and Excel ---------- */
+  /* The text of a song-list file, whatever Excel or another program saved it as. */
+  L.decodeText = function (buf) {
+    const b = new Uint8Array(buf);
+    if (b[0] === 0xff && b[1] === 0xfe) return new TextDecoder('utf-16le').decode(b.subarray(2));
+    if (b[0] === 0xfe && b[1] === 0xff) return new TextDecoder('utf-16be').decode(b.subarray(2));
+    try { return new TextDecoder('utf-8', { fatal: true }).decode(b); } catch (e) { return new TextDecoder('windows-1252').decode(b); }
+  };
   /* CSV (or semicolon- or tab-separated) text into rows of cells. Handles quoted cells with commas,
      quotes and line breaks inside them. */
   L.parseCSV = function (text, delim) {
     text = String(text || '').replace(/^﻿/, '');
     if (!delim) {
-      const head = text.split(/\r?\n/).slice(0, 5).join('\n').replace(/"[^"]*"/g, '');
-      const count = (c) => head.split(c).length - 1;
-      delim = [',', ';', '\t'].sort((a, b) => count(b) - count(a))[0];
+      // The separator is the one that splits the most of the first lines into the same number of
+      // columns (commas inside a tab-separated list of co-writers must not win).
+      const lines = text.split(/\r?\n/).filter((l) => l.trim()).slice(0, 8).map((l) => l.replace(/"[^"]*"/g, '""'));
+      const score = (c) => {
+        const n = lines.map((l) => l.split(c).length).filter((x) => x > 1), tally = {};
+        let best = 0, mode = 0;
+        for (const x of n) { tally[x] = (tally[x] || 0) + 1; if (tally[x] > best || (tally[x] === best && x > mode)) { best = tally[x]; mode = x; } }
+        return best * 1000 + mode;
+      };
+      delim = [',', ';', '\t'].sort((a, b) => score(b) - score(a))[0];
     }
     const rows = []; let row = [], cell = '', q = false;
     for (let i = 0; i < text.length; i++) {
@@ -282,10 +300,11 @@
         else cell += ch;
       } else if (ch === '"' && cell === '') q = true;
       else if (ch === delim) { row.push(cell); cell = ''; }
-      else if (ch === '\n' || ch === '\r') { if (ch === '\r' && text[i + 1] === '\n') i++; row.push(cell); rows.push(row); row = []; cell = ''; }
+      else if (ch === '\n' || ch === '\r') { if (ch === '\r' && text[i + 1] === '\n') i++; row.push(cell); row.n = rows.length + 1; rows.push(row); row = []; cell = ''; }
       else cell += ch;
     }
-    if (cell !== '' || row.length) { row.push(cell); rows.push(row); }
+    if (cell !== '' || row.length) { row.push(cell); row.n = rows.length + 1; rows.push(row); }
+    // Blank rows are dropped, but every row keeps its number as a spreadsheet shows it (row.n).
     return rows.filter((r) => r.some((c) => String(c).trim() !== ''));
   };
 
@@ -354,9 +373,11 @@
       const xml = await z.read(path);
       const rows = [];
       if (xml) {
-        for (const r of xml.matchAll(/<row\b[^>]*>([\s\S]*?)<\/row>|<row\b[^>]*\/>/g)) {
+        for (const r of xml.matchAll(/<row\b([^>]*)>([\s\S]*?)<\/row>|<row\b([^>]*)\/>/g)) {
           const row = [];
-          for (const c of (r[1] || '').matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
+          const rn = +((/\br="(\d+)"/.exec(r[1] || r[3] || '') || [])[1]) || 0;
+          if (rn) row.n = rn; // the row number Excel shows
+          for (const c of (r[2] || '').matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
             const attrs = c[1], body = c[2] || '';
             const ref = (/r="([A-Z]+)\d+"/.exec(attrs) || [])[1];
             const t = (/t="([^"]+)"/.exec(attrs) || [])[1] || 'n';
@@ -422,7 +443,17 @@
   /* Reads a length: "3:45", "1:02:30", "3m 45s", "225s", or an Excel time (a fraction of a day). */
   L.parseDuration = function (v) {
     if (v === '' || v == null) return { value: null };
-    if (typeof v === 'number') return v > 0 && v < 1 ? { value: Math.round(v * 86400), note: 'Excel time' } : { value: null, issue: `length "${v}" is a bare number (seconds or minutes?)` };
+    if (typeof v === 'number') {
+      if (!(v > 0 && v < 1)) return { value: null, issue: `length "${v}" is a bare number (seconds or minutes?)` };
+      const secs = Math.round(v * 86400);
+      // Typing 3:45 into Excel or Google Sheets stores 3 hours 45 minutes. A song is not an hour
+      // long, so a whole number of minutes from one hour up is read as minutes:seconds, and said so.
+      if (secs >= 3600 && secs % 60 === 0) {
+        const m = secs / 3600 | 0, sec = (secs % 3600) / 60;
+        return { value: m * 60 + sec, note: `length stored by the spreadsheet as ${m}:${String(sec).padStart(2, '0')}:00 (hours) was read as ${m}:${String(sec).padStart(2, '0')} (minutes:seconds)` };
+      }
+      return { value: secs, note: 'Excel time' };
+    }
     const s = String(v).trim();
     let m;
     if ((m = /^(\d+):([0-5]\d)$/.exec(s))) return { value: +m[1] * 60 + +m[2] };
@@ -433,7 +464,7 @@
   /* Reads one row of a song list into song fields, keeping every original value. Anything not
      clearly understood is left empty and listed as an issue: nothing is guessed silently. */
   L.readImportRow = function (row, mapping, headers) {
-    const raw = {}, f = {}, issues = [];
+    const raw = {}, f = {}, issues = [], notes = [];
     mapping.forEach((field, i) => {
       const v = row[i] == null ? '' : row[i];
       raw[headers[i] || ('Column ' + (i + 1))] = v;
@@ -464,7 +495,7 @@
           break;
         }
         case 'tempo': { const n = parseFloat(s); if (/free|rubato|loose/i.test(s)) f.tempo = 'free'; else if (n >= 30 && n <= 300) f.tempo = Math.round(n); else issues.push(`tempo "${s}" not understood`); break; }
-        case 'duration': { const d = L.parseDuration(v); if (d.value) f.durationSec = d.value; if (d.issue) issues.push(d.issue); break; }
+        case 'duration': { const d = L.parseDuration(v); if (d.value) f.durationSec = d.value; if (d.issue) issues.push(d.issue); if (d.note && d.note !== 'Excel time') notes.push(d.note); break; }
         case 'tags': f.tags = splitList(s.replace(/\//g, ';')); break;
         case 'readiness': {
           const x = L.norm(s);
@@ -481,7 +512,7 @@
         case 'year': f.year = s; break;
       }
     });
-    return { raw, fields: f, issues };
+    return { raw, fields: f, issues, notes };
   };
   const writerNames = (s) => (s.songwriters || []).map((w) => L.norm(w.name || w)).filter(Boolean).sort();
   L.importKey = (fields) => JSON.stringify([L.norm(fields.title), L.norm(fields.artist), writerNames(fields)]);
@@ -513,7 +544,7 @@
     rows.forEach((row, i) => {
       if (i <= headerRow) return;
       const r = L.readImportRow(row, mapping, headers);
-      const item = { row: i + 1, raw: r.raw, fields: r.fields, issues: r.issues, status: 'new', action: 'add', match: null };
+      const item = { row: row.n || i + 1, raw: r.raw, fields: r.fields, issues: r.issues, notes: r.notes, status: 'new', action: 'add', match: null };
       if (!r.fields.title) { item.status = 'no title'; item.action = 'skip'; items.push(item); return; }
       const key = L.importKey(r.fields);
       item.key = key;
@@ -610,28 +641,32 @@
     return v || null;
   };
   /* Freezes what will be read on stage, so later writing cannot silently change a show: the chosen
-     performance version of each song, its arrangement and its performance attachments. */
+     performance version of each song, its arrangement and its performance attachments. A song with
+     no performance version chosen gets its writing draft as it is now (named in notes), so the
+     stage is never blank for a song whose words exist; a song with nothing to show is a problem. */
   L.snapshotSetlist = function (setlist, songsById, now) {
-    const items = [], problems = [];
+    const items = [], problems = [], notes = [];
     for (const it of setlist.items) {
       const s = songsById[it.songId];
       if (!s) { problems.push({ itemId: it.id, text: 'a song in this setlist is no longer in the library' }); continue; }
       const v = L.performanceVersion(s);
       const arr = s.arrangements.find((a) => a.id === (it.arrangementId || s.performArrangementId)) || s.arrangements[0];
-      if (!v && !(s.performAttachmentIds || []).length) problems.push({ itemId: it.id, songId: s.id, text: `“${s.title}” has no performance version chosen` });
+      const draft = !v && String(s.draft || '').trim() ? s.draft : '';
+      if (!v && !draft && !(s.performAttachmentIds || []).length) problems.push({ itemId: it.id, songId: s.id, text: `“${s.title}” has nothing to show: no performance version, no words and no stage attachment` });
+      else if (!v) notes.push({ itemId: it.id, songId: s.id, text: `“${s.title}” has no performance version chosen, so ${draft ? 'its writing draft as it is now' : 'only its stage attachment'} is in the show` });
       items.push({
-        itemId: it.id, songId: s.id, title: s.title, artist: s.artist, text: v ? v.text : '', versionId: v ? v.id : null, versionLabel: v ? v.label : '',
+        itemId: it.id, songId: s.id, title: s.title, artist: s.artist, text: v ? v.text : draft, versionId: v ? v.id : null, versionLabel: v ? v.label : '', draftUsed: !!draft,
         arrangement: JSON.parse(JSON.stringify(arr)), attachmentIds: (s.performAttachmentIds || []).slice(), durationSec: s.durationSec || null, tempo: s.tempo,
       });
     }
-    return { snapshot: { takenAt: now || Date.now(), items }, problems };
+    return { snapshot: { takenAt: now || Date.now(), items }, problems, notes };
   };
   /* Has the song changed (its performance version or arrangement) since the snapshot was taken? */
   L.snapshotChanged = function (snapItem, song, arrangementId) {
     if (!song) return true;
     const v = L.performanceVersion(song);
     const arr = song.arrangements.find((a) => a.id === (arrangementId || song.performArrangementId)) || song.arrangements[0];
-    return (v ? v.id : null) !== snapItem.versionId || JSON.stringify(arr) !== JSON.stringify(snapItem.arrangement) ||
+    return (v ? v.id : null) !== snapItem.versionId || (snapItem.draftUsed && !v && song.draft !== snapItem.text) || JSON.stringify(arr) !== JSON.stringify(snapItem.arrangement) ||
       JSON.stringify(song.performAttachmentIds || []) !== JSON.stringify(snapItem.attachmentIds || []) || song.title !== snapItem.title;
   };
 
@@ -651,14 +686,15 @@
     }
     fail(why) { throw new Error(why + ' (at byte ' + this.pos + ')'); }
     feed(u) {
-      let i = 0, bs = -2;
+      let i = 0, bs = -2, qc = -2; // next backslash / quote, found once and reused until passed
       const n = u.length;
       while (i < n) {
         const p = this.pos + i;
         if (this.inStr) {
           if (this.esc) { this.esc = false; i++; continue; }
           // jump to the next quote or backslash (a recording's text has neither until its end)
-          const q = u.indexOf(0x22, i);
+          if (qc < i && qc !== -1) qc = u.indexOf(0x22, i);
+          const q = qc;
           if (bs < i && bs !== -1) bs = u.indexOf(0x5c, i);
           if (bs !== -1 && (q === -1 || bs < q)) { this.esc = true; i = bs + 1; continue; }
           if (q === -1) { i = n; break; }

@@ -4,7 +4,7 @@ Hum it. See it. Play it. Keep it.
 
 Sing, hum or whistle a melody into your phone or computer, or import a voice memo. Song Catcher finds the notes, lets you fix them, and shows where to play them on guitar. It also keeps your songs together: lyrics and chords, versions, arrangements (key, capo, tuning, harmonica), recordings, attachments and history; setlists frozen for a show; a full-screen performance mode; and a guitar tuner. Everything runs in your browser, and your recordings and lyrics stay on your device.
 
-**Version:** 0.6.2 (release candidate: capture, song library, performance mode and tuner; not yet tested on a real iPhone)
+**Version:** 0.6.3 (release candidate: capture, song library, performance mode and tuner; not yet tested on a real iPhone)
 
 ## Put it online (Netlify)
 
@@ -17,6 +17,12 @@ To try it on a PC without Netlify, open `song-catcher/index.html` in Chrome or E
 ## For Claude Code
 
 Read `CLAUDE.md` first. It has the current status, the rules the code must keep, how to run the tests, and how to deliver a new version.
+
+## Changes in v0.6.3
+
+v0.6.2 and the final review's fixes in one version. Songs open in Write no longer overwrite a recording added from Capture, a logged show or a "Copy checked" mark. Restoring the same backup twice adds nothing new, and deleting a restored copy or a song keeps pictures and charts that another song or a prepared show still uses. While a recording is being saved, other actions wait. A setlist song without a performance version shows its writing draft, frozen when the show is prepared. Fast page turns, the lock screen and reopening keep the right song. Dialogs save with the Return key and have a fallback for Safari before 15.4 (tested in Chromium with dialogs switched off, not on an old iPhone). Song lists saved by Excel in other encodings, tab-separated lists and Excel lengths are read correctly. When a whistled note is too high for the guitar tab, the tab says which note, why, and which octave setting would place it; the note itself is never changed.
+
+Not yet done: a real iPhone, voice and guitar test, Jason's own song lists, approval of the chart layout on a real chart, and publishing to the Netlify site.
 
 ## Changes in v0.6.2
 
