@@ -8,6 +8,39 @@
   const L = {};
   const SC = root.SC || (typeof require === 'function' ? require('./detect.js') : null);
   const G = typeof globalThis !== 'undefined' ? globalThis : root;
+  L.LIMITS = Object.freeze({ fileBytes: 1024 * 1024 * 1024, recordBytes: 96 * 1024 * 1024,
+    binaryBytes: 64 * 1024 * 1024, elements: 10000, members: 32, depth: 64,
+    textChars: 250000, arrayItems: 20000, diffCells: 2000000,
+    zipBytes: 20 * 1024 * 1024, zipEntryBytes: 8 * 1024 * 1024, zipTotalBytes: 32 * 1024 * 1024,
+    zipEntries: 2000, zipRatio: 200, sheetColumns: 256, sheetRows: 20000, sheetCells: 200000 });
+  L.boundedRecord = function (value) {
+    const todo = [[value,0]]; let nodes=0;
+    while (todo.length) {
+      const [v,depth]=todo.pop();
+      if (++nodes>100000 || depth>L.LIMITS.depth) throw new Error('This record is too complex to import safely');
+      if (typeof v==='string' && v.length>L.LIMITS.textChars) throw new Error('This text is too long to import safely');
+      if (Array.isArray(v) && v.length>L.LIMITS.arrayItems) throw new Error('This record contains too many entries');
+      if (v && typeof v==='object') for (const [k,x] of Object.entries(v)) {
+        if (['__proto__','constructor','prototype'].includes(k)) throw new Error('Unsupported record field');
+        todo.push([x,depth+1]);
+      }
+    }
+    return value;
+  };
+  L.validSnapshot = (s) => s == null || (!!s && typeof s==='object' && Array.isArray(s.items) && s.items.every(it =>
+    it && typeof it.itemId==='string' && typeof it.songId==='string' && typeof it.title==='string' &&
+    typeof it.text==='string' && Array.isArray(it.attachmentIds) && it.attachmentIds.every(id=>typeof id==='string') &&
+    it.arrangement && typeof it.arrangement==='object' && !Array.isArray(it.arrangement)));
+  L.previewType = function (f) {
+    const b=new Uint8Array(f.buf || 0), has=(a)=>a.every((v,i)=>b[i]===v);
+    if (has([137,80,78,71,13,10,26,10])) return 'image/png';
+    if (has([255,216,255])) return 'image/jpeg';
+    if (has([71,73,70,56,55,97]) || has([71,73,70,56,57,97])) return 'image/gif';
+    if (has([82,73,70,70]) && b[8]===87 && b[9]===69 && b[10]===66 && b[11]===80) return 'image/webp';
+    if (has([37,80,68,70,45])) return 'application/pdf';
+    if (/\.(txt|cho|chordpro|chopro|crd|pro)$/i.test(f.name || '') || /^text\//.test(f.mime || '')) return 'text/plain';
+    return 'application/octet-stream';
+  };
 
   /* ---------- identity ---------- */
   // A permanent identity, independent of title or file name.
@@ -220,8 +253,10 @@
   /* ---------- comparing versions ---------- */
   /* Line-by-line comparison: [{op: 'same'|'removed'|'added', text}]. */
   L.diffLines = function (a, b) {
+    if(String(a || '').length>L.LIMITS.textChars || String(b || '').length>L.LIMITS.textChars) throw new Error('These versions are too long for line comparison. Both versions are still saved; compare smaller sections.');
     const A = String(a || '').replace(/\r\n?/g, '\n').split('\n'), B = String(b || '').replace(/\r\n?/g, '\n').split('\n');
     const n = A.length, m = B.length;
+    if ((n+1)*(m+1)>L.LIMITS.diffCells) throw new Error('These versions are too long for line comparison. Both versions are still saved; compare smaller sections.');
     const T = Array.from({ length: n + 1 }, () => new Int32Array(m + 1));
     for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) T[i][j] = A[i] === B[j] ? T[i + 1][j + 1] + 1 : Math.max(T[i + 1][j], T[i][j + 1]);
     const out = []; let i = 0, j = 0;
@@ -312,24 +347,35 @@
   // browser's own decompression (no extra code to download).
   const u16 = (b, o) => b[o] | (b[o + 1] << 8);
   const u32 = (b, o) => (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24)) >>> 0;
-  async function inflateRaw(bytes) {
+  async function inflateRaw(bytes, limit) {
     if (typeof G.DecompressionStream !== 'function') throw new Error('This browser cannot open Excel files; save the list as CSV instead');
     const ds = new G.DecompressionStream('deflate-raw');
-    const out = new Response(new Blob([bytes]).stream().pipeThrough(ds));
-    return new Uint8Array(await out.arrayBuffer());
+    const reader = new Blob([bytes]).stream().pipeThrough(ds).getReader();
+    const chunks=[]; let size=0;
+    try {
+      for (;;) { const {done,value}=await reader.read(); if(done) break;
+        size+=value.byteLength; if(size>limit) throw new Error('Excel expansion exceeds the safe import limit'); chunks.push(value);
+      }
+    } catch(e) { await reader.cancel().catch(()=>{}); throw e; }
+    finally { reader.releaseLock(); }
+    const out=new Uint8Array(size); let p=0; for(const c of chunks){out.set(c,p);p+=c.length;} return out;
   }
   L.readZip = async function (buf) {
     const b = new Uint8Array(buf);
+    if (b.length>L.LIMITS.zipBytes) throw new Error('Excel files must be under 20 MB');
     let e = -1;
     for (let i = b.length - 22; i >= Math.max(0, b.length - 65557); i--) if (u32(b, i) === 0x06054b50) { e = i; break; }
     if (e < 0) throw new Error('not a ZIP or Excel file');
     const count = u16(b, e + 10); let p = u32(b, e + 16);
-    const files = {};
+    if(count>L.LIMITS.zipEntries) throw new Error('Too many entries in this Excel file');
+    const files = Object.create(null); let expanded=0;
     for (let k = 0; k < count; k++) {
-      if (u32(b, p) !== 0x02014b50) throw new Error('damaged ZIP directory');
+      if (p+46>b.length || u32(b, p) !== 0x02014b50) throw new Error('damaged ZIP directory');
       const method = u16(b, p + 10), csize = u32(b, p + 20), nlen = u16(b, p + 28), xlen = u16(b, p + 30), clen = u16(b, p + 32), off = u32(b, p + 42);
       const name = new TextDecoder().decode(b.subarray(p + 46, p + 46 + nlen));
-      files[name] = { method, csize, off };
+      const usize=u32(b,p+24);
+      if (p+46+nlen+xlen+clen>b.length || files[name] || usize>L.LIMITS.zipEntryBytes || usize>Math.max(1,csize)*L.LIMITS.zipRatio) throw new Error('Excel entry exceeds the safe import limit');
+      files[name] = { method, csize, off, usize };
       p += 46 + nlen + xlen + clen;
     }
     return {
@@ -337,10 +383,15 @@
       read: async (name) => {
         const f = files[name];
         if (!f) return null;
+        if (f.off+30>b.length || u32(b,f.off)!==0x04034b50) throw new Error('damaged ZIP member');
         const start = f.off + 30 + u16(b, f.off + 26) + u16(b, f.off + 28);
+        if(start+f.csize>b.length) throw new Error('incomplete ZIP member');
         const data = b.subarray(start, start + f.csize);
-        const raw = f.method === 0 ? data : f.method === 8 ? await inflateRaw(data) : null;
+        const limit=Math.min(L.LIMITS.zipEntryBytes,L.LIMITS.zipTotalBytes-expanded,Math.max(1,f.csize)*L.LIMITS.zipRatio);
+        const raw = f.method === 0 ? data : f.method === 8 ? await inflateRaw(data,limit) : null;
         if (!raw) throw new Error('unsupported compression in ' + name);
+        if(raw.length>limit || raw.length!==f.usize) throw new Error('Excel member size is invalid or too large');
+        expanded+=raw.length;
         return new TextDecoder().decode(raw);
       },
     };
@@ -349,7 +400,10 @@
     if (e[0] === '#') return String.fromCodePoint(e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : +e.slice(1));
     return { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }[e.toLowerCase()];
   });
-  const colIndex = (ref) => { let n = 0; for (const ch of ref.replace(/\d+/g, '')) n = n * 26 + ch.charCodeAt(0) - 64; return n - 1; };
+  const colIndex = (ref) => { if(!/^[A-Z]{1,3}[1-9]\d{0,6}$/.test(ref)) throw new Error('Invalid Excel cell reference');
+    const letters=ref.match(/^[A-Z]+/)[0], row=+ref.slice(letters.length); let n=0;
+    for(const ch of letters) n=n*26+ch.charCodeAt(0)-64;
+    if(n>16384 || row>1048576 || n>L.LIMITS.sheetColumns) throw new Error('Excel cell is outside the supported song-list columns'); return n-1; };
   /* Returns [{name, rows}] for every worksheet. Number cells come back as numbers, so Excel times
      (fractions of a day) can be recognised later. */
   L.readXlsx = async function (buf) {
@@ -365,8 +419,9 @@
     const shared = [];
     const ss = await z.read('xl/sharedStrings.xml');
     if (ss) for (const si of ss.matchAll(/<si\b[^>]*>([\s\S]*?)<\/si>/g)) shared.push(unXml([...si[1].matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/g)].map((t) => t[1]).join('')));
-    const sheets = [];
+    const sheets = []; let totalCells=0,totalRows=0;
     for (const m of wb.matchAll(/<sheet\b[^>]*>/g)) {
+      if(sheets.length>=32) throw new Error('Too many worksheets in this song list');
       const name = unXml((/name="([^"]*)"/.exec(m[0]) || [])[1] || 'Sheet');
       const rid = (/r:id="([^"]+)"/.exec(m[0]) || /\bid="([^"]+)"/.exec(m[0]) || [])[1];
       const path = 'xl/' + (relTarget[rid] || ('worksheets/sheet' + (sheets.length + 1) + '.xml'));
@@ -374,12 +429,17 @@
       const rows = [];
       if (xml) {
         for (const r of xml.matchAll(/<row\b([^>]*)>([\s\S]*?)<\/row>|<row\b([^>]*)\/>/g)) {
+          if(++totalRows>L.LIMITS.sheetRows) throw new Error('Too many rows in this song list');
           const row = [];
           const rn = +((/\br="(\d+)"/.exec(r[1] || r[3] || '') || [])[1]) || 0;
+          if(rn>1048576) throw new Error('Invalid Excel row');
           if (rn) row.n = rn; // the row number Excel shows
           for (const c of (r[2] || '').matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
             const attrs = c[1], body = c[2] || '';
-            const ref = (/r="([A-Z]+)\d+"/.exec(attrs) || [])[1];
+            const ref = (/r="([^"]*)"/.exec(attrs) || [])[1];
+            if(++totalCells>L.LIMITS.sheetCells) throw new Error('Too many cells in this song list');
+            const column=ref != null ? colIndex(ref) : row.length;
+            if(column>=L.LIMITS.sheetColumns) throw new Error('Too many columns in this song list');
             const t = (/t="([^"]+)"/.exec(attrs) || [])[1] || 'n';
             const v = (/<v>([\s\S]*?)<\/v>/.exec(body) || [])[1];
             let val = '';
@@ -388,7 +448,7 @@
             else if (t === 'b') val = v === '1' ? 'TRUE' : 'FALSE';
             else if (t === 'str' || t === 'e') val = v != null ? unXml(v) : '';
             else val = v != null && v !== '' ? +v : '';
-            row[ref ? colIndex(ref) : row.length] = val;
+            row[column] = val;
           }
           for (let i = 0; i < row.length; i++) if (row[i] === undefined) row[i] = '';
           rows.push(row);
@@ -628,7 +688,7 @@
     const items = setlist.items || [];
     items.forEach((it) => {
       const s = songsById[it.songId];
-      const snap = setlist.snapshot && setlist.snapshot.items.find((x) => x.itemId === it.id);
+      const snap = L.validSnapshot(setlist.snapshot) && setlist.snapshot && setlist.snapshot.items.find((x) => x.itemId === it.id);
       const d = (snap && snap.durationSec) || (s && s.durationSec);
       if (d) total += d; else { total += L.DEFAULT_SONG_SEC; estimated++; }
       intros += +it.introSec || 0;
@@ -683,11 +743,13 @@
     constructor() {
       this.pos = 0; this.depth = 0; this.state = 'start'; this.inStr = false; this.esc = false; this.strRole = '';
       this.members = []; this.m = null; this.kStart = -1; this.el = -1; this.last = -1;
+      this.elements = 0;
     }
     fail(why) { throw new Error(why + ' (at byte ' + this.pos + ')'); }
     feed(u) {
       let i = 0, bs = -2, qc = -2; // next backslash / quote, found once and reused until passed
       const n = u.length;
+      if(this.pos+n>L.LIMITS.fileBytes) this.fail('Backup exceeds the 1 GB safety limit');
       while (i < n) {
         const p = this.pos + i;
         if (this.inStr) {
@@ -697,6 +759,7 @@
           const q = qc;
           if (bs < i && bs !== -1) bs = u.indexOf(0x5c, i);
           if (bs !== -1 && (q === -1 || bs < q)) { this.esc = true; i = bs + 1; continue; }
+          if ((q===-1 ? this.pos+n : this.pos+q)-(this.strRole==='key' ? this.kStart : (this.el>=0 ? this.el : this.m.start)) > (this.strRole==='key' ? 512 : L.LIMITS.recordBytes)) this.fail('Backup record is too large');
           if (q === -1) { i = n; break; }
           i = q; this.inStr = false; this.last = this.pos + q;
           if (this.strRole === 'key') { this.kEnd = this.pos + q + 1; this.state = 'colon'; }
@@ -715,16 +778,18 @@
     // inside a member's value (a list or an object)
     inside(b, p) {
       const m = this.m, listLevel = this.depth === 2 && m.array;
-      if (listLevel && b === 0x2c) { m.elements.push(this.el === -1 ? [p, p] : [this.el, this.last + 1]); this.el = -1; return; }
+      if (this.el>=0 && p-this.el>L.LIMITS.recordBytes) this.fail('Backup record is too large');
+      if (listLevel && b === 0x2c) { this.addElement(this.el === -1 ? [p,p] : [this.el,this.last+1]); this.el = -1; return; }
       if (b === 0x7d || b === 0x5d) {
-        if (listLevel) { if (b !== 0x5d) this.fail('mismatched brackets'); if (this.el !== -1) m.elements.push([this.el, this.last + 1]); this.el = -1; }
+        if (listLevel) { if (b !== 0x5d) this.fail('mismatched brackets'); if (this.el !== -1) this.addElement([this.el,this.last+1]); this.el = -1; }
         if (--this.depth === 1) { m.end = p + 1; this.state = 'after'; }
         return;
       }
       if (listLevel && this.el === -1) this.el = p;
       if (b === 0x22) { this.inStr = true; this.strRole = 'inner'; }
-      else if (b === 0x7b || b === 0x5b) this.depth++;
+      else if (b === 0x7b || b === 0x5b) { if(++this.depth>L.LIMITS.depth) this.fail('Backup nesting is too deep'); }
     }
+    addElement(range) { if(++this.elements>L.LIMITS.elements) this.fail('Backup contains too many records'); this.m.elements.push(range); }
     // the top-level object: names, colons, values, commas
     top(b, p) {
       switch (this.state) {
@@ -737,6 +802,7 @@
         case 'value':
           this.m = { kStart: this.kStart, kEnd: this.kEnd, start: p, end: -1, array: b === 0x5b, elements: b === 0x5b ? [] : null };
           this.members.push(this.m);
+          if(this.members.length>L.LIMITS.members) this.fail('Backup contains too many top-level fields');
           if (b === 0x5b || b === 0x7b) { this.depth = 2; this.el = -1; this.state = 'inside'; }
           else if (b === 0x22) { this.inStr = true; this.strRole = 'value'; }
           else this.state = 'scalar';
@@ -764,7 +830,7 @@
   L.recordKey = function (prefix, rec) {
     const o = {};
     for (const k of Object.keys(rec).sort()) if (!IGNORE.includes(k)) o[k] = rec[k];
-    return prefix + '-' + SC.crc32(new TextEncoder().encode(stable(o))).toString(16);
+    return prefix + '-sha256-' + SC.sha256(new TextEncoder().encode(stable(o)));
   };
   L.songKey = (s) => L.recordKey('s1', s);
   L.setlistKey = (s) => L.recordKey('l1', s);

@@ -255,7 +255,7 @@
     changed(); renderVersions(); renderHistory();
   }
   async function compareVersion(v) {
-    const d = L.diffLines(v.text, current.draft);
+    let d; try { d = L.diffLines(v.text, current.draft); } catch(e) { C.notice(e.message,true); return; }
     const body = el('div', { class: 'diff' }, el('p', { class: 'muted small' }, `Lines only in “${v.label}” are struck through; lines only in the writing draft are marked +.`));
     if (d.every((x) => x.op === 'same')) body.appendChild(el('p', {}, 'They are identical.'));
     for (const x of d) body.appendChild(el('div', { class: 'diff-' + x.op }, (x.op === 'added' ? '+ ' : x.op === 'removed' ? '− ' : '  ') + (x.text || ' ')));
@@ -408,7 +408,7 @@
   }
 
   /* ---------- attachments ---------- */
-  const fileKind = (f) => (/^image\//.test(f.mime) ? 'image' : f.mime === 'application/pdf' || /\.pdf$/i.test(f.name) ? 'pdf' : /^text\/|\.(txt|cho|chordpro|chopro|crd|pro)$/i.test(f.mime + ' ' + f.name) ? 'text' : 'other');
+  const fileKind = (f) => { const type=L.previewType(f); return type.startsWith('image/') ? 'image' : type==='application/pdf' ? 'pdf' : type==='text/plain' ? 'text' : 'other'; };
   const fmtSize = (n) => (n > 1e6 ? (n / 1e6).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1e3)) + ' KB');
   async function renderFiles() {
     const box = $('#wFiles'); box.innerHTML = '';
@@ -428,6 +428,7 @@
     box.appendChild(ul);
   }
   async function addFile(file) {
+    if(file.size>L.LIMITS.binaryBytes) { C.notice('Attachments must be under 64 MB. Your original file is unchanged.',true); return; }
     let buf;
     try { buf = await file.arrayBuffer(); } catch (e) { C.notice('That file could not be read (' + C.errName(e) + ').', true); return; }
     const rec = { id: L.newId('file'), songId: current.id, name: file.name, mime: file.type || '', size: buf.byteLength, crc: SC.crc32(new Uint8Array(buf)), buf, addedAt: Date.now(), role: 'attachment' };
@@ -444,17 +445,17 @@
   async function viewFile(f) {
     if (viewUrl) URL.revokeObjectURL(viewUrl);
     const kind = fileKind(f);
-    viewUrl = URL.createObjectURL(new Blob([f.buf], { type: f.mime || 'application/octet-stream' }));
+    viewUrl = URL.createObjectURL(new Blob([f.buf], { type: L.previewType(f) }));
     let body;
     if (kind === 'image') body = el('img', { src: viewUrl, alt: f.name, class: 'att-image' });
-    else if (kind === 'pdf') body = el('div', {}, el('iframe', { src: viewUrl, title: f.name, class: 'att-pdf' }), el('p', { class: 'muted small' }, 'If the PDF does not show here, or only its first page shows (as on iPhone), use Open' + (C.shareAction(new Blob(), 'x.pdf') ? ' or “Share or Save to Files” to read it in Files or Books.' : '.')));
+    else if (kind === 'pdf') body = el('div', {}, el('iframe', { src: viewUrl, title: f.name, class: 'att-pdf', sandbox:'' }), el('p', { class: 'muted small' }, 'If this browser cannot preview the PDF, download it or use Share or Save to Files.'));
     else if (kind === 'text') body = el('pre', { class: 'raw' }, new TextDecoder().decode(f.buf));
-    else body = el('p', {}, 'Song Catcher cannot show this kind of file; it is kept exactly as added. Use Open or Download.');
+    else body = el('p', {}, 'Song Catcher keeps this attachment unchanged. Download it to open it in an appropriate application.');
     // Open and Share run inside the tap itself: phones refuse new windows and the share sheet otherwise.
-    const blob = new Blob([f.buf], { type: f.mime || 'application/octet-stream' });
+    const blob = new Blob([f.buf], { type: L.previewType(f) });
     const share = C.shareAction(blob, f.name);
-    const r = await modal(f.name, body, [{ label: 'Open', value: () => { window.open(viewUrl, '_blank'); return 'open'; } }]
-      .concat(share ? [{ label: share.label, value: () => { share.fn(); return 'share'; } }] : [{ label: 'Download', value: 'download' }])
+    const r = await modal(f.name, body, [{ label: 'Download', value: 'download' }]
+      .concat(share ? [{ label: share.label, value: () => { share.fn(); return 'share'; } }] : [])
       .concat([{ label: 'Close', value: null, primary: true }]));
     if (r === 'download') C.download(blob, f.name);
   }
@@ -584,6 +585,7 @@
   let imp = null;
   async function startImport(file) {
     if (!file) return;
+    if(file.size>L.LIMITS.zipBytes) { C.notice('Song lists must be under 20 MB. Nothing was imported.',true); return; }
     let buf;
     try { buf = await file.arrayBuffer(); } catch (e) { C.notice('That file could not be read (' + C.errName(e) + '). Nothing was imported.', true); return; }
     let sheets;

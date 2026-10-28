@@ -1,7 +1,7 @@
 /* Song Catcher — Stage 1 prototype app. No build step, no dependencies. */
 (() => {
   'use strict';
-  const VERSION = '0.6.3';
+  const VERSION = '0.6.4';
   const $ = (s) => document.querySelector(s);
   /* What the other parts of the app (library.js, perform.js) can use and hook into. */
   const core = {
@@ -485,11 +485,12 @@
   /* ================= import ================= */
   async function importAudio(file, opts) {
     if (!file) return null;
+    if (file.size > window.SongLib.LIMITS.binaryBytes) { notice('This recording is over 64 MB. Import a shorter recording; the original file is unchanged.', true); return null; }
     opts = opts || {};
     let buf;
     try { buf = await file.arrayBuffer(); } catch (e) { notice('That file could not be read (' + errName(e) + '). Nothing was imported.', true); return; }
     const title = file.name.replace(/\.[^.]+$/, '') || defaultTitle(Date.now());
-    const idea = newIdea({ title, source: 'import', audioName: file.name, audioMime: file.type || '', audioSize: buf.byteLength, audioCrc: SC.crc32(new Uint8Array(buf)), createdAt: file.lastModified || Date.now() });
+    const idea = newIdea({ title, source: 'import', audioName: file.name, audioMime: file.type || '', audioSize: buf.byteLength, audioCrc: SC.crc32(new Uint8Array(buf)), audioSha256: SC.sha256(new Uint8Array(buf)), createdAt: file.lastModified || Date.now() });
     try {
       await txn(['ideas', 'audio'], (t) => {
         t.objectStore('audio').put({ buf, mime: file.type || '', name: file.name }, idea.id);
@@ -511,7 +512,7 @@
     for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000));
     return btoa(s);
   }
-  function unb64(s) { const b = atob(s); const u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u.buffer; }
+  function unb64(s) { if (typeof s!=='string' || s.length>Math.ceil(window.SongLib.LIMITS.binaryBytes/3)*4) throw new Error('Recording or attachment exceeds the 64 MB safety limit'); const b = atob(s); if(b.length>window.SongLib.LIMITS.binaryBytes) throw new Error('Attachment too large'); const u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u.buffer; }
   function download(blob, name) {
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob); a.download = name;
@@ -553,12 +554,12 @@
      notes. Two ideas with the same fingerprint are the same. (Only the tab's spacing, a display
      preference, is left out.) The fingerprint describes the idea; whether the recording itself is
      really stored is always checked separately against the stored bytes. */
-  const KEY_SCHEMA = 3;
-  function contentKey(idea, audioCrc) {
-    const a = audioCrc != null ? audioCrc : idea.audioCrc;
+  const KEY_SCHEMA = 4;
+  function contentKey(idea, audioCrc, audioSha256) {
+    const a = audioSha256 || idea.audioSha256 || 'unchecked';
     const body = JSON.stringify([idea.title, String(idea.octaveMode == null ? 'auto' : idea.octaveMode),
       (idea.notes || []).map((n) => [n.start, n.end, n.midi, !!n.edited, SC.protectedSpan(n)]), idea.cleared || []]);
-    return 'k3-' + ((a >>> 0) || 0).toString(16) + '-' + SC.crc32(new TextEncoder().encode(body)).toString(16);
+    return 'k4-' + a + '-' + SC.sha256(new TextEncoder().encode(body));
   }
   // The version 0.2.0 fingerprint, used only to carry existing "checked" marks across the upgrade.
   function contentKeyV2(idea) {
@@ -568,18 +569,20 @@
   const OCTAVE_MODES = ['auto', '0', '1', '-1', '2', '-2'];
 
   /* Reads the recording actually stored for an idea and reports whether it is there and intact. */
-  async function storedAudio(id, expectCrc, expectSize) {
+  async function storedAudio(id, expectCrc, expectSize, expectSha) {
     let au = null;
     try { au = await store.get('audio', id); } catch (e) { return { state: 'unreadable' }; }
     if (!au || !au.buf || !au.buf.byteLength) return { state: 'missing' };
     const crc = SC.crc32(new Uint8Array(au.buf));
+    const sha = SC.sha256(new Uint8Array(au.buf));
+    if(expectSha && sha!==expectSha) return {state:'different',crc,size:au.buf.byteLength,sha};
     if (expectCrc != null && (crc !== (expectCrc >>> 0) || (expectSize != null && au.buf.byteLength !== expectSize))) return { state: 'different', crc, size: au.buf.byteLength };
-    return { state: 'ok', crc, size: au.buf.byteLength };
+    return { state: 'ok', crc, size: au.buf.byteLength, sha };
   }
   /* Writes a recording for an existing idea and confirms it by reading it back. Throws on failure. */
   async function writeAudioChecked(id, audio, crc) {
     await store.put('audio', { buf: audio.buf, mime: audio.mime, name: audio.name }, id);
-    const back = await storedAudio(id, crc, audio.buf.byteLength);
+    const back = await storedAudio(id, crc, audio.buf.byteLength, SC.sha256(new Uint8Array(audio.buf)));
     if (back.state !== 'ok') throw new Error('the saved recording did not match when read back');
   }
   /* Packs an idea and its stored recording for a copy or backup. A check value is only filled in
@@ -590,8 +593,10 @@
     const au = await store.get('audio', idea.id);
     if (!au) return { idea, audio: null };
     const crc = SC.crc32(new Uint8Array(au.buf));
+    const sha = SC.sha256(new Uint8Array(au.buf));
     if (idea.audioCrc == null) { idea.audioCrc = crc; idea.audioSize = au.buf.byteLength; await store.put('ideas', idea); }
-    const damaged = (idea.audioCrc >>> 0) !== crc;
+    const damaged = (idea.audioCrc >>> 0) !== crc || (!!idea.audioSha256 && idea.audioSha256!==sha);
+    if (!idea.audioSha256 && !damaged) { idea.audioSha256=sha; await store.put('ideas',idea); }
     const audio = { name: au.name, mime: au.mime, size: au.buf.byteLength, crc };
     return { idea, key: contentKey(idea), damaged, audio, part: itemPart(idea, audio, au.buf) };
   }
@@ -736,14 +741,16 @@
      checked here and read again from the file when they are written (and checked again then). */
   const sliceText = (file, a, b) => file.slice(a, b).text();
   async function readCatcherFile(file) {
+    if(file.size>window.SongLib.LIMITS.fileBytes) return {error:'This backup is over the 1 GB safety limit. Use smaller song copies. Nothing was changed.'};
     let data;
-    const lists = {};
+    const lists = Object.create(null);
     try {
       const lay = new window.SongLib.JsonLayout(), step = 4 << 20;
       for (let a = 0; a < file.size; a += step) lay.feed(new Uint8Array(await file.slice(a, Math.min(file.size, a + step)).arrayBuffer()));
       const head = [];
       for (const m of lay.end()) {
         const key = JSON.parse(await sliceText(file, m.kStart, m.kEnd));
+        if (['__proto__','constructor','prototype'].includes(key) || Object.hasOwn(lists,key) || head.some(h=>h.startsWith(JSON.stringify(key)+':'))) throw new Error('Duplicate or unsafe backup field');
         if (m.array) lists[key] = m.elements;
         head.push(JSON.stringify(key) + ':' + (m.array ? '[]' : await sliceText(file, m.start, m.end)));
       }
@@ -767,10 +774,10 @@
   }
   // Reads one recording or attachment again from the file when it is about to be written, and
   // checks it again (the file must not have changed in the meantime).
-  function loader(file, r, crc, size, pick) {
+  function loader(file, r, crc, size, pick, sha) {
     return async () => {
       const buf = unb64(pick(JSON.parse(await sliceText(file, r[0], r[1]))));
-      if (buf.byteLength !== size || SC.crc32(new Uint8Array(buf)) !== crc) throw new Error('the file read differently the second time; it may have been changed or moved');
+      if (buf.byteLength !== size || SC.crc32(new Uint8Array(buf)) !== crc || (sha && SC.sha256(new Uint8Array(buf))!==sha)) throw new Error('the file read differently the second time; it may have been changed or moved');
       return buf;
     };
   }
@@ -778,6 +785,7 @@
   function checkSongItem(s, i) {
     const label = (s && typeof s.title === 'string' && s.title) || `Song ${i + 1}`;
     const bad = (why) => ({ ok: false, title: label, why });
+    try { window.SongLib.boundedRecord(s); } catch(e) { return bad(e.message); }
     if (!s || typeof s !== 'object' || typeof s.id !== 'string' || !s.id) return bad('its identity is missing');
     if (typeof s.title !== 'string') return bad('its title is missing');
     for (const k of ['altTitles', 'songwriters', 'tags', 'versions', 'arrangements', 'recordingIds', 'attachmentIds', 'performAttachmentIds', 'history']) if (s[k] != null && !Array.isArray(s[k])) return bad('its details are damaged');
@@ -790,8 +798,10 @@
   function checkSetlistItem(l, i) {
     const label = (l && typeof l.name === 'string' && l.name) || `Setlist ${i + 1}`;
     const bad = (why) => ({ ok: false, title: label, why });
+    try { window.SongLib.boundedRecord(l); } catch(e) { return bad(e.message); }
     if (!l || typeof l !== 'object' || typeof l.id !== 'string' || !l.id) return bad('its identity is missing');
     if (!Array.isArray(l.items) || l.items.some((x) => !x || typeof x.id !== 'string' || typeof x.songId !== 'string')) return bad('its list of songs is damaged');
+    if (!window.SongLib.validSnapshot(l.snapshot)) return bad('its prepared performance copy is damaged');
     const setlist = JSON.parse(JSON.stringify(l));
     return { ok: true, title: label, setlist, key: window.SongLib.setlistKey(setlist) };
   }
@@ -799,18 +809,20 @@
     const label = (f && f.meta && typeof f.meta.name === 'string' && f.meta.name) || `Attachment ${i + 1}`;
     const bad = (why) => ({ ok: false, title: label, why });
     if (!f || !f.meta || typeof f.meta.id !== 'string' || typeof f.data !== 'string') return bad('it is incomplete in the file');
+    try { window.SongLib.boundedRecord(f.meta); } catch(e) { return bad(e.message); }
     let buf; try { buf = unb64(f.data); } catch (e) { return bad('it is damaged in the file'); }
     const crc = SC.crc32(new Uint8Array(buf));
     if (f.crc != null && (f.crc >>> 0) !== crc) return bad('it is damaged in the file (its check value does not match)');
     if (f.meta.crc != null && (f.meta.crc >>> 0) !== crc) return bad('its bytes no longer match the original attachment check value');
     if (f.meta.size != null && f.meta.size !== buf.byteLength) return bad('it is incomplete in the file');
-    return { ok: true, title: label, id: f.meta.id, meta: f.meta, crc, size: buf.byteLength, load: loader(file, r, crc, buf.byteLength, (x) => x.data) };
+    return { ok: true, title: label, id: f.meta.id, meta: f.meta, crc, size: buf.byteLength, load: loader(file, r, crc, buf.byteLength, (x) => x.data, SC.sha256(new Uint8Array(buf))) };
   }
   function checkItem(it, i, file, r) {
     const label = (it && it.idea && typeof it.idea.title === 'string' && it.idea.title) || `Item ${i + 1}`;
     const bad = (why) => ({ ok: false, title: label, why });
     if (!it || typeof it !== 'object' || !it.idea || typeof it.idea !== 'object') return bad('its details are missing');
     const inc = it.idea;
+    try { window.SongLib.boundedRecord(inc); } catch(e) { return bad(e.message); }
     if (typeof inc.id !== 'string' || !inc.id) return bad('its identity is missing');
     if (typeof inc.title !== 'string') return bad('its title is missing');
     if (!Array.isArray(inc.notes)) return bad('its notes are missing');
@@ -830,11 +842,14 @@
     if (buf.byteLength < 16) return bad('its original recording is empty');
     if ((it.audio.size != null && it.audio.size !== buf.byteLength) || (inc.audioSize && inc.audioSize !== buf.byteLength)) return bad('its original recording is incomplete');
     const crc = SC.crc32(new Uint8Array(buf));
+    const sha = SC.sha256(new Uint8Array(buf));
+    if(inc.audioSha256 && inc.audioSha256!==sha) return bad('its recording no longer matches its saved fingerprint');
+    inc.audioSha256=sha;
     if (it.audio.crc != null && (it.audio.crc >>> 0) !== crc) return bad('its original recording is damaged (its check value does not match)');
     if (inc.audioCrc != null && (inc.audioCrc >>> 0) !== crc) return bad('its bytes no longer match the original recording check value');
     return {
-      ok: true, title: label, inc, crc, key: contentKey(inc, crc),
-      audio: { size: buf.byteLength, load: loader(file, r, crc, buf.byteLength, (x) => x.audio.data), mime: typeof it.audio.mime === 'string' ? it.audio.mime : '', name: typeof it.audio.name === 'string' && it.audio.name ? it.audio.name : safeName(label) + '.wav' },
+      ok: true, title: label, inc, crc, sha, key: contentKey(inc, crc, sha),
+      audio: { size: buf.byteLength, load: loader(file, r, crc, buf.byteLength, (x) => x.audio.data, sha), mime: typeof it.audio.mime === 'string' ? it.audio.mime : '', name: typeof it.audio.name === 'string' && it.audio.name ? it.audio.name : safeName(label) + '.wav' },
     };
   }
   const quoteList = (arr) => arr.map((t) => '“' + t + '”').join(', ');
@@ -849,11 +864,12 @@
       if (!it.ok) { damaged.push(`“${it.title}” (${it.why})`); continue; }
       const lib = await store.get('ideas', it.inc.id);
       if (!lib) { absent.push(it.title); continue; }
-      if (contentKey(lib) !== it.key) { differ.push(it.title); continue; }
+      if(lib.audioSha256 && contentKey(lib)!==it.key) {differ.push(it.title);continue;}
       // Same idea on paper: now confirm the recording really stored here is the same one.
-      const here = await storedAudio(lib.id, it.crc, it.audio.size);
+      const here = await storedAudio(lib.id, it.crc, it.audio.size, it.sha);
       if (here.state !== 'ok') { localBad.push(it.title); continue; }
-      await updateIdeaFields(lib.id, { verifiedAt: Date.now(), verifiedKey: it.key });
+      if (contentKey(lib, it.crc, here.sha) !== it.key) { differ.push(it.title); continue; }
+      await updateIdeaFields(lib.id, { audioSha256:here.sha, verifiedAt: Date.now(), verifiedKey: it.key });
       match.push(it.title);
     }
     const parts = [`Checked “${file.name}”.`];
@@ -876,7 +892,7 @@
   };
   // A song record alone is not a complete copy. Check every linked recording and stage/chart
   // attachment in both the file and local storage, one at a time to bound memory use.
-  async function linkedCopyProblems(song, r, ideaMap = {}, fileMap = {}, restoring = false) {
+  async function linkedCopyProblems(song, r, ideaMap = Object.create(null), fileMap = Object.create(null), restoring = false) {
     const issues = [];
     const ideas = new Map(r.items.filter((x) => x.ok).map((x) => [x.inc.id, x]));
     const files = new Map(r.files.filter((x) => x.ok).map((x) => [x.id, x]));
@@ -945,7 +961,7 @@
     if (r.error) { notice(r.error, true); return; }
     const added = [], copies = [], same = [], repaired = [], failed = [];
     let lastId = null;
-    const idMap = {}; // what each idea in the file became here, so songs keep their links
+    const idMap = Object.create(null); // what each idea in the file became here, so songs keep their links
     for (const it of r.items) {
       if (!it.ok) { failed.push(`“${it.title}” (${it.why})`); continue; }
       let writtenId = null;
@@ -953,8 +969,8 @@
         const existing = await store.get('ideas', it.inc.id);
         if (existing) {
           // Never trust the idea's details alone: look at the recording actually stored here.
-          const here = await storedAudio(existing.id, it.crc, it.audio.size);
-          const sameRecording = (existing.audioCrc >>> 0) === it.crc || existing.audioCrc == null;
+          const here = await storedAudio(existing.id, it.crc, it.audio.size, it.sha);
+          const sameRecording = existing.audioSha256 ? existing.audioSha256===it.sha : here.state==='missing';
           if (here.state !== 'ok' && sameRecording) {
             // This idea's own recording is missing or damaged on this device: put it back from the file.
             try { await writeAudioChecked(existing.id, Object.assign({}, it.audio, { buf: await it.audio.load() }), it.crc); } catch (e) {
@@ -962,7 +978,7 @@
               continue;
             }
             // (Restore is only offered on the home screen, so no editor has this idea open.)
-            const fields = { audioCrc: it.crc, audioSize: it.audio.size, audioName: existing.audioName || it.audio.name, analysisError: '' };
+            const fields = { audioCrc: it.crc, audioSha256:it.sha, audioSize: it.audio.size, audioName: existing.audioName || it.audio.name, analysisError: '' };
             await updateIdeaFields(existing.id, fields); // notes and corrections are left exactly as they are
             repaired.push(it.title); lastId = existing.id;
             if (contentKey(Object.assign({}, existing, fields)) === it.key) {
@@ -971,8 +987,8 @@
               continue; // details were already identical; only the recording needed repair
             }
             // details differ: fall through and also add the file's version as a separate copy
-          } else if (here.state === 'ok' && contentKey(existing) === it.key) {
-            await updateIdeaFields(existing.id, { verifiedAt: Date.now(), verifiedKey: it.key });
+          } else if (here.state === 'ok' && contentKey(existing,it.crc,here.sha) === it.key) {
+            await updateIdeaFields(existing.id, { audioSha256:here.sha, verifiedAt: Date.now(), verifiedKey: it.key });
             idMap[it.inc.id] = existing.id;
             same.push(it.title); lastId = existing.id; continue;
           }
@@ -982,7 +998,7 @@
           let prior = null;
           for (const x of await store.all('ideas')) {
             if (x.title !== it.inc.title + ' (restored copy)' || contentKey(Object.assign({}, x, { title: it.inc.title })) !== it.key) continue;
-            if ((await storedAudio(x.id, it.crc, it.audio.size)).state === 'ok') { prior = x; break; }
+            if ((await storedAudio(x.id, it.crc, it.audio.size,it.sha)).state === 'ok') { prior = x; break; }
           }
           if (prior) { idMap[it.inc.id] = prior.id; same.push(prior.title); lastId = prior.id; continue; }
         }
@@ -1005,7 +1021,7 @@
         });
         // Count it only after reading it back and confirming the recording is intact.
         const back = await store.get('audio', idea.id), backIdea = await store.get('ideas', idea.id);
-        if (!back || !backIdea || back.buf.byteLength !== it.audio.size || SC.crc32(new Uint8Array(back.buf)) !== it.crc) throw new Error('the saved recording did not match when read back');
+        if (!back || !backIdea || back.buf.byteLength !== it.audio.size || SC.sha256(new Uint8Array(back.buf)) !== it.sha) throw new Error('the saved recording did not match when read back');
         (isCopy ? copies : added).push(it.title); lastId = idea.id; idMap[it.inc.id] = idea.id;
       } catch (e) {
         if (writtenId) { try { await txn(['ideas', 'audio'], (t) => { t.objectStore('ideas').delete(writtenId); t.objectStore('audio').delete(writtenId); }); } catch (x) {} }
@@ -1064,16 +1080,19 @@
   async function restoreLibraryParts(r, idMap) {
     const SL = window.SongLib;
     const res = { fAdded: 0, fSame: 0, fRepaired: 0, sAdded: [], sCopies: [], sSame: [], lAdded: [], lCopies: [], lSame: [], failed: [], incomplete: [] };
-    const fileMap = {}, songMap = {};
+    const fileMap = Object.create(null), songMap = Object.create(null);
     for (const f of r.files) {
       if (!f.ok) { res.failed.push(`attachment “${f.title}” (${f.why})`); continue; }
       try {
         const here = await store.get('files', f.id), buf = await f.load();
         if (here && sameBytes(here.buf, buf)) { fileMap[f.id] = f.id; res.fSame++; continue; }
-        // Attachments never change once added; a failed repair must put the previous copy back.
-        const value = Object.assign({}, f.meta, { id: f.id, buf, crc: f.crc, size: buf.byteLength });
-        await putAndCheck('files', value, f.id, (a, b) => a && a.id === b.id && a.name === b.name && a.mime === b.mime && a.size === b.size && a.crc === b.crc && sameBytes(a.buf, b.buf));
-        fileMap[f.id] = f.id; if (here) res.fRepaired++; else res.fAdded++;
+        // A conflicting identifier is not permission to replace an existing attachment.
+        const prior=here && (await store.all('files')).find(x=>x.restoredFrom===f.id && sameBytes(x.buf,buf));
+        if(prior){fileMap[f.id]=prior.id;res.fSame++;continue;}
+        const id=here ? SL.newId('file') : f.id;
+        const value = Object.assign({}, f.meta, { id, buf, crc: f.crc, size: buf.byteLength }, here ? {restoredFrom:f.id} : {});
+        await putAndCheck('files', value, id, (a, b) => a && a.id === b.id && a.name === b.name && a.mime === b.mime && a.size === b.size && a.crc === b.crc && sameBytes(a.buf, b.buf));
+        fileMap[f.id] = id; res.fAdded++;
       } catch (e) { res.failed.push(`attachment “${f.title}” (${e.message || errName(e)})`); }
     }
     const remap = (ids, m) => (ids || []).map((id) => m[id] || id);
@@ -1257,11 +1276,13 @@
   async function decodeAudio(id) {
     const au = await store.get('audio', id);
     if (!au) throw new Error('missing');
+    if(au.buf.byteLength>window.SongLib.LIMITS.binaryBytes) throw new Error('audio-limit');
     const c = ctx();
     const ab = await new Promise((res, rej) => {
       const p = c.decodeAudioData(au.buf.slice(0), res, rej);
       if (p && p.then) p.then(res, rej);
     });
+    if(ab.duration>1800 || ab.numberOfChannels>2 || ab.sampleRate>96000 || ab.length*ab.numberOfChannels>60000000) throw new Error('audio-limit');
     const ch = []; for (let i = 0; i < ab.numberOfChannels; i++) ch.push(ab.getChannelData(i));
     return { mono: SC.mixToMono(ch), sr: ab.sampleRate, duration: ab.duration };
   }
@@ -1276,7 +1297,7 @@
     try {
       const a = await decodeAudio(idea.id);
       if (!current()) return;
-      const r = await SC.analyze(a.mono, a.sr, { sensitivity: +idea.sensitivity }, (p) => { if (current()) $('#pfill').style.width = Math.round(p * 100) + '%'; });
+      const r = await SC.analyze(a.mono, a.sr, { sensitivity: +idea.sensitivity, shouldCancel:()=>!current() }, (p) => { if (current()) $('#pfill').style.width = Math.round(p * 100) + '%'; });
       if (!current()) return; // navigation or a newer detection owns the screen now
       if (mode === 'keep' || mode === 'fresh') pushUndo();
       if (mode === 'keep') idea.notes = SC.mergeKeepingEdits(r.notes, idea.notes, idea.cleared);
@@ -1286,7 +1307,8 @@
       cur.sel = null;
     } catch (e) {
       if (!current()) return;
-      idea.analysisError = e && e.message === 'missing' ? 'missing' : 'decode';
+      idea.analysisError = e && e.message === 'missing' ? 'missing' : e && /limit|supported analysis/.test(e.message) ? 'limit' : 'decode';
+      if(idea.analysisError==='limit') notice('This recording is too large for note analysis on this device. The original and saved notes are kept. Use a shorter recording (under 64 MB and 30 minutes).',true);
       if (!idea.notes.length) idea.analyzedAt = 0; // notes already found are kept and still count as analysed
     }
     pr.hidden = true;
@@ -2014,6 +2036,10 @@
         const au = await store.get('audio', i.id);
         if (au) { i.audioCrc = SC.crc32(new Uint8Array(au.buf)); i.audioSize = au.buf.byteLength; dirty = true; }
       }
+      if (!i.audioSha256) {
+        const au=await store.get('audio',i.id);
+        if(au && (i.audioCrc>>>0)===SC.crc32(new Uint8Array(au.buf))) {i.audioSha256=SC.sha256(new Uint8Array(au.buf));dirty=true;}
+      }
       if (SC.ensureSpans(i.notes)) dirty = true; // notes from version 0.1.0
       if ((old.keySchema || 0) < KEY_SCHEMA) { // read from the stored record: new ideas default to the current version
         if (old.lastExportedAt && !i.exportRequestedAt) {
@@ -2022,9 +2048,8 @@
           i.exportRequestedKey = old.exportedVersion === old.updatedAt ? contentKey(i) : '';
         } else {
           // version 0.2.0 marks: keep them only if they matched this idea exactly as it stands
-          const v2 = contentKeyV2(i), now = contentKey(i);
-          i.verifiedKey = i.verifiedKey && i.verifiedKey === v2 ? now : '';
-          i.exportRequestedKey = i.exportRequestedKey && i.exportRequestedKey === v2 ? now : '';
+          i.verifiedKey = ''; i.verifiedAt=0; // legacy CRC marks need a fresh, strong file check
+          i.exportRequestedKey = '';
         }
         i.keySchema = KEY_SCHEMA;
         dirty = true;

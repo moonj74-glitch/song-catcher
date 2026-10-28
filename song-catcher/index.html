@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <!-- Song Catcher talks to no one: the browser refuses any connection except to Song Catcher's own
      address, so recordings, lyrics and notes cannot be sent to an outside service. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' blob:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob: data:; object-src 'self' blob:; frame-src 'self' blob:; connect-src 'self' blob: data:; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' blob:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob: data:; object-src 'none'; frame-src 'self' blob:; connect-src 'self' blob: data:; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Song Catcher</title>
 <meta name="description" content="Hum or sing a melody and see the notes and where to play them on guitar.">
