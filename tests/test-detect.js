@@ -45,17 +45,43 @@ async function check(label, x, expect, extra) {
   // speed
   const long = voice(Array.from({ length: 60 }, (_, i) => s(55 + (i % 8), 0.5)));
   const t0 = Date.now(); await SC.analyze(long, SR, {}); console.log(`Speed: ${(long.length / SR).toFixed(0)} s of audio analysed in ${Date.now() - t0} ms`);
-  // Which notes the tab cannot show, and why (high whistles)
+  // Which notes the tab cannot show, and why (v0.6.4: one 24-fret range for fingering, range checks and drawing)
   const ok = (c, m) => { if (!c) fails++; console.log(`${c ? 'PASS' : 'FAIL'}  ${m}`); };
+  const at = (ms) => SC.fingerTab(ms).map((p) => p ? SC.STRING_LABELS[p.s] + p.f : '?').join(' ');
+  ok(SC.MAX_FRET === 24 && at([88]) === 'e24' && at([76 + 12]) === 'e24' && at([52 - 12]) === 'E0' && at([64 + 12]) === 'e12',
+    `One fret range, 24 frets: E5 up an octave (E6) is the high E string's 24th fret; E3 down an octave (E2) the open low E; E4 up an octave (E5) fret 12`);
+  ok(at([28]) === '?' && SC.noteReach(40, -1).below && SC.midiName(SC.noteReach(40, -1).target) === 'E1' && SC.noteReach(40, -1).settings.join() === '0,1,2',
+    'E2 down an octave (E1) is below the open low E string: it stays ?, and the settings that would place it are named, nearest first');
+  ok(at([81, 83, 84, 86, 88]) === 'e17 e19 e20 e22 e24' && at([64, 62, 60, 62, 64, 64].map((m) => m + 24)) === 'e24 e22 e20 e22 e24 e24',
+    `Frets 16 to 24 are used when a melody needs them: A5 B5 C6 D6 E6 → ${at([81, 83, 84, 86, 88])}; E4 D4 C4 D4 E4 E4 two octaves up → ${at([88, 86, 84, 86, 88, 88])}`);
+  {
+    // A melody that fits within 15 frets is fingered, and gets the automatic octave, exactly as before v0.6.4.
+    let seed = 7, same = 0, sameAuto = 0, n = 0;
+    const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+    for (let t = 0; t < 3000; t++) {
+      const len = 4 + Math.floor(rnd() * 20), lo = 40 + Math.floor(rnd() * 30), span = 3 + Math.floor(rnd() * 16);
+      const mel = Array.from({ length: len }, () => Math.min(79, lo + Math.floor(rnd() * span)));
+      n++;
+      if (JSON.stringify(SC.fingerTab(mel)) === JSON.stringify(SC.fingerTab(mel, SC.STANDARD_TUNING, 15))) same++;
+      const sung = mel.map((m) => m + 12 * Math.floor(rnd() * 3)); // up to two octaves higher, as hummed or whistled
+      const old = SC.chooseOctaveShift(sung, SC.STANDARD_TUNING, 15);
+      const fitsBefore = sung.every((m) => SC.positions(m + 12 * old, SC.STANDARD_TUNING, 15).length);
+      if (!fitsBefore || SC.chooseOctaveShift(sung) === old) sameAuto++;
+    }
+    ok(same === n && sameAuto === n, `In ${n} random melodies that fit within 15 frets, the fingering is unchanged in ${same} and the automatic octave in ${sameAuto}: higher frets are used only when needed`);
+  }
   const whistle = [96, 98, 100, 101, 103, 104]; // C7 D7 E7 F7 G7 G#7
   const w2 = SC.tabRange(whistle, -2);
-  ok(w2.out.join() === '5' && SC.midiName(w2.high) === 'G7' && w2.others.length === 0 && SC.fingerTab(whistle.map((m) => m - 24))[5] === null,
-    'Two octaves down the tab reaches whistled notes up to G7; a detected G#7 cannot be placed by any octave setting, and the report says so');
+  ok(w2.out.length === 0 && SC.midiName(w2.high) === 'E8' && SC.fingerTab(whistle.map((m) => m - 24)).every(Boolean) && SC.chooseOctaveShift(whistle) === -2,
+    'Whistles up to G#7 (the highest detection reads) now fit two octaves down, which reaches sung notes up to E8');
   const mixed = [60, 64, 67, 98, 100]; // a sung C4 E4 G4, then a whistled D7 E7
-  const km = SC.chooseOctaveShift(mixed), wm = SC.tabRange(mixed, km);
-  ok(km === -2 && wm.out.join() === '0' && SC.midiName(wm.low) === 'E4' && wm.others.join() === '0,1,-1',
-    `Mixed melody: the automatic setting (two octaves down) places the whistled notes but not the sung C4; the report names it and the settings that would place it (${JSON.stringify(wm)})`);
+  const km = SC.chooseOctaveShift(mixed), wm = SC.tabRange(mixed, km), w0 = SC.tabRange(mixed, 0);
+  ok(km === -1 && wm.out.length === 0 && w0.out.join() === '3,4' && w0.others.join() === '-1,-2',
+    `Mixed melody: the automatic setting (one octave down) places every note; as sung, the two whistled notes are named and the settings that would place them listed nearest first (${JSON.stringify(w0)})`);
   ok(SC.tabRange([60, 64, 67], 0).out.length === 0 && SC.tabRange([60, 64, 67], 0).others.length === 0, 'Notes within reach report nothing');
+  const tt = SC.textTab([{ midi: 62 }, { midi: 60 }, { midi: 64 }], SC.fingerTab([38, 36, 40]), -2);
+  ok(/e\|\?--\?/.test(tt) && /E\|------0/.test(tt) && /\? = not playable in standard tuning within 24 frets at this octave setting: D4 would be D2, below the open low E string \(E2\); C4 would be C2, below the open low E string \(E2\)\. The notes themselves are unchanged\./.test(tt),
+    'The text tab keeps a column for each note and explains every ? at the bottom');
 
   console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
   process.exit(fails ? 1 : 0);

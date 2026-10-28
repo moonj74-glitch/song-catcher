@@ -1,7 +1,7 @@
 /* Song Catcher — Stage 1 prototype app. No build step, no dependencies. */
 (() => {
   'use strict';
-  const VERSION = '0.6.3';
+  const VERSION = '0.6.4';
   const $ = (s) => document.querySelector(s);
   /* What the other parts of the app (library.js, perform.js) can use and hook into. */
   const core = {
@@ -1343,6 +1343,8 @@
     const notes = cur.idea.notes;
     return { k, frets: SC.fingerTab(notes.map((n) => n.midi + 12 * k)) };
   }
+  const octLabel = (v) => v === 0 ? 'as sung' : `${Math.abs(v)} octave${Math.abs(v) > 1 ? 's' : ''} ${v > 0 ? 'higher' : 'lower'}`;
+  const STRING_NAMES = ['low E', 'A', 'D', 'G', 'B', 'high E'];
 
   /* ================= rendering ================= */
   const ROW = touchDevice ? 22 : 15; // taller note rows on touch screens, so fingers can hit them
@@ -1520,7 +1522,7 @@
     const { k, frets } = tabData();
     const auto = SC.chooseOctaveShift(notes.map((n) => n.midi));
     const sel = $('#octave');
-    const lbl = (v) => v === 0 ? 'as sung' : `${Math.abs(v)} octave${Math.abs(v) > 1 ? 's' : ''} ${v > 0 ? 'higher' : 'lower'}`;
+    const lbl = octLabel;
     sel.innerHTML = '';
     const oa = document.createElement('option'); oa.value = 'auto'; oa.textContent = `Automatic (${lbl(auto)})`; sel.appendChild(oa);
     for (const v of [0, 1, -1, 2, -2]) { const o = document.createElement('option'); o.value = String(v); o.textContent = lbl(v).replace(/^./, (c) => c.toUpperCase()); sel.appendChild(o); }
@@ -1532,10 +1534,10 @@
       // Why a note shows as ?, which notes, and what the user could do: nothing is changed for them.
       const tr = SC.tabRange(notes.map((n) => n.midi), k), many = tr.out.length > 1;
       const names = [...new Set(tr.out.map((i) => SC.midiName(notes[i].midi)))];
-      note += `${tr.out.length} note${many ? 's' : ''} (${names.slice(0, 8).join(', ')}${names.length > 8 ? ', …' : ''}) ${many ? 'are' : 'is'} shown as ?: at this octave setting (${lbl(k)}) the tab reaches sung notes from ${SC.midiName(tr.low)} to ${SC.midiName(tr.high)}, from the open low E string to the 15th fret of the high E string. ${many ? 'These notes are' : 'This note is'} kept exactly as found: ${many ? 'they play' : 'it plays'}, ${many ? 'export' : 'exports'} to MIDI and ${many ? 'stay' : 'stays'} in the note grid. `;
+      note += `${tr.out.length} note${many ? 's' : ''} (${names.slice(0, 8).join(', ')}${names.length > 8 ? ', …' : ''}) ${many ? 'are' : 'is'} shown as ?, with the pitch the guitar would need underneath: at this octave setting (${lbl(k)}) the tab reaches sung notes from ${SC.midiName(tr.low)} to ${SC.midiName(tr.high)}, from the open low E string to the ${SC.MAX_FRET}th fret of the high E string. ${many ? 'These notes are' : 'This note is'} kept exactly as found: ${many ? 'they play' : 'it plays'}, ${many ? 'export' : 'exports'} to MIDI and ${many ? 'stay' : 'stays'} in the note grid. `;
       note += tr.others.length
         ? `Choosing “${lbl(tr.others[0]).replace(/^./, (c) => c.toUpperCase())}” under Guitar plays would place ${many ? 'them' : 'it'} (other notes may then fall out of range). `
-        : `No octave setting places ${many ? 'them all' : 'it'}: standard tuning within 15 frets cannot reach ${many ? 'them' : 'it'} even two octaves away. `;
+        : `No octave setting places ${many ? 'them all' : 'it'}: standard tuning within ${SC.MAX_FRET} frets cannot reach ${many ? 'them' : 'it'} even two octaves away. `;
     }
     note += 'Fingerings are suggestions that keep your hand moving as little as possible.';
     $('#tabNote').textContent = notes.length ? note : '';
@@ -1564,7 +1566,11 @@
         s += `<rect x="${x - 9}" y="${y - 8}" width="18" height="16" fill="${card}"/>`;
         s += `<text x="${x}" y="${y + 4}" font-size="13" font-weight="700" text-anchor="middle" fill="${ink}" font-family="ui-monospace,monospace">${p.f}</text>`;
       } else {
+        // out of the guitar's reach at this setting: the column stays, with the pitch the guitar would need
+        const r = SC.noteReach(n.midi, k);
+        s += `<g class="tab-out"><title>${SC.midiName(n.midi)} would be ${SC.midiName(r.target)} on the guitar: ${r.below ? 'below the open low E string' : `above the ${SC.MAX_FRET}th fret`}</title>`;
         s += `<text x="${x}" y="${top + 4}" font-size="13" font-weight="700" text-anchor="middle" fill="${css('--rec')}">?</text>`;
+        s += `<text x="${x}" y="${top + gap * 5 + 20}" font-size="10" text-anchor="middle" fill="${css('--rec')}">${SC.midiName(r.target)}</text></g>`;
       }
       s += `<rect data-i="${i}" x="${x - 14}" y="0" width="28" height="${h}" fill="transparent" style="cursor:pointer"/>`;
     });
@@ -1572,9 +1578,17 @@
     svg.setAttribute('width', w); svg.setAttribute('height', h); svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
     svg.innerHTML = s;
     tabState = { xs, frets };
-    renderFret(frets);
+    renderFret(frets, k);
     $('#noteText').textContent = notes.length ? 'Notes: ' + notes.map((n) => SC.midiName(n.midi)).join(' ') : '';
     renderTabFocus();
+  }
+  // Scrolls a strip sideways so x is in view, only when what it should show has changed (so it never
+  // fights the user scrolling it by hand).
+  const shown = {};
+  function keepInView(sc, x, key) {
+    if (!sc || shown[sc.id || sc.className] === key) return;
+    shown[sc.id || sc.className] = key;
+    if (x < sc.scrollLeft + 24 || x > sc.scrollLeft + sc.clientWidth - 24) sc.scrollLeft = Math.max(0, x - sc.clientWidth / 2);
   }
   function renderTabFocus() {
     const notes = cur.idea.notes, { xs } = tabState;
@@ -1583,17 +1597,22 @@
       const i = id ? notes.findIndex((n) => n.id === id) : -1;
       if (i >= 0) { r.setAttribute('x', xs[i] - 13); r.setAttribute('visibility', 'visible'); } else r.setAttribute('visibility', 'hidden');
     }
+    const fi = notes.findIndex((n) => n.id === (play.noteId || cur.sel));
+    if (fi >= 0) keepInView($('#tabScroll'), xs[fi], tabKey + '|' + notes[fi].id);
     renderFretFocus();
   }
-  function renderFret(frets) {
+  /* The fretboard: SC.MAX_FRET frets (the same range the fingering and the out-of-reach checks use),
+     with room on the left and right for a note that would be below the open low E string or above
+     the last fret, so a chosen note never just vanishes. */
+  function renderFret(frets, k) {
     const svg = $('#fret');
-    const fw = 46, nut = 34, top = 18, gap = 16, frets_n = 15;
-    const w = nut + fw * frets_n + 10, h = top + gap * 5 + 26;
+    const fw = 42, nut = 58, top = 18, gap = 16, frets_n = SC.MAX_FRET;
+    const w = nut + fw * frets_n + 40, h = top + gap * 5 + 26;
     const muted = css('--muted'), ink = css('--ink'), accent = css('--accent'), line = css('--line'), checked = css('--checked');
     const fx = (f) => (f === 0 ? nut - 14 : nut + (f - 0.5) * fw);
     let s = `<rect x="${nut}" y="${top - 4}" width="${fw * frets_n}" height="${gap * 5 + 8}" fill="${css('--roll-sharp')}" rx="3"/>`;
     for (let f = 0; f <= frets_n; f++) s += `<line x1="${nut + f * fw}" y1="${top - 4}" x2="${nut + f * fw}" y2="${top + gap * 5 + 4}" stroke="${f === 0 ? ink : line}" stroke-width="${f === 0 ? 4 : 1.5}"/>`;
-    for (const f of [3, 5, 7, 9, 12, 15]) s += `<text x="${nut + (f - 0.5) * fw}" y="${top + gap * 5 + 20}" font-size="10" text-anchor="middle" fill="${muted}">${f}</text>`;
+    for (const f of [3, 5, 7, 9, 12, 15, 17, 19, 21, 24].filter((x) => x <= frets_n)) s += `<text x="${nut + (f - 0.5) * fw}" y="${top + gap * 5 + 20}" font-size="10" text-anchor="middle" fill="${muted}">${f}</text>`;
     for (let r = 0; r < 6; r++) s += `<line x1="${nut}" y1="${top + r * gap}" x2="${nut + fw * frets_n}" y2="${top + r * gap}" stroke="${muted}" stroke-width="${0.8 + (r * 0.25)}"/>`;
     const used = new Set();
     frets.forEach((p) => { if (p) used.add(p.s + ':' + p.f); });
@@ -1601,21 +1620,37 @@
     s += '<g id="fretFocus"></g>';
     svg.setAttribute('width', w); svg.setAttribute('height', h); svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
     svg.innerHTML = s;
-    fretGeom = { fx, top, gap, checked, accent, frets };
+    fretGeom = { fx, top, gap, checked, accent, frets, k, below: 18, above: nut + fw * frets_n + 22, rec: css('--rec') };
+    $('#fretNote').textContent = FRET_BOARD;
   }
   let fretGeom = null;
+  const FRET_BOARD = `Fretboard in standard tuning, frets 0–${SC.MAX_FRET} (a full ${SC.MAX_FRET}-fret neck). Most acoustic guitars have about 20 frets, and frets past the 14th are hard to reach without a cutaway; if a position is too high for your guitar, choose a lower setting under Guitar plays.`;
   function renderFretFocus() {
     const g = $('#fretFocus'); if (!g || !fretGeom) return;
-    const { fx, top, gap, checked, accent, frets } = fretGeom;
+    const { fx, top, gap, checked, accent, frets, k, rec } = fretGeom;
     const focusId = play.noteId || cur.sel;
     const idx = cur.idea.notes.findIndex((n) => n.id === focusId);
-    let s = '';
+    let s = '', words = '', x = null, key = '';
     if (idx >= 0 && frets[idx]) {
       const p = frets[idx], n = cur.idea.notes[idx];
-      s += `<circle cx="${fx(p.f)}" cy="${top + (5 - p.s) * gap}" r="9" fill="${n.edited ? checked : accent}"/>`;
-      s += `<text x="${fx(p.f)}" y="${top + (5 - p.s) * gap + 3.5}" font-size="9" font-weight="700" text-anchor="middle" fill="#fff">${SC.pitchClass(n.midi)}</text>`;
+      x = fx(p.f); key = n.id + ':' + p.s + ':' + p.f;
+      s += `<circle cx="${x}" cy="${top + (5 - p.s) * gap}" r="9" fill="${n.edited ? checked : accent}"/>`;
+      s += `<text x="${x}" y="${top + (5 - p.s) * gap + 3.5}" font-size="9" font-weight="700" text-anchor="middle" fill="#fff">${SC.pitchClass(n.midi)}</text>`;
+      words = `${SC.midiName(n.midi)}${k ? ` (played as ${SC.midiName(n.midi + 12 * k)})` : ''}: ${STRING_NAMES[p.s]} string, ${p.f ? 'fret ' + p.f : 'open'}.`;
+    } else if (idx >= 0) {
+      // Out of reach at this setting: shown beside the board, at the end it falls off, with the reason.
+      const n = cur.idea.notes[idx], r = SC.noteReach(n.midi, k);
+      x = r.below ? fretGeom.below : fretGeom.above; key = n.id + ':out:' + r.target;
+      const y = top + (r.below ? 5 : 0) * gap;
+      s += `<circle cx="${x}" cy="${y}" r="11" fill="none" stroke="${rec}" stroke-width="2" stroke-dasharray="3 2"/>`;
+      s += `<text x="${x}" y="${y + 3}" font-size="8" font-weight="700" text-anchor="middle" fill="${rec}">${SC.midiName(r.target)}</text>`;
+      words = `${SC.midiName(n.midi)} would be ${SC.midiName(r.target)} on the guitar at this setting (${octLabel(k)}): ${r.below ? `lower than the open low E string (${SC.midiName(r.low)}), the lowest note in standard tuning` : `higher than the ${SC.MAX_FRET}th fret of the high E string (${SC.midiName(r.high)})`}. The note itself is kept as it is. ` +
+        (r.settings.length ? `Choosing “${octLabel(r.settings[0]).replace(/^./, (c) => c.toUpperCase())}” under Guitar plays would place it.` : 'No octave setting places it.');
     }
     g.innerHTML = s;
+    const say = $('#fretSay');
+    say.textContent = words; say.hidden = !words; say.classList.toggle('warn', idx >= 0 && !frets[idx]);
+    if (x != null) keepInView($('#fret').parentNode, x, key);
   }
 
   /* ================= editing ================= */
@@ -1667,10 +1702,12 @@
       }
       case 'add': cur.addMode = !cur.addMode; cur.sel = null; drawRoll(); renderNoteBar(); break;
       case 'check': edit(() => ns.forEach((x) => (x.edited = true))); break;
-      case 'undo': if (cur.undo.length) { cur.redo.push(snap()); applySnap(cur.undo.pop()); cur.sel = null; changed(); renderAll(); } break;
-      case 'redo': if (cur.redo.length) { cur.undo.push(snap()); applySnap(cur.redo.pop()); cur.sel = null; changed(); renderAll(); } break;
+      case 'undo': if (cur.undo.length) { cur.redo.push(snap()); applySnap(cur.undo.pop()); keepSel(); changed(); renderAll(); } break;
+      case 'redo': if (cur.redo.length) { cur.undo.push(snap()); applySnap(cur.redo.pop()); keepSel(); changed(); renderAll(); } break;
     }
   }
+  // after undo or redo the chosen note stays chosen (and on the tab and fretboard) if it still exists
+  function keepSel() { if (!cur.idea.notes.some((x) => x.id === cur.sel)) cur.sel = null; }
   function addNoteAt(t, midi) {
     const ns = cur.idea.notes;
     if (ns.some((x) => x.start <= t && x.end > t)) { notice('A note is already playing there. Tap a spot where no note is, or shorten that note first.'); return; }

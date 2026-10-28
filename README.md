@@ -4,12 +4,12 @@ Hum it. See it. Play it. Keep it.
 
 Sing, hum or whistle a melody into your phone or computer, or import a voice memo. Song Catcher finds the notes, lets you fix them, and shows where to play them on guitar. It also keeps your songs together: lyrics and chords, versions, arrangements (key, capo, tuning, harmonica), recordings, attachments and history; setlists frozen for a show; a full-screen performance mode; and a guitar tuner. Everything runs in your browser, and your recordings and lyrics stay on your device.
 
-**Version:** 0.6.3 (release candidate: capture, song library, performance mode and tuner; not yet tested on a real iPhone)
+**Version:** 0.6.4 (release candidate: capture, song library, performance mode and tuner; not yet tested on a real iPhone)
 
 ## Put it online (Netlify)
 
 1. Sign in at app.netlify.com.
-2. Open your existing Song Catcher site's Deploys tab and drag the `song-catcher` folder onto its deploy drop area. Keep the existing site address so this browser's stored library remains available; do not deploy the full project or any personal files.
+2. Open your existing Song Catcher site's Deploys tab and drag the folder onto its deploy drop area. Upload it the same way every time, so the app keeps its address: Jason's site is published as `https://songcather.netlify.app/song-catcher/index.html`, so the uploaded folder must contain the `song-catcher` folder (the unzipped complete-app ZIP does). Keep the existing site address so this browser's stored library remains available; do not deploy the full project or any personal files.
 3. On iPhone, open the address in Safari, tap Share, then Add to Home Screen, and record from the Home Screen icon (the Home Screen app has a separate library; move existing material with backup and restore, and keep a checked copy outside the browser).
 
 To try it on a PC without Netlify, open `song-catcher/index.html` in Chrome or Edge (offline use and the "Prepare for the show" offline check need the web address, not a file).
@@ -17,6 +17,10 @@ To try it on a PC without Netlify, open `song-catcher/index.html` in Chrome or E
 ## For Claude Code
 
 Read `CLAUDE.md` first. It has the current status, the rules the code must keep, how to run the tests, and how to deliver a new version.
+
+## Changes in v0.6.4
+
+Guitar tab fix. Choosing a higher octave under "Guitar plays", or moving a note up or down an octave, no longer makes fingerings disappear: the tab and fretboard now reach the 24th fret (a full 24-fret neck, clearly labelled; most acoustic guitars have about 20 frets). Melodies that already fit within 15 frets are fingered exactly as before. A note the guitar still cannot reach (below the open low E string, or above the 24th fret) keeps its place on the tab as ?, with the pitch it would need underneath; when it is the chosen note, the fretboard shows it beside the board with the reason and the nearest "Guitar plays" setting that would place it. The note itself, the recording and its timing never change. After Undo or Redo the chosen note stays chosen.
 
 ## Changes in v0.6.3
 

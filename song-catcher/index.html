@@ -142,8 +142,8 @@
       <span id="selInfo" class="sel-info">No note selected</span>
       <button data-act="down" title="Down a half step (arrow down)">&#9660; Half step</button>
       <button data-act="up" title="Up a half step (arrow up)">&#9650; Half step</button>
-      <button data-act="octdown" title="Down an octave">&#9660; Octave</button>
-      <button data-act="octup" title="Up an octave">&#9650; Octave</button>
+      <button data-act="octdown" title="Correct this note: down an octave (changes the note itself; to move only the guitar tab, use Guitar plays)">&#9660; Octave</button>
+      <button data-act="octup" title="Correct this note: up an octave (changes the note itself; to move only the guitar tab, use Guitar plays)">&#9650; Octave</button>
       <button data-act="split" title="Split at the spot you tapped (S)">Split</button>
       <button data-act="merge" title="Join with the next note (M)">Merge with next</button>
       <button data-act="delete" title="Delete (Delete key)">Delete</button>
@@ -168,7 +168,9 @@
     </div>
     <p id="tabNote" class="muted small"></p>
     <div class="tab-scroll" id="tabScroll"><svg id="tab"></svg></div>
-    <div class="fret-scroll"><svg id="fret"></svg></div>
+    <div class="fret-scroll" id="fretScroll"><svg id="fret"></svg></div>
+    <p id="fretSay" class="small" hidden></p>
+    <p id="fretNote" class="muted small"></p>
     <p id="noteText" class="note-text mono"></p>
   </section>
 
