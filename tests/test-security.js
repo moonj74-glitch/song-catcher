@@ -19,7 +19,7 @@ function harness(){
   const element={style:{},hidden:true,addEventListener(){},getContext(){return{};}};
   const ctx={SC,TextEncoder,TextDecoder,Blob,File,Uint8Array,ArrayBuffer,DataView,Math,Date,console,structuredClone,setTimeout,clearTimeout,requestAnimationFrame(){},devicePixelRatio:1,matchMedia:()=>({matches:false}),navigator:{},location:{protocol:'http:'},atob,btoa,document:{readyState:'loading',querySelector:()=>element,addEventListener(){}}};
   ctx.window={SongLib:L,SC,addEventListener(){}};
-  const source=fs.readFileSync(require.resolve('../song-catcher/app.js'),'utf8').replace("if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();",'window.backupTest={readCatcherFile,restoreLibraryParts,contentKey,unb64,storedAudio};');
+  const source=fs.readFileSync(require.resolve('../song-catcher/app.js'),'utf8').replace("if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();",'window.backupTest={readCatcherFile,restoreLibraryParts,contentKey,unb64,storedAudio,packIdea,catcherFile,newIdea,itemPart};');
   vm.runInNewContext(source,ctx);
   const tables=new Map();
   const table=(s)=>{if(!tables.has(s))tables.set(s,new Map());return tables.get(s);};
@@ -57,7 +57,34 @@ const backup=(extra)=>new File([JSON.stringify({format:'song-catcher',version:2,
     assert.throws(()=>new L.JsonLayout().feed(new TextEncoder().encode('{"items":['+'0,'.repeat(L.LIMITS.elements)+'0]}')),/too many/);
     assert.throws(()=>new L.JsonLayout().feed(new TextEncoder().encode('{"a":'+'['.repeat(70)+'0'+']'.repeat(70)+'}')),/too deep/);
   });
-  check('Oversized binary is rejected before base64 decoding',()=>{assert.throws(()=>h.unb64('A'.repeat(Math.ceil(L.LIMITS.binaryBytes/3)*4+1)),/64 MB/);});
+  check('Oversized binary is rejected before base64 decoding',()=>{assert.throws(()=>h.unb64('A'.repeat(Math.ceil(L.LIMITS.binaryBytes/3)*4+1)),/128 MB/);});
+  await asyncCheck('Generated four-minute pitch line and edited notes survive export and restore validation',async()=>{
+    const wav=SC.encodeWav(new Int16Array(16000),16000);
+    const idea=h.newIdea({id:'four-minute-analysis',title:'Synthetic long analysis',line:{t0:0.04,hop:0.01161,m:Array(20668).fill(60)},notes:[{id:'edited',start:1,end:2,midi:64,manual:true}]});
+    await h.store.put('audio',{buf:wav,name:'synthetic.wav',mime:'audio/wav'},idea.id);
+    const packed=await h.packIdea(idea);
+    const file=h.catcherFile({kind:'idea',version:1},{items:[packed.part]});
+    const read=await h.readCatcherFile(file);
+    assert(!read.error); assert(read.items[0].ok,read.items[0].why);
+    assert.equal(read.items[0].inc.line.m.length,20668);assert.equal(read.items[0].inc.notes[0].midi,64);
+    assert.deepEqual(new Uint8Array(await read.items[0].audio.load()),new Uint8Array(wav));
+  });
+  await asyncCheck('Twelve-minute 48-kHz WAV remains restorable above the old 64-MB boundary',async()=>{
+    const wav=SC.encodeWav(new Int16Array(12*60*48000),48000);
+    const idea=h.newIdea({id:'twelve-minute',title:'Synthetic twelve-minute take',duration:720});
+    await h.store.put('audio',{buf:wav,name:'synthetic.wav',mime:'audio/wav'},idea.id);
+    const packed=await h.packIdea(idea);
+    const file=h.catcherFile({kind:'idea',version:1},{items:[packed.part]});
+    const read=await h.readCatcherFile(file);
+    assert(!read.error);assert(read.items[0].ok,read.items[0].why);assert.equal(read.items[0].audio.size,wav.byteLength);
+    assert.equal(SC.sha256(new Uint8Array(await read.items[0].audio.load())),SC.sha256(new Uint8Array(wav)));
+  });
+  check('Old oversized recordings cannot silently produce unrestorable backups',()=>{
+    const idea=h.newIdea({title:'Oversized existing take'}),buf={byteLength:L.LIMITS.binaryBytes+1};
+    assert.throws(()=>h.itemPart(idea,{name:'original.wav'},buf),e=>e.recovery.buf===buf && /No backup was downloaded/.test(e.message));
+    assert.throws(()=>L.boundedIdea({...idea,line:{t0:0,hop:0.01,m:[{nested:true}]}}),/pitch line/);
+    assert.throws(()=>L.boundedIdea({...idea,line:{t0:0,hop:0.01,m:Array(200001).fill(60)}}),/pitch line/);
+  });
   await asyncCheck('Oversized backup rejects before reading file data',async()=>{
     const r=await h.readCatcherFile({size:L.LIMITS.fileBytes+1,slice(){throw Error('must not read');}});assert.match(r.error,/1 GB/);
   });

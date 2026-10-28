@@ -8,8 +8,8 @@
   const L = {};
   const SC = root.SC || (typeof require === 'function' ? require('./detect.js') : null);
   const G = typeof globalThis !== 'undefined' ? globalThis : root;
-  L.LIMITS = Object.freeze({ fileBytes: 1024 * 1024 * 1024, recordBytes: 96 * 1024 * 1024,
-    binaryBytes: 64 * 1024 * 1024, elements: 10000, members: 32, depth: 64,
+  L.LIMITS = Object.freeze({ fileBytes: 1024 * 1024 * 1024, recordBytes: 192 * 1024 * 1024,
+    binaryBytes: 128 * 1024 * 1024, elements: 10000, members: 32, depth: 64,
     textChars: 250000, arrayItems: 20000, diffCells: 2000000,
     zipBytes: 20 * 1024 * 1024, zipEntryBytes: 8 * 1024 * 1024, zipTotalBytes: 32 * 1024 * 1024,
     zipEntries: 2000, zipRatio: 200, sheetColumns: 256, sheetRows: 20000, sheetCells: 200000 });
@@ -23,6 +23,20 @@
       if (v && typeof v==='object') for (const [k,x] of Object.entries(v)) {
         if (['__proto__','constructor','prototype'].includes(k)) throw new Error('Unsupported record field');
         todo.push([x,depth+1]);
+      }
+    }
+    return value;
+  };
+  // Generated pitch frames are numeric derived data, not arbitrary nested records.
+  L.boundedIdea = function (value) {
+    if (!value || typeof value !== 'object') throw new Error('Recording details are missing');
+    const {line, ...details} = value;
+    L.boundedRecord(details);
+    if (line != null) {
+      if (!Array.isArray(line.m) || line.m.length > 200000 || !Number.isFinite(line.t0) || line.t0 < 0 ||
+          !Number.isFinite(line.hop) || line.hop <= 0 || Object.keys(line).some(k => !['m','t0','hop'].includes(k)) ||
+          line.m.some(v => v !== null && (!Number.isFinite(v) || v < 0 || v > 127))) {
+        throw new Error('The recording pitch line is damaged or exceeds its supported length');
       }
     }
     return value;

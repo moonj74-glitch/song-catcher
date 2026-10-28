@@ -1,7 +1,7 @@
 /* Song Catcher — Stage 1 prototype app. No build step, no dependencies. */
 (() => {
   'use strict';
-  const VERSION = '0.6.4';
+  const VERSION = '0.6.5';
   const $ = (s) => document.querySelector(s);
   /* What the other parts of the app (library.js, perform.js) can use and hook into. */
   const core = {
@@ -231,12 +231,17 @@
 
   function onRecData(f) {
     if (!Rec.active) return;
+    const remaining = Math.max(0, Math.floor((window.SongLib.LIMITS.binaryBytes - 44) / 2) - Rec.captured - Rec.partLen);
+    const atLimit = f.length >= remaining;
+    if (f.length > remaining) f = f.subarray(0, remaining);
+    if (!f.length) { stopRecording('limit'); return; }
     Rec.lastData = performance.now();
     Rec.parts.push(f); Rec.partLen += f.length;
     let s = 0, z = true; for (let i = 0; i < f.length; i += 4) { s += f[i] * f[i]; if (f[i] !== 0) z = false; }
     Rec.zeroRun = z ? (Rec.zeroRun || 0) + f.length : 0;
     Rec.level = Rec.level * 0.7 + Math.sqrt(s / (f.length / 4)) * 0.3;
     if (Rec.partLen >= Rec.sr / 2) flushRec(); // saved every half second
+    if (atLimit) stopRecording('limit');
   }
   /* Every half second of audio is kept in memory AND written to the device.
      Rec.saved counts only pieces the device confirmed it stored. */
@@ -309,6 +314,7 @@
       nodata: 'The recording stopped because the microphone stopped sending sound.',
       storage: 'The recording stopped because Song Catcher could not save audio to this device (' + Rec.failError + ').',
       setup: 'The recording could not start in this browser.',
+      limit: 'This take reached the 128 MB recording limit and was stopped so its backup stays restorable. Start another take to keep recording.',
     }[reason];
     if (idea) {
       Rec.memory = []; Rec.held = [];
@@ -485,7 +491,7 @@
   /* ================= import ================= */
   async function importAudio(file, opts) {
     if (!file) return null;
-    if (file.size > window.SongLib.LIMITS.binaryBytes) { notice('This recording is over 64 MB. Import a shorter recording; the original file is unchanged.', true); return null; }
+    if (file.size > window.SongLib.LIMITS.binaryBytes) { notice('This recording is over 128 MB. Import a shorter recording; the original file is unchanged.', true); return null; }
     opts = opts || {};
     let buf;
     try { buf = await file.arrayBuffer(); } catch (e) { notice('That file could not be read (' + errName(e) + '). Nothing was imported.', true); return; }
@@ -512,7 +518,7 @@
     for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000));
     return btoa(s);
   }
-  function unb64(s) { if (typeof s!=='string' || s.length>Math.ceil(window.SongLib.LIMITS.binaryBytes/3)*4) throw new Error('Recording or attachment exceeds the 64 MB safety limit'); const b = atob(s); if(b.length>window.SongLib.LIMITS.binaryBytes) throw new Error('Attachment too large'); const u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u.buffer; }
+  function unb64(s) { if (typeof s!=='string' || s.length>Math.ceil(window.SongLib.LIMITS.binaryBytes/3)*4) throw new Error('Recording or attachment exceeds the 128 MB safety limit'); const b = atob(s); if(b.length>window.SongLib.LIMITS.binaryBytes) throw new Error('Attachment too large'); const u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u.buffer; }
   function download(blob, name) {
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob); a.download = name;
@@ -610,16 +616,44 @@
     return new Blob(out);
   }
   // One idea with its recording: {"idea":…,"audio":{"name":…,…,"data":"…"}}
-  const itemPart = (idea, audio, buf, rescued) => new Blob([(rescued ? '{"rescued":true,' : '{') + '"idea":' + JSON.stringify(idea) + ',"audio":' + JSON.stringify(audio).slice(0, -1) + ',"data":"', b64Blob(buf), '"}}']);
-  const filePart = (meta, crc, buf) => new Blob(['{"meta":' + JSON.stringify(meta) + ',"crc":' + crc + ',"data":"', b64Blob(buf), '"}']);
+  function itemPart(idea, audio, buf, rescued) {
+    if (buf.byteLength > window.SongLib.LIMITS.binaryBytes) {
+      const error = new Error('“' + idea.title + '” is over the 128 MB backup limit. No backup was downloaded. Keep this browser data. Download the original audio and notes below, then split the recording into shorter takes before importing it again.');
+      error.recovery = {idea, audio, buf}; throw error;
+    }
+    window.SongLib.boundedIdea(idea);
+    const part = new Blob([(rescued ? '{"rescued":true,' : '{') + '"idea":' + JSON.stringify(idea) + ',"audio":' + JSON.stringify(audio).slice(0, -1) + ',"data":"', b64Blob(buf), '"}}']);
+    if (part.size > window.SongLib.LIMITS.recordBytes) throw new Error('This recording copy is too large to restore. No backup was downloaded; the recording remains on this device.');
+    return part;
+  }
+  function filePart(meta, crc, buf) {
+    window.SongLib.boundedRecord(meta);
+    if (buf.byteLength > window.SongLib.LIMITS.binaryBytes) throw new Error('Attachment “' + meta.name + '” exceeds the 128 MB backup limit. No backup was downloaded. Keep the original attachment and this browser data.');
+    return new Blob(['{"meta":' + JSON.stringify(meta) + ',"crc":' + crc + ',"data":"', b64Blob(buf), '"}']);
+  }
+  async function protectedExport(operation) {
+    try { return await operation(); }
+    catch (error) {
+      const r = error.recovery;
+      notice(error.message || 'The backup could not be prepared. Nothing was removed from this device.', true, r ? [
+        {label:'Download original audio', fn:()=>download(new Blob([r.buf], {type:r.audio.mime || 'application/octet-stream'}), r.audio.name || 'recording.wav')},
+        {label:'Download notes for recovery', fn:()=>download(new Blob([JSON.stringify({format:'song-catcher-recovery-notes',idea:r.idea},null,2)],{type:'application/json'}), safeName(r.idea.title) + ' - recovery notes.json')}
+      ] : undefined);
+      return null;
+    }
+  }
   const listOf = (parts) => parts.flatMap((x, i) => (i ? [',', x] : [x]));
   // A whole Song Catcher file from its parts: head fields, then the lists, then tail fields.
   function catcherFile(head, lib, tail) {
+    for (const list of [lib.songs, lib.setlists, lib.settings]) for (const record of list || []) window.SongLib.boundedRecord(record);
+    if ([lib.items,lib.songs,lib.setlists,lib.files,lib.settings].reduce((n,list)=>n+(list || []).length,0)>window.SongLib.LIMITS.elements) throw new Error('This library has too many records for one backup. Export smaller song copies. Nothing was downloaded.');
     const fields = (o) => Object.entries(o).filter(([, v]) => v !== undefined).map(([k, v]) => ',' + JSON.stringify(k) + ':' + JSON.stringify(v)).join('');
     const out = ['{"format":"song-catcher"' + fields(head) + ',"items":[', ...listOf(lib.items), ']'];
     if (lib.songs) out.push(',"songs":' + JSON.stringify(lib.songs) + ',"setlists":' + JSON.stringify(lib.setlists) + ',"files":[', ...listOf(lib.files), '],"settings":' + JSON.stringify(lib.settings));
     out.push(fields(tail || {}) + '}');
-    return new Blob(out, { type: 'application/json' });
+    const blob = new Blob(out, { type: 'application/json' });
+    if (blob.size > window.SongLib.LIMITS.fileBytes) throw new Error('This library exceeds the 1 GB backup limit. Export smaller song copies. Nothing was downloaded.');
+    return blob;
   }
   const damagedText = 'The recording stored on this device no longer matches the check value it was saved with, so it may be damaged. The copy holds the recording exactly as it is stored now. If you have an earlier Song Catcher copy or backup of this idea, keep it: “Restore a backup or copy” can put the original recording back.';
   async function updateIdeaFields(id, fields) {
@@ -628,7 +662,8 @@
     Object.assign(target, fields);
     await store.put('ideas', target);
   }
-  async function exportCopy() {
+  async function exportCopy() { return protectedExport(exportCopyInner); }
+  async function exportCopyInner() {
     await saveNow();
     const p = await packIdea(cur.idea);
     if (!p.audio) { notice('The original recording for this idea is missing from this device, so a complete copy cannot be made.', true); return; }
@@ -687,7 +722,8 @@
      attachment exactly as it was added, the settings, and any rescued recording held in this page.
      Unfinished recordings (stopped by a crash) are not ideas yet: Song Catcher offers to recover
      them first, and any still left are named in the file and in the message as not included. */
-  async function exportBackup() {
+  async function exportBackup() { return protectedExport(exportBackupInner); }
+  async function exportBackupInner() {
     // A recording that is being made, or whose full copy is held in the red rescue panel (and goes
     // into this backup from there), is not an unfinished recording waiting to be recovered.
     const pending = async () => (await store.all('sessions')).filter((s) => !(recBusy() && s.id === Rec.session) && !rescues.some((r) => r.session === s.id));
@@ -719,7 +755,8 @@
   /* One song with its own recordings and attachments, to keep or to move to another device, or
      (with omitPrivate) to give to someone else without the song's private notes. A copy without
      private notes is not a full copy, so it never counts as the song's safekeeping copy. */
-  async function exportSongCopy(songId, opts) {
+  async function exportSongCopy(songId, opts) { return protectedExport(()=>exportSongCopyInner(songId,opts)); }
+  async function exportSongCopyInner(songId, opts) {
     const omit = !!(opts && opts.omitPrivate);
     const lib = await packLibrary([songId]);
     const song = lib.songs[0];
@@ -822,7 +859,7 @@
     const bad = (why) => ({ ok: false, title: label, why });
     if (!it || typeof it !== 'object' || !it.idea || typeof it.idea !== 'object') return bad('its details are missing');
     const inc = it.idea;
-    try { window.SongLib.boundedRecord(inc); } catch(e) { return bad(e.message); }
+    try { window.SongLib.boundedIdea(inc); } catch(e) { return bad(e.message); }
     if (typeof inc.id !== 'string' || !inc.id) return bad('its identity is missing');
     if (typeof inc.title !== 'string') return bad('its title is missing');
     if (!Array.isArray(inc.notes)) return bad('its notes are missing');
