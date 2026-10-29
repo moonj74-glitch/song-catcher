@@ -1,7 +1,7 @@
 /* Song Catcher — Stage 1 prototype app. No build step, no dependencies. */
 (() => {
   'use strict';
-  const VERSION = '0.6.4';
+  const VERSION = '0.6.5';
   const $ = (s) => document.querySelector(s);
   /* What the other parts of the app (library.js, perform.js) can use and hook into. */
   const core = {
@@ -1345,6 +1345,20 @@
   }
   const octLabel = (v) => v === 0 ? 'as sung' : `${Math.abs(v)} octave${Math.abs(v) > 1 ? 's' : ''} ${v > 0 ? 'higher' : 'lower'}`;
   const STRING_NAMES = ['low E', 'A', 'D', 'G', 'B', 'high E'];
+  const octChoice = (v) => '“' + octLabel(v).replace(/^./, (c) => c.toUpperCase()) + '”';
+  const noteNames = (ms, idx) => { const u = [...new Set(idx.map((i) => SC.midiName(ms[i])))]; return u.slice(0, 5).join(', ') + (u.length > 5 ? ', …' : ''); };
+  const spanWords = (st) => (st >= 12 ? plural(Math.floor(st / 12), 'octave') : '') + (st >= 12 && st % 12 ? ' and ' : '') + (st % 12 ? plural(st % 12, 'semitone') : '');
+  /* Why no one "Guitar plays" setting places every note: the melody's lowest and highest notes and
+     which of them rules out which settings (SC.rangeConflict). Every note is kept either way. */
+  function conflictWords(ms) {
+    const c = SC.rangeConflict(ms), nm = SC.midiName;
+    let s = `No single Guitar plays setting fits this whole melody: it runs from ${nm(c.min)} to ${nm(c.max)}, the guitar reaches ${nm(c.lo)} to ${nm(c.hi)} (open low E string to the ${SC.MAX_FRET}th fret of the high E string), and one setting applies to every note. `;
+    if (c.highAllows < -2) s += `Even at ${octChoice(-2)}, ${nm(c.max)} would be ${nm(c.max - 24)}, above ${nm(c.hi)}.`;
+    else if (c.lowNeeds > 2) s += `Even at ${octChoice(2)}, ${nm(c.min)} would be ${nm(c.min + 24)}, below ${nm(c.lo)}.`;
+    else if (c.tooWide) s += `The melody spans ${spanWords(c.max - c.min)}, more than the ${spanWords(c.hi - c.lo)} the guitar has.`;
+    else s += `At ${octChoice(c.highAllows)}, the highest setting that places ${nm(c.max)}, ${nm(c.min)} would be ${nm(c.min + 12 * c.highAllows)}, below ${nm(c.lo)}; at ${octChoice(c.lowNeeds)}, the lowest setting that places ${nm(c.min)}, ${nm(c.max)} would be ${nm(c.max + 12 * c.lowNeeds)}, above ${nm(c.hi)}.`;
+    return s;
+  }
 
   /* ================= rendering ================= */
   const ROW = touchDevice ? 22 : 15; // taller note rows on touch screens, so fingers can hit them
@@ -1520,13 +1534,34 @@
     if (key === tabKey && tabState && $('#tab').firstChild) { renderTabFocus(); return; }
     tabKey = key;
     const { k, frets } = tabData();
-    const auto = SC.chooseOctaveShift(notes.map((n) => n.midi));
+    const ms = notes.map((n) => n.midi), auto = SC.chooseOctaveShift(ms), fit = SC.octaveOptions(ms);
     const sel = $('#octave');
     const lbl = octLabel;
     sel.innerHTML = '';
     const oa = document.createElement('option'); oa.value = 'auto'; oa.textContent = `Automatic (${lbl(auto)})`; sel.appendChild(oa);
-    for (const v of [0, 1, -1, 2, -2]) { const o = document.createElement('option'); o.value = String(v); o.textContent = lbl(v).replace(/^./, (c) => c.toUpperCase()); sel.appendChild(o); }
+    // Every choice is checked against the whole melody: one that would leave notes without a position
+    // (when another places them) is shown but cannot be chosen.
+    const why = [];
+    for (const v of [0, 1, -1, 2, -2]) {
+      const f = fit.options.find((x) => x.k === v), lost = notes.length - f.placed;
+      const o = document.createElement('option'); o.value = String(v);
+      o.textContent = lbl(v).replace(/^./, (c) => c.toUpperCase()) + (f.available ? '' : ` (${plural(lost, 'note')} would not fit)`);
+      o.disabled = !f.available;
+      sel.appendChild(o);
+      if (!f.available) why.push(`${octChoice(v)}: ${[f.below.length ? noteNames(ms, f.below) + ' would be below the open low E string' : '', f.above.length ? noteNames(ms, f.above) + ` would be above the ${SC.MAX_FRET}th fret` : ''].filter(Boolean).join('; ')}`);
+    }
     sel.value = cur.idea.octaveMode;
+    const ow = $('#octaveWhy');
+    ow.textContent = (fit.all ? '' : conflictWords(ms) + ' ') + (why.length ? `Not available for this melody, because notes would have no guitar position: ${why.join('. ')}.` : '');
+    ow.hidden = !notes.length || !ow.textContent;
+    // A saved setting that leaves notes as ? when another setting would place them: offer the fix.
+    const curOpt = fit.options.find((x) => x.k === k);
+    $('#fitBox').hidden = !notes.length || curOpt.available;
+    if (!curOpt.available) {
+      const to = SC.fitShift(ms, k), lost = notes.length - curOpt.placed;
+      $('#fitSay').textContent = `${octChoice(k)} leaves ${plural(lost, 'note')} (${noteNames(ms, curOpt.below.concat(curOpt.above))}) without a guitar position. ` +
+        (fit.all ? `${octChoice(to)} places every note.` : `${octChoice(to)} places ${fit.best} of ${notes.length}, the most any one setting can.`);
+    }
     const out = frets.filter((p) => !p).length;
     let note = 'Standard tuning (E A D G B E), no capo. ';
     note += k === 0 ? 'The guitar plays the notes at the pitch you sang them. ' : `The guitar plays ${lbl(k)} than you sang, to fit the guitar’s range. `;
@@ -1535,9 +1570,8 @@
       const tr = SC.tabRange(notes.map((n) => n.midi), k), many = tr.out.length > 1;
       const names = [...new Set(tr.out.map((i) => SC.midiName(notes[i].midi)))];
       note += `${tr.out.length} note${many ? 's' : ''} (${names.slice(0, 8).join(', ')}${names.length > 8 ? ', …' : ''}) ${many ? 'are' : 'is'} shown as ?, with the pitch the guitar would need underneath: at this octave setting (${lbl(k)}) the tab reaches sung notes from ${SC.midiName(tr.low)} to ${SC.midiName(tr.high)}, from the open low E string to the ${SC.MAX_FRET}th fret of the high E string. ${many ? 'These notes are' : 'This note is'} kept exactly as found: ${many ? 'they play' : 'it plays'}, ${many ? 'export' : 'exports'} to MIDI and ${many ? 'stay' : 'stays'} in the note grid. `;
-      note += tr.others.length
-        ? `Choosing “${lbl(tr.others[0]).replace(/^./, (c) => c.toUpperCase())}” under Guitar plays would place ${many ? 'them' : 'it'} (other notes may then fall out of range). `
-        : `No octave setting places ${many ? 'them all' : 'it'}: standard tuning within ${SC.MAX_FRET} frets cannot reach ${many ? 'them' : 'it'} even two octaves away. `;
+      note += !curOpt.available ? `“Fit melody to guitar” above chooses a setting that places ${fit.all ? 'every note' : 'as many as possible'}. `
+        : fit.all ? '' : `No one setting places every note (see above). `;
     }
     note += 'Fingerings are suggestions that keep your hand moving as little as possible.';
     $('#tabNote').textContent = notes.length ? note : '';
@@ -1999,7 +2033,25 @@
     $('#pStop').onclick = stopPlayback;
     $('#showLine').onchange = () => renderAll();
     $('#zoom').oninput = (e) => { cur.idea.view.zoom = +e.target.value; renderAll(); changed(); };
-    $('#octave').onchange = (e) => { cur.idea.octaveMode = e.target.value; renderTab(); changed(); };
+    $('#octave').onchange = (e) => {
+      const v = e.target.value, ms = cur.idea.notes.map((n) => n.midi);
+      const f = v === 'auto' ? null : SC.octaveOptions(ms).options.find((o) => o.k === +v);
+      if (f && !f.available) { // (only if a browser lets a disabled choice through)
+        e.target.value = cur.idea.octaveMode;
+        notice(`${octChoice(+v)} would leave ${plural(ms.length - f.placed, 'note')} without a guitar position, so the tab was not changed.`);
+        return;
+      }
+      cur.idea.octaveMode = v; renderTab(); changed();
+    };
+    $('#btnFit').onclick = () => {
+      // one setting for the whole melody, checked before it is applied; the notes themselves never change
+      const ms = cur.idea.notes.map((n) => n.midi), r = SC.octaveOptions(ms), to = SC.fitShift(ms, octaveShift());
+      const f = r.options.find((o) => o.k === to);
+      if (!f || !f.available) { notice('No setting could be found that places more notes; nothing was changed.'); return; }
+      cur.idea.octaveMode = String(to); renderTab(); changed();
+      notice(r.all ? `Guitar plays is now ${octChoice(to)}: all ${ms.length} notes have a guitar position.`
+        : `Guitar plays is now ${octChoice(to)}: ${f.placed} of ${ms.length} notes have a guitar position, the most any one setting allows. The rest stay ?, and the tab says why.`);
+    };
     $('#spacing').onchange = (e) => { cur.idea.spacing = e.target.value; renderTab(); changed(); };
     $('#sens').onchange = (e) => { cur.idea.sensitivity = +e.target.value; changed(); };
     $('#btnReanalyze').onclick = () => analyze('keep');

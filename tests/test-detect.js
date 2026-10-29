@@ -70,6 +70,29 @@ async function check(label, x, expect, extra) {
     }
     ok(same === n && sameAuto === n, `In ${n} random melodies that fit within 15 frets, the fingering is unchanged in ${same} and the automatic octave in ${sameAuto}: higher frets are used only when needed`);
   }
+  // v0.6.5: the number of notes placed comes first, absolutely (GPT's reproduction of a v0.6.4 defect)
+  const six = [40, 80, 81, 82, 83, 84]; // E2 G#5 A5 A#5 B5 C6: all six have positions as sung
+  ok(SC.chooseOctaveShift(six) === 0 && at(six) === 'E0 e16 e17 e18 e19 e20',
+    `E2 G#5 A5 A#5 B5 C6: Automatic keeps them as sung with six positions (${at(six)}); v0.6.4 chose two octaves lower and lost E2`);
+  {
+    let seed = 3, lost = 0, n = 0;
+    const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+    for (let t = 0; t < 20000; t++) {
+      const len = 1 + Math.floor(rnd() * 24), lo = 28 + Math.floor(rnd() * 80), span = Math.floor(rnd() * 40);
+      const mel = Array.from({ length: len }, () => Math.min(108, lo + Math.floor(rnd() * (span + 1))));
+      n++;
+      const k = SC.chooseOctaveShift(mel), placed = SC.fingerTab(mel.map((m) => m + 12 * k)).filter(Boolean).length;
+      if (placed !== SC.octaveOptions(mel).best) lost++;
+    }
+    ok(lost === 0, `In ${n} random melodies (E1 to C8, 1 to 24 notes), Automatic always places as many notes as the best setting can (${lost} lost one)`);
+  }
+  const mary = [64, 62, 60, 62, 64, 64], mo = SC.octaveOptions(mary);
+  ok(mo.all && mo.options.filter((o) => !o.available).map((o) => o.k).join() === '-2' && mo.options.find((o) => o.k === -2).below.join() === '1,2,3' &&
+    SC.fitShift(mary, -2) === -1 && SC.fitShift(mary, 2) === 2 && SC.fitShift(mary, 0) === 0,
+    'Every setting is judged against the whole melody: for E4 D4 C4 D4 E4 E4 only two octaves lower loses notes (D4 C4 D4), and fitting from there picks the nearest setting that places all of them');
+  const wide = SC.rangeConflict([40, 96]), ends = SC.rangeConflict([60, 104]), wo = SC.octaveOptions([40, 96, 64]);
+  ok(wide.tooWide && !wo.all && wo.best === 2 && ends.lowNeeds === -1 && ends.highAllows === -2 && !ends.tooWide && !SC.octaveOptions([60, 104]).all,
+    'When no one setting fits: E2 to C7 is wider than the guitar; C4 to G#7 fits its span, but C4 needs a setting no lower than one octave down and G#7 one no higher than two octaves down');
   const whistle = [96, 98, 100, 101, 103, 104]; // C7 D7 E7 F7 G7 G#7
   const w2 = SC.tabRange(whistle, -2);
   ok(w2.out.length === 0 && SC.midiName(w2.high) === 'E8' && SC.fingerTab(whistle.map((m) => m - 24)).every(Boolean) && SC.chooseOctaveShift(whistle) === -2,

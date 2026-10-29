@@ -318,14 +318,14 @@ const errorsOk = (p, where) => ok(p.errors.length === 0, `No script errors (${wh
   await p.waitForTimeout(600);
   ok(!/could not play/.test(await noticeText(p)) && await p.evaluate(() => !document.querySelector('#notice').textContent.includes('AbortError')), 'Switching play buttons quickly gives no false "could not play" message');
   await p.evaluate(() => SongCatcher.stopPlayback());
-  // A whistled G#7: detected and kept; as sung it is beyond the guitar, and the tab says so and names the
-  // setting that places it (two octaves lower, since v0.6.4's 24-fret range)
+  // A whistled G#7 in a melody that starts at C4: kept; no one Guitar plays setting places both ends
+  // (G#7 needs two octaves lower, C4 then falls below E2), and the tab and the control say so
   await p.evaluate(() => { SongCatcher.cur.idea.notes[0].midi = 104; });
   await p.selectOption('#octave', '0'); // as sung: the rest of this melody fits, only the G#7 does not
-  const tabNote = await p.textContent('#tabNote');
+  const tabNote = await p.textContent('#tabNote'), octaveWhy = await p.textContent('#octaveWhy');
   const kept = await p.evaluate(() => ({ midi: SongCatcher.cur.idea.notes[0].midi, mode: SongCatcher.cur.idea.octaveMode }));
-  ok(/G#7\) is shown as \?/.test(tabNote) && /kept exactly as found/.test(tabNote) && /Choosing “2 octaves lower” under Guitar plays would place it/.test(tabNote) && kept.midi === 104 && kept.mode === '0',
-    'A note the guitar cannot reach is named on the tab with the reason and the setting that would place it; its pitch is kept and the octave setting stays the one chosen: "' + tabNote.slice(0, 160) + '…"');
+  ok(/G#7\) is shown as \?/.test(tabNote) && /kept exactly as found/.test(tabNote) && /No one setting places every note/.test(tabNote) && /At “2 octaves lower”, the highest setting that places G#7, C4 would be C2, below E2/.test(octaveWhy) && kept.midi === 104 && kept.mode === '0',
+    'A note the guitar cannot reach in this melody is named on the tab, the range conflict is spelled out beside the control, its pitch is kept and the octave setting stays the one chosen: "' + tabNote.slice(0, 160) + '…"');
   errorsOk(p, 'editor');
   await context.close();
 

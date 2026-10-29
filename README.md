@@ -4,7 +4,7 @@ Hum it. See it. Play it. Keep it.
 
 Sing, hum or whistle a melody into your phone or computer, or import a voice memo. Song Catcher finds the notes, lets you fix them, and shows where to play them on guitar. It also keeps your songs together: lyrics and chords, versions, arrangements (key, capo, tuning, harmonica), recordings, attachments and history; setlists frozen for a show; a full-screen performance mode; and a guitar tuner. Everything runs in your browser, and your recordings and lyrics stay on your device.
 
-**Version:** 0.6.4 (release candidate: capture, song library, performance mode and tuner; not yet tested on a real iPhone)
+**Version:** 0.6.5 (release candidate: capture, song library, performance mode and tuner; not yet tested on a real iPhone)
 
 ## Put it online (Netlify)
 
@@ -17,6 +17,10 @@ To try it on a PC without Netlify, open `song-catcher/index.html` in Chrome or E
 ## For Claude Code
 
 Read `CLAUDE.md` first. It has the current status, the rules the code must keep, how to run the tests, and how to deliver a new version.
+
+## Changes in v0.6.5
+
+Guitar tab fix, second part. Automatic now always places as many notes as any setting can: a melody that fits as sung is never shifted into question marks to reach easier frets (v0.6.4 could do that, for example E2 G#5 A5 A#5 B5 C6). Each "Guitar plays" choice is checked against the whole melody: a choice that would leave notes without a position is greyed out, says how many notes would not fit, and the line beside the control says which notes and why. A setting saved earlier that leaves notes as ? shows "Fit melody to guitar", which applies the nearest setting that places every note and updates the dropdown, tab and fretboard together. When no single setting can place every note, the app says which notes conflict and why, keeps every note, and never claims a complete fit. Guitar plays never changes the recording, the corrected notes or their timing; a note's own Octave buttons still correct the note, with Undo and Redo as before.
 
 ## Changes in v0.6.4
 

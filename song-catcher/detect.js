@@ -647,22 +647,61 @@
     const fits = (sh) => midi + 12 * sh >= low && midi + 12 * sh <= high;
     return { target, low, high, playable: fits(k), below: target < low, above: target > high, settings: SC.settingsNear(k).filter(fits) };
   };
-  /* The automatic octave setting: the one that places the most notes, then the lowest positions;
-     notes that only fit above COMFORT_FRET count against a setting. */
+  /* How every octave setting fits the WHOLE melody: how many notes it places, and which notes would
+     fall below the open low string or above the last fret. A setting is "available" when it places
+     as many notes as the best setting does, so choosing it can never turn playable notes into ?.
+     all: some setting places every note. */
+  SC.octaveOptions = function (midis, tuning, maxFret) {
+    tuning = tuning || SC.STANDARD_TUNING; maxFret = maxFret == null ? SC.MAX_FRET : maxFret;
+    const lo = Math.min.apply(null, tuning), hi = Math.max.apply(null, tuning) + maxFret;
+    const options = [0, 1, -1, 2, -2].map((k) => {
+      const below = [], above = [];
+      midis.forEach((m, i) => { const t = m + 12 * k; if (t < lo) below.push(i); else if (t > hi) above.push(i); });
+      return { k, placed: midis.length - below.length - above.length, below, above };
+    });
+    const best = Math.max.apply(null, options.map((o) => o.placed));
+    options.forEach((o) => { o.available = o.placed === best; });
+    return { options, best, all: best === midis.length, lo, hi };
+  };
+  /* Why no one setting fits every note (only meaningful when octaveOptions(...).all is false): the
+     melody's lowest and highest notes, and which of them blocks which settings. lowNeeds: the lowest
+     setting that places the lowest note; highAllows: the highest setting that places the highest note.
+     tooWide: the melody spans more than the guitar's whole range. */
+  SC.rangeConflict = function (midis, tuning, maxFret) {
+    tuning = tuning || SC.STANDARD_TUNING; maxFret = maxFret == null ? SC.MAX_FRET : maxFret;
+    const lo = Math.min.apply(null, tuning), hi = Math.max.apply(null, tuning) + maxFret;
+    const min = Math.min.apply(null, midis), max = Math.max.apply(null, midis);
+    return { min, max, lo, hi, lowNeeds: Math.ceil((lo - min) / 12), highAllows: Math.floor((hi - max) / 12), tooWide: max - min > hi - lo };
+  };
+  /* The automatic octave setting. The number of notes placed comes first, absolutely: a setting that
+     places every note always beats one that loses any. Only between settings that place the same
+     number does comfort count: fewer notes that need frets above COMFORT_FRET, then low positions
+     and a small shift. (Among settings that fit within 15 frets this is exactly the choice made
+     before v0.6.4.) */
   SC.chooseOctaveShift = function (midis, tuning, maxFret) {
     tuning = tuning || SC.STANDARD_TUNING; maxFret = maxFret == null ? SC.MAX_FRET : maxFret;
     if (!midis.length) return 0;
-    let best = 0, bestScore = -Infinity;
+    let best = 0, bestKey = null;
     for (const k of [0, 1, -1, 2, -2]) {
       let inRange = 0, fretSum = 0, high = 0;
       for (const m of midis) {
         const ps = SC.positions(m + 12 * k, tuning, maxFret);
         if (ps.length) { inRange++; const f = Math.min.apply(null, ps.map((p) => p.f)); fretSum += f; if (f > SC.COMFORT_FRET) high++; }
       }
-      const score = inRange * 10 - (inRange ? (fretSum / inRange) * 0.3 : 0) - Math.abs(k) - 3 * high;
-      if (score > bestScore) { bestScore = score; best = k; }
+      const key = [inRange, -high, -((inRange ? (fretSum / inRange) * 0.3 : 0) + Math.abs(k))];
+      const better = !bestKey || key[0] > bestKey[0] || (key[0] === bestKey[0] && (key[1] > bestKey[1] || (key[1] === bestKey[1] && key[2] > bestKey[2])));
+      if (better) { bestKey = key; best = k; }
     }
     return best;
+  };
+  /* The setting "Fit melody to guitar" applies when the chosen one leaves notes as ? that another
+     setting could place: the available setting nearest to the current one (ties: the automatic
+     choice). Returns k itself when it is already available. */
+  SC.fitShift = function (midis, k, tuning, maxFret) {
+    const r = SC.octaveOptions(midis, tuning, maxFret), auto = SC.chooseOctaveShift(midis, tuning, maxFret);
+    const av = r.options.filter((o) => o.available).map((o) => o.k);
+    if (av.includes(k)) return k;
+    return av.sort((a, b) => Math.abs(a - k) - Math.abs(b - k) || (b === auto) - (a === auto))[0];
   };
 
   /* Chooses a playable string/fret for each note, keeping hand movement small. A position above
