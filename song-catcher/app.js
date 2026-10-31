@@ -1162,6 +1162,22 @@
     if (core.tabs[tab]) { await core.tabs[tab](arg); return true; }
     return false;
   }
+  // The shape of a melody, as a small picture: each note a bar at its time and pitch
+  function melodySketch(notes, dur) {
+    const w = 84, h = 30;
+    if (!notes || !notes.length) return `<svg class="sketch empty" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" aria-hidden="true"><line x1="4" y1="${h / 2}" x2="${w - 4}" y2="${h / 2}"/></svg>`;
+    const lo = Math.min.apply(null, notes.map((n) => n.midi)), hi = Math.max.apply(null, notes.map((n) => n.midi));
+    const t0 = notes[0].start, span = Math.max(0.5, (dur || notes[notes.length - 1].end) - t0), n = notes.length > 400 ? notes.filter((_, k) => k % Math.ceil(notes.length / 400) === 0) : notes;
+    let s = '';
+    for (const x of n) s += `<rect x="${(2 + (x.start - t0) / span * (w - 4)).toFixed(1)}" y="${(h - 5 - (x.midi - lo) / Math.max(1, hi - lo) * (h - 10)).toFixed(1)}" width="${Math.max(1.5, (x.end - x.start) / span * (w - 4)).toFixed(1)}" height="3" rx="1.5"/>`;
+    return `<svg class="sketch" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" aria-hidden="true">${s}</svg>`;
+  }
+  function filterIdeas() {
+    const q = $('#ideaSearch').value.trim().toLowerCase();
+    let shown = 0;
+    for (const li of document.querySelectorAll('#ideaList li')) { const hit = !q || li.textContent.toLowerCase().includes(q); li.hidden = !hit; if (hit) shown++; }
+    $('#ideaNone').hidden = !q || shown > 0;
+  }
   async function renderHome() {
     const ideas = (await store.all('ideas')).sort((a, b) => b.lastOpenedAt - a.lastOpenedAt);
     let withAudio = null;
@@ -1175,6 +1191,7 @@
     for (const i of ideas) {
       const li = document.createElement('li');
       const b = document.createElement('button'); b.className = 'open';
+      b.insertAdjacentHTML('beforeend', melodySketch(i.notes, i.duration)); // a small picture of the melody's shape
       const t = document.createElement('span'); t.className = 't'; t.textContent = i.title;
       const m = document.createElement('span'); m.className = 'm';
       m.textContent = `${fmtDate(i.createdAt)} · ${fmtClock(i.duration)} · ${i.notes.length} note${i.notes.length === 1 ? '' : 's'}`;
@@ -1186,6 +1203,8 @@
       b.append(t, m); b.onclick = () => openIdea(i.id);
       li.appendChild(b); list.appendChild(li);
     }
+    $('#ideaSearch').hidden = ideas.length <= 6; // a search box once the list is long
+    filterIdeas();
     const r = $('#resume');
     if (ideas.length) {
       r.hidden = false; r.innerHTML = '';
@@ -2174,6 +2193,7 @@
       renderTab(); changed();
     };
     $('#gTuning').onchange = setGuitar; $('#gCapo').onchange = setGuitar;
+    $('#ideaSearch').oninput = filterIdeas;
     $('#chKey').onchange = chordChange('key'); $('#chBeats').onchange = chordChange('beats'); $('#chPer').onchange = chordChange('per');
     $('#chStyle').onchange = chordChange('style'); $('#chBpm').onchange = chordChange('bpm');
     $('#chPlayNotes').onclick = () => startPlayback('notes', { chords: chordResult().segments });

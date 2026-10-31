@@ -151,7 +151,7 @@
       const who = s.authorship === 'cover' ? (s.artist || (s.songwriters[0] && s.songwriters[0].name) || 'cover') : (s.songwriters.map((w) => w.name).join(', ') || L.AUTHORSHIP[s.authorship]);
       const st = songStatus(s);
       const meta = [L.AUTHORSHIP[s.authorship], who !== L.AUTHORSHIP[s.authorship] ? who : '', a && a.key ? 'key ' + a.key + (a.capo ? ', capo ' + a.capo : '') : '', L.READINESS[s.readiness], s.durationSec ? L.fmtDuration(s.durationSec) : '', where && where !== 'title' ? 'found in ' + where : ''].filter(Boolean).join(' · ');
-      list.appendChild(el('li', {}, el('button', { class: 'open', 'data-song': s.id, onclick: () => openSong(s.id) },
+      list.appendChild(el('li', { class: 'ready-' + s.readiness }, el('button', { class: 'open', 'data-song': s.id, 'data-initial': (String(s.title).trim()[0] || '♪').toUpperCase(), onclick: () => openSong(s.id) },
         el('span', { class: 't' }, s.title), el('span', { class: 'm' }, meta, el('span', { class: 'badge' + (st.ok ? ' ok' : '') }, st.short)))));
     }
     if (results.length > 500) list.appendChild(el('li', { class: 'muted small' }, `…and ${results.length - 500} more. Search to narrow the list.`));

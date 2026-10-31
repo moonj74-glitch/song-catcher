@@ -449,7 +449,7 @@
     const note = $('#tNote'), cents = $('#tCents'), hint = $('#tHint'), needle = $('#tNeedle'), disp = $('#tDisplay');
     disp.classList.toggle('in-tune', !!(s && s.inTune));
     if (!s) {
-      note.textContent = '–'; cents.textContent = ''; needle.style.left = '50%'; needle.classList.add('idle');
+      note.textContent = '–'; cents.textContent = ''; needle.style.transform = 'rotate(0deg)'; needle.classList.add('idle');
       hint.textContent = listening || tun.on ? 'Play one string.' : 'Tap Start and play one string.';
       return;
     }
@@ -457,7 +457,8 @@
     note.textContent = s.name; note.appendChild(el('sub', {}, String(s.octave)));
     const c = Math.round(s.cents);
     cents.textContent = (c > 0 ? '+' : c < 0 ? '−' : '±') + Math.abs(c) + ' cents';
-    needle.style.left = (50 + Math.max(-50, Math.min(50, s.cents)) / 50 * 50) + '%';
+    needle.style.transform = `rotate(${(Math.max(-50, Math.min(50, s.cents)) * 1.2).toFixed(1)}deg)`; // ±50 cents across the arc
+    needle.classList.toggle('in', !!s.inTune);
     hint.textContent = s.inTune ? 'In tune' : Math.abs(s.cents) > 150 && tun.target != null ? (s.cents > 0 ? 'Much too high: tune down (or is it another string?)' : 'Much too low: tune up (or is it another string?)') : s.direction === 'tune up' ? 'Too low: tune up' : 'Too high: tune down';
     if (s.faint) hint.textContent += ' · sound is fading, pluck again';
     if (s.octaveFolded) hint.textContent += ' · heard an octave away; the cents are still right';
@@ -474,20 +475,32 @@
     C.audioSession('playback');
     const c = C.ctx(); c.resume().catch(() => {});
     met.on = true; met.beat = 0; met.next = c.currentTime + 0.1;
-    const beats = +$('#mBeats').value;
+    const beats = +$('#mBeats').value, sub = Math.max(1, +$('#mSub').value || 1);
+    // a light for each beat of the bar (the accented one stands out), lit as its click sounds
+    const lights = $('#mLights'); lights.innerHTML = '';
+    for (let i = 0; i < (beats || 1); i++) lights.appendChild(el('span', { class: 'met-light' + (beats && i === 0 ? ' accent' : '') }));
+    met.tick = 0;
     met.timer = setInterval(() => {
       while (met.next < c.currentTime + 0.12) {
-        const accent = beats && met.beat % beats === 0;
+        const onBeat = met.tick % sub === 0, accent = onBeat && beats && met.beat % beats === 0;
         const o = c.createOscillator(), g = c.createGain();
-        o.frequency.value = accent ? 1600 : 1000;
-        g.gain.setValueAtTime(0.0001, met.next); g.gain.exponentialRampToValueAtTime(accent ? 0.5 : 0.3, met.next + 0.002); g.gain.exponentialRampToValueAtTime(0.0001, met.next + 0.05);
+        o.frequency.value = accent ? 1600 : onBeat ? 1000 : 760;
+        const peak = accent ? 0.5 : onBeat ? 0.3 : 0.12;
+        g.gain.setValueAtTime(0.0001, met.next); g.gain.exponentialRampToValueAtTime(peak, met.next + 0.002); g.gain.exponentialRampToValueAtTime(0.0001, met.next + 0.05);
         o.connect(g); g.connect(c.destination); o.start(met.next); o.stop(met.next + 0.06);
-        met.next += 60 / bpm; met.beat++;
+        if (onBeat) {
+          const n = beats ? met.beat % beats : 0, wait = Math.max(0, (met.next - c.currentTime) * 1000);
+          setTimeout(() => { if (!met.on) return; lights.querySelectorAll('.met-light').forEach((x, k) => x.classList.toggle('lit', k === n)); }, wait);
+          met.beat++;
+        }
+        met.next += 60 / bpm / sub; met.tick++;
       }
     }, 25);
-    $('#mInfo').textContent = `${bpm} beats per minute.`;
+    $('#mInfo').textContent = `${bpm} beats per minute${sub > 1 ? (sub === 2 ? ', with eighth notes' : ', with triplets') : ''} · ${tempoWord(bpm)}.`;
   }
-  function stopMetronome() { clearInterval(met.timer); met.timer = 0; met.on = false; }
+  // the usual Italian name for a tempo, as printed on sheet music
+  const tempoWord = (b) => (b < 60 ? 'largo (slow)' : b < 76 ? 'adagio (slow)' : b < 108 ? 'andante to moderato (walking pace)' : b < 120 ? 'moderato' : b < 156 ? 'allegro (lively)' : 'presto (fast)');
+  function stopMetronome() { clearInterval(met.timer); met.timer = 0; met.on = false; document.querySelectorAll('#mLights .met-light').forEach((x) => x.classList.remove('lit')); }
 
   /* ================= wiring ================= */
   C.onWire.push(() => {
