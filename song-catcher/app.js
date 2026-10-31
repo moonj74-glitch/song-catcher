@@ -556,9 +556,16 @@
   const KEY_SCHEMA = 3;
   function contentKey(idea, audioCrc) {
     const a = audioCrc != null ? audioCrc : idea.audioCrc;
+    const gt = guitarKey(idea);
     const body = JSON.stringify([idea.title, String(idea.octaveMode == null ? 'auto' : idea.octaveMode),
-      (idea.notes || []).map((n) => [n.start, n.end, n.midi, !!n.edited, SC.protectedSpan(n)]), idea.cleared || []]);
+      (idea.notes || []).map((n) => [n.start, n.end, n.midi, !!n.edited, SC.protectedSpan(n)]), idea.cleared || []].concat(gt ? [gt] : []));
     return 'k3-' + ((a >>> 0) || 0).toString(16) + '-' + SC.crc32(new TextEncoder().encode(body)).toString(16);
+  }
+  // The guitar the tab is for (since v0.7.0): absent, or standard tuning with no capo, leaves the
+  // fingerprint exactly as before, so existing checked copies stay checked.
+  function guitarKey(idea) {
+    const g = idea.guitar;
+    return g && ((g.tuning && g.tuning !== 'standard') || +g.capo) ? [g.tuning || 'standard', +g.capo || 0] : null;
   }
   // The version 0.2.0 fingerprint, used only to carry existing "checked" marks across the upgrade.
   function contentKeyV2(idea) {
@@ -822,6 +829,8 @@
     if (inc.octaveMode == null) inc.octaveMode = 'auto';
     if (!OCTAVE_MODES.includes(String(inc.octaveMode))) return bad('its guitar octave setting is damaged');
     inc.octaveMode = String(inc.octaveMode);
+    if (inc.guitar != null && (typeof inc.guitar !== 'object' || (inc.guitar.tuning != null && !window.SongLib.TUNINGS[inc.guitar.tuning]) ||
+      (inc.guitar.capo != null && !(Number.isInteger(inc.guitar.capo) && inc.guitar.capo >= 0 && inc.guitar.capo <= 11)))) return bad('its guitar tuning or capo setting is damaged');
     SC.ensureSpans(inc.notes); // copies made by version 0.1.0 have no spans; give them the same ones a migrated library gets
     if (inc.cleared != null && (!Array.isArray(inc.cleared) || inc.cleared.some((c) => !Array.isArray(c) || c.length !== 2 || !Number.isFinite(c[0]) || !Number.isFinite(c[1])))) return bad('its record of deleted notes is damaged');
     if (!it.audio || typeof it.audio !== 'object' || typeof it.audio.data !== 'string' || !it.audio.data) return bad('its original recording is missing from the file');
@@ -1333,26 +1342,33 @@
   }
 
   /* ================= derived guitar data ================= */
+  // The guitar this idea's tab is for: a tuning from the song library's list and a capo (since v0.7.0)
+  function guitar(idea) {
+    const gi = (idea || cur.idea).guitar || {}, id = window.SongLib.TUNINGS[gi.tuning] ? gi.tuning : 'standard', t = window.SongLib.TUNINGS[id];
+    return Object.assign(SC.guitarSetup(t.strings, gi.capo), { id, label: id === 'standard' ? 'Standard tuning (E A D G B E)' : t.label, flats: id === 'halfDown' });
+  }
+  const isPlain = (g) => g.id === 'standard' && !g.capo;
   function octaveShift() {
-    const ms = cur.idea.notes.map((n) => n.midi);
-    const auto = SC.chooseOctaveShift(ms);
+    const ms = cur.idea.notes.map((n) => n.midi), g = guitar();
+    const auto = SC.chooseOctaveShift(ms, g.tuning, g.maxFret, g.comfort);
     return cur.idea.octaveMode === 'auto' ? auto : +cur.idea.octaveMode;
   }
   function tabData() {
-    const k = octaveShift();
+    const k = octaveShift(), g = guitar();
     const notes = cur.idea.notes;
-    return { k, frets: SC.fingerTab(notes.map((n) => n.midi + 12 * k)) };
+    return { k, g, frets: SC.fingerTab(notes.map((n) => n.midi + 12 * k), g.tuning, g.maxFret, g.comfort) };
   }
   const octLabel = (v) => v === 0 ? 'as sung' : `${Math.abs(v)} octave${Math.abs(v) > 1 ? 's' : ''} ${v > 0 ? 'higher' : 'lower'}`;
-  const STRING_NAMES = ['low E', 'A', 'D', 'G', 'B', 'high E'];
+  // "low E", "A", ... "high E" in standard tuning; the names follow the tuning
+  const stringName = (g, s) => { const n = SC.stringLabels(g.open, g.flats)[s].replace(/^./, (c) => c.toUpperCase()); return s === 0 ? 'low ' + n : s === g.open.length - 1 ? 'high ' + n : n; };
   const octChoice = (v) => '“' + octLabel(v).replace(/^./, (c) => c.toUpperCase()) + '”';
   const noteNames = (ms, idx) => { const u = [...new Set(idx.map((i) => SC.midiName(ms[i])))]; return u.slice(0, 5).join(', ') + (u.length > 5 ? ', …' : ''); };
   const spanWords = (st) => (st >= 12 ? plural(Math.floor(st / 12), 'octave') : '') + (st >= 12 && st % 12 ? ' and ' : '') + (st % 12 ? plural(st % 12, 'semitone') : '');
   /* Why no one "Guitar plays" setting places every note: the melody's lowest and highest notes and
      which of them rules out which settings (SC.rangeConflict). Every note is kept either way. */
   function conflictWords(ms) {
-    const c = SC.rangeConflict(ms), nm = SC.midiName;
-    let s = `No single Guitar plays setting fits this whole melody: it runs from ${nm(c.min)} to ${nm(c.max)}, the guitar reaches ${nm(c.lo)} to ${nm(c.hi)} (open low E string to the ${SC.MAX_FRET}th fret of the high E string), and one setting applies to every note. `;
+    const g = guitar(), c = SC.rangeConflict(ms, g.tuning, g.maxFret), nm = SC.midiName;
+    let s = `No single Guitar plays setting fits this whole melody: it runs from ${nm(c.min)} to ${nm(c.max)}, the guitar reaches ${nm(c.lo)} to ${nm(c.hi)} (${SC.lowEnd(g, g.flats)} to ${SC.highEnd(g, g.flats)}), and one setting applies to every note. `;
     if (c.highAllows < -2) s += `Even at ${octChoice(-2)}, ${nm(c.max)} would be ${nm(c.max - 24)}, above ${nm(c.hi)}.`;
     else if (c.lowNeeds > 2) s += `Even at ${octChoice(2)}, ${nm(c.min)} would be ${nm(c.min + 24)}, below ${nm(c.lo)}.`;
     else if (c.tooWide) s += `The melody spans ${spanWords(c.max - c.min)}, more than the ${spanWords(c.hi - c.lo)} the guitar has.`;
@@ -1529,12 +1545,14 @@
   let tabKey = '', tabState = null;
   function renderTab() {
     const notes = cur.idea.notes;
-    const key = [cur.idea.id, cur.idea.octaveMode, cur.idea.spacing, cur.idea.spacing === 'even' ? '' : zoom(), css('--ink'), css('--accent'),
+    const g = guitar();
+    const key = [cur.idea.id, cur.idea.octaveMode, g.id, g.capo, cur.idea.spacing, cur.idea.spacing === 'even' ? '' : zoom(), css('--ink'), css('--accent'),
       notes.map((n) => n.id + ':' + n.start + ':' + n.end + ':' + n.midi).join(',')].join('|');
     if (key === tabKey && tabState && $('#tab').firstChild) { renderTabFocus(); return; }
     tabKey = key;
     const { k, frets } = tabData();
-    const ms = notes.map((n) => n.midi), auto = SC.chooseOctaveShift(ms), fit = SC.octaveOptions(ms);
+    const ms = notes.map((n) => n.midi), auto = SC.chooseOctaveShift(ms, g.tuning, g.maxFret, g.comfort), fit = SC.octaveOptions(ms, g.tuning, g.maxFret);
+    $('#gTuning').value = g.id; $('#gCapo').value = String(g.capo);
     const sel = $('#octave');
     const lbl = octLabel;
     sel.innerHTML = '';
@@ -1548,7 +1566,7 @@
       o.textContent = lbl(v).replace(/^./, (c) => c.toUpperCase()) + (f.available ? '' : ` (${plural(lost, 'note')} would not fit)`);
       o.disabled = !f.available;
       sel.appendChild(o);
-      if (!f.available) why.push(`${octChoice(v)}: ${[f.below.length ? noteNames(ms, f.below) + ' would be below the open low E string' : '', f.above.length ? noteNames(ms, f.above) + ` would be above the ${SC.MAX_FRET}th fret` : ''].filter(Boolean).join('; ')}`);
+      if (!f.available) why.push(`${octChoice(v)}: ${[f.below.length ? noteNames(ms, f.below) + ' would be below ' + SC.lowEnd(g, g.flats) : '', f.above.length ? noteNames(ms, f.above) + ` would be above the ${SC.MAX_FRET}th fret` : ''].filter(Boolean).join('; ')}`);
     }
     sel.value = cur.idea.octaveMode;
     const ow = $('#octaveWhy');
@@ -1558,18 +1576,18 @@
     const curOpt = fit.options.find((x) => x.k === k);
     $('#fitBox').hidden = !notes.length || curOpt.available;
     if (!curOpt.available) {
-      const to = SC.fitShift(ms, k), lost = notes.length - curOpt.placed;
+      const to = SC.fitShift(ms, k, g.tuning, g.maxFret, g.comfort), lost = notes.length - curOpt.placed;
       $('#fitSay').textContent = `${octChoice(k)} leaves ${plural(lost, 'note')} (${noteNames(ms, curOpt.below.concat(curOpt.above))}) without a guitar position. ` +
         (fit.all ? `${octChoice(to)} places every note.` : `${octChoice(to)} places ${fit.best} of ${notes.length}, the most any one setting can.`);
     }
     const out = frets.filter((p) => !p).length;
-    let note = 'Standard tuning (E A D G B E), no capo. ';
+    let note = `${g.label}, ${g.capo ? `capo ${g.capo} (tab frets count from the capo)` : 'no capo'}. `;
     note += k === 0 ? 'The guitar plays the notes at the pitch you sang them. ' : `The guitar plays ${lbl(k)} than you sang, to fit the guitar’s range. `;
     if (out) {
       // Why a note shows as ?, which notes, and what the user could do: nothing is changed for them.
-      const tr = SC.tabRange(notes.map((n) => n.midi), k), many = tr.out.length > 1;
+      const tr = SC.tabRange(notes.map((n) => n.midi), k, g.tuning, g.maxFret), many = tr.out.length > 1;
       const names = [...new Set(tr.out.map((i) => SC.midiName(notes[i].midi)))];
-      note += `${tr.out.length} note${many ? 's' : ''} (${names.slice(0, 8).join(', ')}${names.length > 8 ? ', …' : ''}) ${many ? 'are' : 'is'} shown as ?, with the pitch the guitar would need underneath: at this octave setting (${lbl(k)}) the tab reaches sung notes from ${SC.midiName(tr.low)} to ${SC.midiName(tr.high)}, from the open low E string to the ${SC.MAX_FRET}th fret of the high E string. ${many ? 'These notes are' : 'This note is'} kept exactly as found: ${many ? 'they play' : 'it plays'}, ${many ? 'export' : 'exports'} to MIDI and ${many ? 'stay' : 'stays'} in the note grid. `;
+      note += `${tr.out.length} note${many ? 's' : ''} (${names.slice(0, 8).join(', ')}${names.length > 8 ? ', …' : ''}) ${many ? 'are' : 'is'} shown as ?, with the pitch the guitar would need underneath: at this octave setting (${lbl(k)}) the tab reaches sung notes from ${SC.midiName(tr.low)} to ${SC.midiName(tr.high)}, from ${SC.lowEnd(g, g.flats)} to ${SC.highEnd(g, g.flats)}. ${many ? 'These notes are' : 'This note is'} kept exactly as found: ${many ? 'they play' : 'it plays'}, ${many ? 'export' : 'exports'} to MIDI and ${many ? 'stay' : 'stays'} in the note grid. `;
       note += !curOpt.available ? `“Fit melody to guitar” above chooses a setting that places ${fit.all ? 'every note' : 'as many as possible'}. `
         : fit.all ? '' : `No one setting places every note (see above). `;
     }
@@ -1583,7 +1601,7 @@
     const h = top + gap * 5 + 26;
     const ink = css('--ink'), muted = css('--muted'), card = css('--card'), accent = css('--accent'), line = css('--line');
     let s = '';
-    const labels = ['e', 'B', 'G', 'D', 'A', 'E'];
+    const labels = SC.stringLabels(g.open, g.flats).slice().reverse();
     for (let r = 0; r < 6; r++) {
       const y = top + r * gap;
       s += `<line x1="${left}" y1="${y}" x2="${w - 8}" y2="${y}" stroke="${muted}" stroke-width="1"/>`;
@@ -1601,8 +1619,8 @@
         s += `<text x="${x}" y="${y + 4}" font-size="13" font-weight="700" text-anchor="middle" fill="${ink}" font-family="ui-monospace,monospace">${p.f}</text>`;
       } else {
         // out of the guitar's reach at this setting: the column stays, with the pitch the guitar would need
-        const r = SC.noteReach(n.midi, k);
-        s += `<g class="tab-out"><title>${SC.midiName(n.midi)} would be ${SC.midiName(r.target)} on the guitar: ${r.below ? 'below the open low E string' : `above the ${SC.MAX_FRET}th fret`}</title>`;
+        const r = SC.noteReach(n.midi, k, g.tuning, g.maxFret);
+        s += `<g class="tab-out"><title>${SC.midiName(n.midi)} would be ${SC.midiName(r.target)} on the guitar: ${r.below ? 'below ' + SC.lowEnd(g, g.flats) : `above the ${SC.MAX_FRET}th fret`}</title>`;
         s += `<text x="${x}" y="${top + 4}" font-size="13" font-weight="700" text-anchor="middle" fill="${css('--rec')}">?</text>`;
         s += `<text x="${x}" y="${top + gap * 5 + 20}" font-size="10" text-anchor="middle" fill="${css('--rec')}">${SC.midiName(r.target)}</text></g>`;
       }
@@ -1612,7 +1630,7 @@
     svg.setAttribute('width', w); svg.setAttribute('height', h); svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
     svg.innerHTML = s;
     tabState = { xs, frets };
-    renderFret(frets, k);
+    renderFret(frets, k, g);
     $('#noteText').textContent = notes.length ? 'Notes: ' + notes.map((n) => SC.midiName(n.midi)).join(' ') : '';
     renderTabFocus();
   }
@@ -1638,30 +1656,34 @@
   /* The fretboard: SC.MAX_FRET frets (the same range the fingering and the out-of-reach checks use),
      with room on the left and right for a note that would be below the open low E string or above
      the last fret, so a chosen note never just vanishes. */
-  function renderFret(frets, k) {
+  function renderFret(frets, k, g) {
     const svg = $('#fret');
-    const fw = 42, nut = 58, top = 18, gap = 16, frets_n = SC.MAX_FRET;
+    const fw = 42, nut = 58, top = 18, gap = 16, frets_n = SC.MAX_FRET, capo = g.capo;
     const w = nut + fw * frets_n + 40, h = top + gap * 5 + 26;
     const muted = css('--muted'), ink = css('--ink'), accent = css('--accent'), line = css('--line'), checked = css('--checked');
-    const fx = (f) => (f === 0 ? nut - 14 : nut + (f - 0.5) * fw);
+    // f counts from the capo, as the tab does; the board shows where that is on the neck
+    const capoX = nut + capo * fw - 9;
+    const fx = (f) => (f === 0 ? (capo ? capoX : nut - 14) : nut + (f + capo - 0.5) * fw);
     let s = `<rect x="${nut}" y="${top - 4}" width="${fw * frets_n}" height="${gap * 5 + 8}" fill="${css('--roll-sharp')}" rx="3"/>`;
+    if (capo) s += `<rect x="${nut}" y="${top - 4}" width="${capo * fw - 4}" height="${gap * 5 + 8}" fill="${css('--bg')}" opacity="0.55"/>`;
     for (let f = 0; f <= frets_n; f++) s += `<line x1="${nut + f * fw}" y1="${top - 4}" x2="${nut + f * fw}" y2="${top + gap * 5 + 4}" stroke="${f === 0 ? ink : line}" stroke-width="${f === 0 ? 4 : 1.5}"/>`;
     for (const f of [3, 5, 7, 9, 12, 15, 17, 19, 21, 24].filter((x) => x <= frets_n)) s += `<text x="${nut + (f - 0.5) * fw}" y="${top + gap * 5 + 20}" font-size="10" text-anchor="middle" fill="${muted}">${f}</text>`;
     for (let r = 0; r < 6; r++) s += `<line x1="${nut}" y1="${top + r * gap}" x2="${nut + fw * frets_n}" y2="${top + r * gap}" stroke="${muted}" stroke-width="${0.8 + (r * 0.25)}"/>`;
+    if (capo) s += `<rect class="capo" x="${capoX - 5}" y="${top - 9}" width="10" height="${gap * 5 + 18}" rx="5" fill="${ink}" opacity="0.85"><title>Capo on fret ${capo}</title></rect>`;
     const used = new Set();
     frets.forEach((p) => { if (p) used.add(p.s + ':' + p.f); });
     for (const k of used) { const [st, f] = k.split(':').map(Number); s += `<circle cx="${fx(f)}" cy="${top + (5 - st) * gap}" r="5" fill="${accent}" opacity="0.28"/>`; }
     s += '<g id="fretFocus"></g>';
     svg.setAttribute('width', w); svg.setAttribute('height', h); svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
     svg.innerHTML = s;
-    fretGeom = { fx, top, gap, checked, accent, frets, k, below: 18, above: nut + fw * frets_n + 22, rec: css('--rec') };
-    $('#fretNote').textContent = FRET_BOARD;
+    fretGeom = { fx, top, gap, checked, accent, frets, k, g, below: 18, above: nut + fw * frets_n + 22, rec: css('--rec') };
+    $('#fretNote').textContent = `Fretboard in ${g.id === 'standard' ? 'standard tuning' : g.label}${capo ? `, capo on fret ${capo} (the tab counts frets from the capo)` : ''}, frets 0–${SC.MAX_FRET} (a full ${SC.MAX_FRET}-fret neck). ` + FRET_BOARD;
   }
   let fretGeom = null;
-  const FRET_BOARD = `Fretboard in standard tuning, frets 0–${SC.MAX_FRET} (a full ${SC.MAX_FRET}-fret neck). Most acoustic guitars have about 20 frets, and frets past the 14th are hard to reach without a cutaway; if a position is too high for your guitar, choose a lower setting under Guitar plays.`;
+  const FRET_BOARD = 'Most acoustic guitars have about 20 frets, and frets past the 14th are hard to reach without a cutaway; if a position is too high for your guitar, choose a lower setting under Guitar plays.';
   function renderFretFocus() {
     const g = $('#fretFocus'); if (!g || !fretGeom) return;
-    const { fx, top, gap, checked, accent, frets, k, rec } = fretGeom;
+    const { fx, top, gap, checked, accent, frets, k, rec, g: gs } = fretGeom;
     const focusId = play.noteId || cur.sel;
     const idx = cur.idea.notes.findIndex((n) => n.id === focusId);
     let s = '', words = '', x = null, key = '';
@@ -1670,15 +1692,16 @@
       x = fx(p.f); key = n.id + ':' + p.s + ':' + p.f;
       s += `<circle cx="${x}" cy="${top + (5 - p.s) * gap}" r="9" fill="${n.edited ? checked : accent}"/>`;
       s += `<text x="${x}" y="${top + (5 - p.s) * gap + 3.5}" font-size="9" font-weight="700" text-anchor="middle" fill="#fff">${SC.pitchClass(n.midi)}</text>`;
-      words = `${SC.midiName(n.midi)}${k ? ` (played as ${SC.midiName(n.midi + 12 * k)})` : ''}: ${STRING_NAMES[p.s]} string, ${p.f ? 'fret ' + p.f : 'open'}.`;
+      const where = gs.capo ? (p.f ? `fret ${p.f} above the capo (fret ${p.f + gs.capo} on the neck)` : 'open, at the capo') : (p.f ? 'fret ' + p.f : 'open');
+      words = `${SC.midiName(n.midi)}${k ? ` (played as ${SC.midiName(n.midi + 12 * k)})` : ''}: ${stringName(gs, p.s)} string, ${where}.`;
     } else if (idx >= 0) {
       // Out of reach at this setting: shown beside the board, at the end it falls off, with the reason.
-      const n = cur.idea.notes[idx], r = SC.noteReach(n.midi, k);
+      const n = cur.idea.notes[idx], r = SC.noteReach(n.midi, k, gs.tuning, gs.maxFret);
       x = r.below ? fretGeom.below : fretGeom.above; key = n.id + ':out:' + r.target;
       const y = top + (r.below ? 5 : 0) * gap;
       s += `<circle cx="${x}" cy="${y}" r="11" fill="none" stroke="${rec}" stroke-width="2" stroke-dasharray="3 2"/>`;
       s += `<text x="${x}" y="${y + 3}" font-size="8" font-weight="700" text-anchor="middle" fill="${rec}">${SC.midiName(r.target)}</text>`;
-      words = `${SC.midiName(n.midi)} would be ${SC.midiName(r.target)} on the guitar at this setting (${octLabel(k)}): ${r.below ? `lower than the open low E string (${SC.midiName(r.low)}), the lowest note in standard tuning` : `higher than the ${SC.MAX_FRET}th fret of the high E string (${SC.midiName(r.high)})`}. The note itself is kept as it is. ` +
+      words = `${SC.midiName(n.midi)} would be ${SC.midiName(r.target)} on the guitar at this setting (${octLabel(k)}): ${r.below ? `lower than ${SC.lowEnd(gs, gs.flats)} (${SC.midiName(r.low)}), the lowest note ${gs.capo ? 'with this capo' : gs.id === 'standard' ? 'in standard tuning' : 'in this tuning'}` : `higher than ${SC.highEnd(gs, gs.flats)} (${SC.midiName(r.high)})`}. The note itself is kept as it is. ` +
         (r.settings.length ? `Choosing “${octLabel(r.settings[0]).replace(/^./, (c) => c.toUpperCase())}” under Guitar plays would place it.` : 'No octave setting places it.');
     }
     g.innerHTML = s;
@@ -1993,8 +2016,8 @@
   }
   function exportTab() {
     if (!cur.idea.notes.length) { notice('There are no notes to export yet.'); return; }
-    const { k, frets } = tabData();
-    const txt = cur.idea.title + '\n' + SC.textTab(cur.idea.notes, frets, k);
+    const { k, frets, g } = tabData();
+    const txt = cur.idea.title + '\n' + SC.textTab(cur.idea.notes, frets, k, g);
     deliver(new Blob([txt], { type: 'text/plain' }), safeName(cur.idea.title) + ' - tab.txt');
   }
   async function deleteIdea() {
@@ -2035,7 +2058,7 @@
     $('#zoom').oninput = (e) => { cur.idea.view.zoom = +e.target.value; renderAll(); changed(); };
     $('#octave').onchange = (e) => {
       const v = e.target.value, ms = cur.idea.notes.map((n) => n.midi);
-      const f = v === 'auto' ? null : SC.octaveOptions(ms).options.find((o) => o.k === +v);
+      const g = guitar(), f = v === 'auto' ? null : SC.octaveOptions(ms, g.tuning, g.maxFret).options.find((o) => o.k === +v);
       if (f && !f.available) { // (only if a browser lets a disabled choice through)
         e.target.value = cur.idea.octaveMode;
         notice(`${octChoice(+v)} would leave ${plural(ms.length - f.placed, 'note')} without a guitar position, so the tab was not changed.`);
@@ -2043,9 +2066,18 @@
       }
       cur.idea.octaveMode = v; renderTab(); changed();
     };
+    // The guitar the tab is for: a tuning and a capo, kept with the idea (only when not standard, no capo)
+    for (const [id, t] of Object.entries(window.SongLib.TUNINGS)) $('#gTuning').appendChild(Object.assign(document.createElement('option'), { value: id, textContent: id === 'standard' ? 'Standard' : t.label.replace(/ \(.*\)$/, ''), title: t.label }));
+    for (let c = 0; c <= 9; c++) $('#gCapo').appendChild(Object.assign(document.createElement('option'), { value: String(c), textContent: c ? 'Capo ' + c : 'No capo' }));
+    const setGuitar = () => {
+      const t = $('#gTuning').value, c = +$('#gCapo').value;
+      if (t === 'standard' && !c) delete cur.idea.guitar; else cur.idea.guitar = { tuning: t, capo: c };
+      renderTab(); changed();
+    };
+    $('#gTuning').onchange = setGuitar; $('#gCapo').onchange = setGuitar;
     $('#btnFit').onclick = () => {
       // one setting for the whole melody, checked before it is applied; the notes themselves never change
-      const ms = cur.idea.notes.map((n) => n.midi), r = SC.octaveOptions(ms), to = SC.fitShift(ms, octaveShift());
+      const ms = cur.idea.notes.map((n) => n.midi), g = guitar(), r = SC.octaveOptions(ms, g.tuning, g.maxFret), to = SC.fitShift(ms, octaveShift(), g.tuning, g.maxFret, g.comfort);
       const f = r.options.find((o) => o.k === to);
       if (!f || !f.available) { notice('No setting could be found that places more notes; nothing was changed.'); return; }
       cur.idea.octaveMode = String(to); renderTab(); changed();

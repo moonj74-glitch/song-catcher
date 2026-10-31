@@ -93,6 +93,19 @@ async function check(label, x, expect, extra) {
   const wide = SC.rangeConflict([40, 96]), ends = SC.rangeConflict([60, 104]), wo = SC.octaveOptions([40, 96, 64]);
   ok(wide.tooWide && !wo.all && wo.best === 2 && ends.lowNeeds === -1 && ends.highAllows === -2 && !ends.tooWide && !SC.octaveOptions([60, 104]).all,
     'When no one setting fits: E2 to C7 is wider than the guitar; C4 to G#7 fits its span, but C4 needs a setting no lower than one octave down and G#7 one no higher than two octaves down');
+  // v0.7.0: other tunings and a capo
+  const dg = SC.guitarSetup([38, 45, 50, 55, 57, 62], 2), dm = [64, 62, 60, 62, 64, 64];
+  const df = SC.fingerTab(dm, dg.tuning, dg.maxFret, dg.comfort).map((p) => p ? SC.stringLabels(dg.open)[p.s] + p.f : '?').join(' ');
+  ok(dg.tuning.join() === '40,47,52,57,59,64' && dg.maxFret === 22 && dg.comfort === 13 && SC.stringLabels(dg.open).join(' ') === 'D A D G A d' && df === 'd0 A3 G3 A3 d0 d0',
+    `DADGAD with capo 2: the strings start two frets up, frets count from the capo, 22 frets remain above it (${df})`);
+  ok(SC.stringLabels([39, 44, 49, 54, 58, 63], true).join(' ') === 'Eb Ab Db Gb Bb eb' && SC.lowEnd(SC.guitarSetup([38, 45, 50, 55, 59, 64], 0)) === 'the open low D string' &&
+    SC.lowEnd(SC.guitarSetup(undefined, 3)) === 'the low E string at the capo' && SC.highEnd(SC.guitarSetup([38, 43, 50, 55, 59, 62], 0)) === 'the 24th fret of the high D string',
+    'String names and range words follow the tuning: half step down in flats, Drop D low D, a capo, Open G high D');
+  const dt = SC.textTab([{ midi: 64 }, { midi: 40 }], SC.fingerTab([64, 40], dg.tuning, dg.maxFret, dg.comfort), 0, Object.assign(dg, { label: 'DADGAD' }));
+  ok(/^DADGAD\nCapo 2: fret numbers count from the capo\.\n/.test(dt) && !/\? = not playable/.test(dt) && /\nD\|---0/.test(dt),
+    'The text tab names the tuning and capo; E2 is playable there (the low D string at capo 2 is E2), so there is no ?');
+  ok(SC.chooseOctaveShift([40, 80, 81, 82, 83, 84], dg.tuning, dg.maxFret, dg.comfort) === 0 && SC.octaveOptions([38], dg.tuning, dg.maxFret).options.find((o) => o.k === 0).below.join() === '0',
+    'With a capo the whole-melody rules still hold: E2 to C6 fits as sung on DADGAD capo 2; D2 is below it');
   const whistle = [96, 98, 100, 101, 103, 104]; // C7 D7 E7 F7 G7 G#7
   const w2 = SC.tabRange(whistle, -2);
   ok(w2.out.length === 0 && SC.midiName(w2.high) === 'E8' && SC.fingerTab(whistle.map((m) => m - 24)).every(Boolean) && SC.chooseOctaveShift(whistle) === -2,

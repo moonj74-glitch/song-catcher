@@ -95,6 +95,13 @@ async function exportTab(p, name) {
   await p.waitForTimeout(3000);
   await p.click('#btnStop');
   await ready(p);
+  // The test microphone loops "Mary had a little lamb"; depending on timing 3 seconds hold 6 or 7 notes.
+  // Keep the first six (E4 D4 C4 D4 E4 E4) so every check below starts from the same melody.
+  if (await p.evaluate(() => SongCatcher.cur.idea.notes.length) > 6) {
+    await savedNow(p);
+    await p.evaluate(async () => { const i = SongCatcher.cur.idea; i.notes = i.notes.slice(0, 6); await SCCore.store.put('ideas', i); });
+    await reopen(p);
+  }
   const start = await view(p), times0 = await timing(p), crc0 = await audioCrc(p);
   ok(start.notes === 'E4 D4 C4 D4 E4 E4' && start.tab === '0 3 1 3 0 0', `Recorded: ${start.notes}; tab ${start.tab}`);
   const fretNums = await p.$$eval('#fret text', (t) => t.map((x) => x.textContent));
@@ -223,6 +230,43 @@ async function exportTab(p, name) {
   v = await view(p);
   ok(/it runs from C4 to G#7/.test(v.why) && /At “2 octaves lower”, the highest setting that places G#7, C4 would be C2, below E2; at “1 octave lower”, the lowest setting that places C4, G#7 would be G#6, above E6\./.test(v.why),
     `C4 … G#7 (within the guitar's span, but no one setting places both ends): the conflict between the two notes is spelled out`);
+  // 8. (v0.7.0) another tuning and a capo: string names, positions and words follow the guitar
+  await savedAs(p, [64, 62, 60, 62, 64, 64], 'auto');
+  await p.selectOption('#gTuning', 'dadgad'); await p.selectOption('#gCapo', '2'); await p.waitForTimeout(200);
+  await pick(p, 1);
+  v = await view(p);
+  const strings = await p.$$eval('#tab > text', (t) => t.slice(0, 6).map((x) => x.textContent).join(' '));
+  const dNote = await p.textContent('#tabNote'), capoBar = await p.$('#fret rect.capo');
+  ok(strings === 'd A G D A D' && v.tab === '0 3 3 3 0 0' && !!capoBar && /^DADGAD, capo 2 \(tab frets count from the capo\)\./.test(dNote) &&
+    /D4: A string, fret 3 above the capo \(fret 5 on the neck\)\./.test(v.fretNote) && /^Fretboard in DADGAD, capo on fret 2/.test(v.board),
+    `DADGAD with capo 2: strings d A G D A D, frets counted from the capo (${v.tab}), the capo drawn on the board: "${v.fretNote}"`);
+  const why2 = v.why;
+  ok(/would be below the low D string at the capo/.test(why2), 'Unavailable choices name the low D string at the capo, not a low E');
+  const dTab = await exportTab(p, 'tab-dadgad.txt');
+  ok(/\nDADGAD\nCapo 2: fret numbers count from the capo\.\n/.test(dTab) && /\nd\|0/.test(dTab) && /\nD\|-/.test(dTab), 'The exported text tab names the tuning and the capo, with the strings of that tuning');
+  await reopen(p);
+  v = await view(p);
+  const kept2 = await p.evaluate(() => ({ g: JSON.stringify(SongCatcher.cur.idea.guitar), t: document.querySelector('#gTuning').value, c: document.querySelector('#gCapo').value }));
+  ok(kept2.g === '{"tuning":"dadgad","capo":2}' && kept2.t === 'dadgad' && kept2.c === '2' && v.tab === '0 3 3 3 0 0', 'After closing and reopening, the idea keeps its tuning and capo');
+  // a copy whose guitar setting is damaged is refused, not half restored
+  const [cdl] = await Promise.all([p.waitForEvent('download'), p.click('#xCopy')]);
+  const copyFile = path.join(OUT, 'idea-copy.json');
+  await cdl.saveAs(copyFile);
+  const copy = JSON.parse(fs.readFileSync(copyFile, 'utf8'));
+  ok(copy.items[0].idea.guitar && copy.items[0].idea.guitar.tuning === 'dadgad', 'A Song Catcher copy carries the tuning and capo');
+  copy.items[0].idea.guitar = { tuning: 'banjo', capo: 2 }; copy.items[0].idea.id = 'idea_damaged_guitar';
+  const badFile = path.join(OUT, 'idea-copy-damaged.json');
+  fs.writeFileSync(badFile, JSON.stringify(copy));
+  await p.click('#nav [data-tab="capture"]');
+  await p.waitForFunction(() => SCCore.view === 'home');
+  await p.setInputFiles('#fileRestore', badFile);
+  await p.waitForFunction(() => /guitar tuning or capo setting is damaged/.test(document.querySelector('#notice').textContent), null, { timeout: 10000 }).catch(() => {});
+  ok(/guitar tuning or capo setting is damaged/.test(await p.textContent('#notice')) && !(await p.evaluate(async () => !!(await SCCore.store.get('ideas', 'idea_damaged_guitar')))),
+    'A copy with an unknown tuning is refused and nothing from it is stored');
+  await p.click('#ideaList li button'); await p.waitForSelector('#edit:not([hidden])');
+  await p.selectOption('#gTuning', 'standard'); await p.selectOption('#gCapo', '0'); await p.waitForTimeout(200);
+  v = await view(p);
+  ok(v.tab === '0 3 1 3 0 0' && await p.evaluate(() => SongCatcher.cur.idea.guitar === undefined), 'Back to standard tuning with no capo: the original tab, and nothing extra stored with the idea');
   await p.screenshot({ path: path.join(OUT, 'guitar-tab.png'), fullPage: true });
   ok(errors.length === 0, 'No script errors' + (errors.length ? ': ' + errors.join(' | ') : ''));
   await browser.close();

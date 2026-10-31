@@ -108,7 +108,7 @@ select { max-width: 100%; }
 .sel-info { font-weight: 600; min-width: 150px; }
 .tab-scroll, .fret-scroll { overflow-x: auto; margin-top: 8px; }
 #tab, #fret { display: block; }
-#octave { max-width: min(17em, 62vw); text-overflow: ellipsis; } /* a long choice ("… would not fit") must not widen the page */
+#octave { max-width: min(17em, 62vw); text-overflow: ellipsis; } #gTuning { max-width: min(12em, 46vw); text-overflow: ellipsis; } /* a long choice ("… would not fit") must not widen the page */
 .fit-box { color: var(--warn-ink); background: var(--warn-bg); padding: 8px 10px; border-radius: 8px; margin: 8px 0; font-size: .86rem; }
 .fit-box p { margin: 0 0 8px; }
 #fretSay.warn { color: var(--warn-ink); background: var(--warn-bg); padding: 6px 10px; border-radius: 8px; }
