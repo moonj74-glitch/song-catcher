@@ -129,6 +129,15 @@ textarea.copy-box { width: 100%; font-family: ui-monospace, Menlo, Consolas, mon
 .stage-shapes { padding-bottom: 8px; margin-bottom: 10px; border-bottom: 1px solid #2c3632; }
 .stage-shapes figure.shape { color: #e8e6df; } .stage-shapes figcaption b { color: #8fd3b4; } .stage-shapes .shapes-note { display: none; }
 .print-shapes figure.shape { color: #000; } .print-shapes figcaption b { color: #000; }
+/* practice player */
+.practice { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--roll-sharp); }
+.pp-barwrap { position: relative; margin: 8px 0 4px; }
+.pp-track { position: absolute; left: 0; right: 0; top: 50%; height: 8px; transform: translateY(-50%); border-radius: 4px; pointer-events: none; }
+.pp-band { position: absolute; top: 0; bottom: 0; background: var(--checked); opacity: 0.45; border-radius: 4px; }
+.pp-bar { width: 100%; position: relative; background: transparent; }
+.pp-controls { align-items: center; margin-top: 6px; }
+.pp-time { font-size: .9rem; }
+.pp-play { min-width: 92px; }
 .fit-box { color: var(--warn-ink); background: var(--warn-bg); padding: 8px 10px; border-radius: 8px; margin: 8px 0; font-size: .86rem; }
 .fit-box p { margin: 0 0 8px; }
 #fretSay.warn { color: var(--warn-ink); background: var(--warn-bg); padding: 6px 10px; border-radius: 8px; }

@@ -172,6 +172,7 @@
   // a recording added from Capture, a "Copy checked" mark).
   let current = null, dirty = false, saveTimer = null, previewTimer = null, lastSongId = null, taps = [];
   async function openSong(id) {
+    if (practice) closePractice(); // the practice player belongs to the song it was opened from
     if (current) await saveSong();
     const s = await songsStore.get(id);
     if (!s) { C.notice('That song could not be found.'); return; }
@@ -395,17 +396,77 @@
     }
     box.appendChild(ul);
   }
-  let player = null;
+  /* The practice player: a song's recording with a position bar, 5-second steps, a slower or
+     faster speed that keeps the pitch, and a loop between two points (A and B). One player at a
+     time; it stops for a scratch take and when Write is left. */
+  let player = null, practice = null;
   async function playIdea(id) {
     const au = await C.store.get('audio', id);
     if (!au) { C.notice('That recording is missing from this device.'); return; }
+    const keep = practice && practice.id === id ? practice : null;
     if (player) { player.pause(); URL.revokeObjectURL(player.src); }
     C.audioSession('playback');
+    const idea = await C.store.get('ideas', id);
     player = new Audio(URL.createObjectURL(new Blob([au.buf], { type: au.mime || 'audio/wav' })));
+    player.preservesPitch = true; player.mozPreservesPitch = true; player.webkitPreservesPitch = true;
+    practice = { id, title: idea ? idea.title : 'Recording', a: keep ? keep.a : null, b: keep ? keep.b : null, speed: keep ? keep.speed : 1 };
+    player.playbackRate = practice.speed;
+    renderPractice();
     player.play().catch((e) => C.notice('This browser could not play the recording (' + C.errName(e) + ').'));
   }
   const stopPlayer = () => { if (player) { player.pause(); } };
+  const pfmt = (t) => C.fmtClock(Math.max(0, t || 0));
+  function renderPractice() {
+    const box = $('#wPractice');
+    if (!practice || !player) { box.hidden = true; box.innerHTML = ''; return; }
+    box.hidden = false; box.innerHTML = '';
+    const p = player, st = practice;
+    const toggle = el('button', { class: 'primary pp-play', onclick: () => { if (p.paused) { C.audioSession('playback'); p.play().catch(() => {}); } else p.pause(); } }, 'Pause');
+    const time = el('span', { class: 'pp-time mono' }, '0:00 / 0:00');
+    const bar = el('input', { type: 'range', min: 0, max: 1, step: 0.01, value: 0, class: 'pp-bar', 'aria-label': 'Position in the recording', oninput: (e) => { p.currentTime = +e.target.value; draw(); } });
+    const loopBand = el('span', { class: 'pp-band' });
+    const loopInfo = el('span', { class: 'muted small pp-loopinfo' });
+    const speed = el('select', { 'aria-label': 'Speed', onchange: (e) => { st.speed = +e.target.value; p.playbackRate = st.speed; draw(); } });
+    for (const v of [0.5, 0.6, 0.7, 0.75, 0.8, 0.9, 1, 1.1, 1.25]) speed.appendChild(el('option', { value: String(v) }, Math.round(v * 100) + '%'));
+    speed.value = String(st.speed);
+    const draw = () => {
+      const d = isFinite(p.duration) ? p.duration : 0;
+      bar.max = String(d || 1); if (document.activeElement !== bar) bar.value = String(p.currentTime || 0);
+      time.textContent = `${pfmt(p.currentTime)} / ${pfmt(d)}`;
+      toggle.textContent = p.paused ? '▶ Play' : '❚❚ Pause';
+      const on = st.a != null && st.b != null;
+      loopBand.hidden = !on || !d;
+      if (on && d) { loopBand.style.left = (st.a / d * 100) + '%'; loopBand.style.width = ((st.b - st.a) / d * 100) + '%'; }
+      loopInfo.textContent = on ? `Looping ${pfmt(st.a)}–${pfmt(st.b)}` : st.a != null ? `A set at ${pfmt(st.a)}: now set B` : 'No loop';
+      box.dataset.loop = on ? `${st.a.toFixed(2)}-${st.b.toFixed(2)}` : '';
+    };
+    const tick = () => {
+      if (practice !== st || player !== p) return;
+      if (st.a != null && st.b != null && p.currentTime >= st.b - 0.02) p.currentTime = st.a; // round and round the loop
+      draw();
+      if (!p.paused) st.raf = requestAnimationFrame(tick);
+    };
+    p.onplay = () => { cancelAnimationFrame(st.raf); st.raf = requestAnimationFrame(tick); draw(); };
+    p.onpause = draw; p.onloadedmetadata = draw; p.ontimeupdate = () => { if (p.paused) draw(); };
+    p.onended = () => { if (st.a != null && st.b != null) { p.currentTime = st.a; p.play().catch(() => {}); } else draw(); };
+    const step = (s) => { p.currentTime = Math.max(0, Math.min((p.duration || 0), p.currentTime + s)); draw(); };
+    const setA = () => { st.a = p.currentTime; if (st.b != null && st.b <= st.a + 0.2) st.b = null; draw(); };
+    const setB = () => { const t = p.currentTime; if (st.a == null || t <= st.a + 0.2) { st.a = Math.max(0, t - 5); } st.b = Math.max(t, st.a + 0.2); p.currentTime = st.a; draw(); };
+    const logIt = () => {
+      addHistory('practice', `Practised with “${st.title}”${st.speed !== 1 ? ` at ${Math.round(st.speed * 100)}% speed` : ''}${st.a != null && st.b != null ? `, looping ${pfmt(st.a)}–${pfmt(st.b)}` : ''}`);
+      changed(); renderHistory(); C.notice('Practice logged in this song’s history.');
+    };
+    box.append(
+      el('div', { class: 'row-between wrap' }, el('strong', {}, 'Practice: ' + st.title), el('button', { class: 'link', onclick: () => { stopPlayer(); practice = null; renderPractice(); } }, 'Close')),
+      el('div', { class: 'pp-barwrap' }, el('div', { class: 'pp-track' }, loopBand), bar),
+      el('div', { class: 'buttons pp-controls' }, toggle, el('button', { onclick: () => step(-5), 'aria-label': 'Back 5 seconds' }, '−5 s'), el('button', { onclick: () => step(5), 'aria-label': 'Forward 5 seconds' }, '+5 s'), time),
+      el('div', { class: 'buttons pp-controls' }, el('label', { class: 'inline' }, 'Speed', speed), el('button', { onclick: setA }, 'Set A'), el('button', { onclick: setB }, 'Set B'),
+        el('button', { onclick: () => { st.a = null; st.b = null; draw(); } }, 'Clear loop'), loopInfo),
+      el('p', { class: 'muted small' }, 'Slower speeds keep the pitch, for learning a part; Set A and Set B loop the stretch between them. ', el('button', { class: 'link', onclick: logIt }, 'Log this practice')));
+    draw();
+  }
   async function openIdeaFromSong(id) { stopPlayer(); await saveSong(); await C.openIdea(id); }
+  function closePractice() { stopPlayer(); if (player) URL.revokeObjectURL(player.src); player = null; practice = null; renderPractice(); }
   async function linkIdea(id) {
     if (!current.recordingIds.includes(id)) { current.recordingIds.push(id); const i = await C.store.get('ideas', id); addHistory('recording', `Attached recording “${i ? i.title : id}”`); }
     changed(); await renderRecordings(); renderHistory();
