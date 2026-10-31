@@ -788,5 +788,25 @@
   C.onShow.push((v, why) => { if (why === 'checked' && v === 'write' && current) songsStore.get(current.id).then((s) => { if (s) { current.verifiedAt = s.verifiedAt; current.verifiedKey = s.verifiedKey; renderStatus(); } }); });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && current) saveSong(); });
 
-  C.lib = { renderChart, applyLayout, loadLayout, get layout() { return layout; }, modal, el, openSong, setupLine, doPrint, performArr, songStatus, fileKind, saveSong, pruneFiles, get current() { return current; } };
+  /* Chords suggested on the Capture screen go into the spare lines of a song this idea belongs to
+     (never into the draft: the writer decides what to use). */
+  async function addChordsToSong(idea, text) {
+    const linked = (await songsStore.all()).filter((s) => s.recordingIds.includes(idea.id)).sort((a, b) => a.title.localeCompare(b.title));
+    if (!linked.length) { C.notice('This idea is not part of a song yet. Use “Make it a song” or “Add to a song…” above, then add the chords.'); return false; }
+    let id = linked[0].id;
+    if (linked.length > 1) {
+      const body = el('div', { class: 'pick' });
+      for (const s of linked) body.appendChild(el('button', { type: 'button', class: 'pick-item', onclick: () => closeModal(s.id) }, s.title));
+      id = await modal('Add the chords to which song?', body, [{ label: 'Cancel', value: null }]);
+      if (!id) return false;
+    }
+    const s = (current && current.id === id && !dirty) ? current : await songsStore.get(id);
+    s.spare = (s.spare && s.spare.trim() ? s.spare.replace(/\s+$/, '') + '\n\n' : '') + text;
+    s.history.push({ id: L.newId('h'), at: Date.now(), kind: 'note', text: `Chord suggestions from the captured idea “${idea.title}” added to the spare lines` });
+    s.updatedAt = Date.now();
+    await songsStore.put(s);
+    C.notice(`Added to the spare lines of “${s.title}” (under Spare lines and alternate verses in Write). Nothing in its lyrics was changed.`, false, [{ label: 'Open it', fn: () => C.navigate('write', s.id) }]);
+    return true;
+  }
+  C.lib = { addChordsToSong, renderChart, applyLayout, loadLayout, get layout() { return layout; }, modal, el, openSong, setupLine, doPrint, performArr, songStatus, fileKind, saveSong, pruneFiles, get current() { return current; } };
 })();

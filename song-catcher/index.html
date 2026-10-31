@@ -182,6 +182,28 @@
     <p id="noteText" class="note-text mono"></p>
   </section>
 
+  <section class="card" id="chordCard">
+    <div class="row-between wrap">
+      <h2>Chords that could go with it</h2>
+      <div class="buttons chord-opts">
+        <label class="inline">Key <select id="chKey"></select></label>
+        <label class="inline">Bars of <select id="chBeats" aria-label="Beats per bar"><option value="4">4 beats</option><option value="3">3 beats</option><option value="2">2 beats</option><option value="6">6 beats</option></select></label>
+        <label class="inline"><select id="chPer" aria-label="Chords per bar"><option value="bar">one chord a bar</option><option value="half">two chords a bar</option></select></label>
+        <label class="inline">Tempo <input id="chBpm" inputmode="numeric" size="4" aria-label="Tempo in beats per minute"> BPM</label>
+        <label class="inline"><select id="chStyle" aria-label="Which chords"><option value="simple">Simple chords</option><option value="full">Every chord in the key</option></select></label>
+      </div>
+    </div>
+    <p id="chInfo" class="muted small"></p>
+    <div id="chStrip" class="chord-strip" role="list"></div>
+    <div class="buttons">
+      <button id="chPlayRec">&#9654; Your recording + chords</button>
+      <button id="chPlayNotes">&#9654; Notes + chords</button>
+      <button id="chStop">&#9632; Stop</button>
+      <button id="chToSong">Add to the song</button>
+      <button id="chCopy">Copy as text</button>
+    </div>
+  </section>
+
   <section class="card">
     <h2>Detection</h2>
     <p id="anaInfo" class="muted small"></p>

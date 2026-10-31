@@ -797,6 +797,126 @@
     const uncertain = n < 8 || top[0].score < 0.6 || top[0].score - top[1].score < 0.08;
     return { candidates: top, uncertain, reason: n < 8 ? 'short melody' : uncertain ? 'several keys fit about equally' : '' };
   };
+  /* ---------- chords that could go with a captured melody (suggestions) ---------- */
+  /* The tempo that best explains where notes start: tried from 50 to 180 beats per minute with a
+     preference for moderate tempos (a melody that fits 100 also fits 200). Returns the beat length
+     (seconds), where the beat grid falls, and how well the notes fit it. Free-time singing has no
+     single tempo, so this is a suggestion, said to be uncertain when the fit is loose. */
+  L.estimateTempo = function (notes) {
+    const on = (notes || []).filter((n) => Number.isFinite(n.start) && Number.isFinite(n.end)).map((n) => ({ t: n.start, w: Math.min(1.5, Math.max(0.1, n.end - n.start)) }));
+    if (on.length < 4) return { bpm: null, uncertain: true, reason: 'too few notes' };
+    on.splice(400); // a long melody's first 400 notes say enough about its beat
+    const tw = on.reduce((a, x) => a + x.w, 0);
+    let best = null;
+    for (let bpm = 50; bpm <= 180; bpm++) {
+      const P = 60 / bpm, sig = Math.max(0.035, 0.08 * P);
+      let fit = -1, phase = 0;
+      for (let k = 0; k < 32; k++) {
+        const ph = on[0].t + (k / 32) * P;
+        let sc = 0;
+        for (const x of on) { const d = (((x.t - ph) % P) + P) % P, dist = Math.min(d, P - d); sc += x.w * Math.exp(-(dist * dist) / (2 * sig * sig)); }
+        if (sc > fit) { fit = sc; phase = ph; }
+      }
+      fit /= tw;
+      const prior = Math.exp(-Math.pow(Math.log2(bpm / 96), 2) / (2 * 0.45 * 0.45));
+      if (!best || fit * prior > best.v) best = { v: fit * prior, bpm, beat: P, phase, fit };
+    }
+    return { bpm: best.bpm, beat: best.beat, phase: best.phase, fit: +best.fit.toFixed(2), uncertain: best.fit < 0.75 || on.length < 8, reason: best.fit < 0.75 ? 'the notes do not keep a steady beat' : on.length < 8 ? 'short melody' : '' };
+  };
+  const DEG = {
+    major: [['I', 0, 'maj'], ['ii', 2, 'min'], ['iii', 4, 'min'], ['IV', 5, 'maj'], ['V', 7, 'maj'], ['vi', 9, 'min']],
+    minor: [['i', 0, 'min'], ['III', 3, 'maj'], ['iv', 5, 'min'], ['v', 7, 'min'], ['V', 7, 'maj'], ['VI', 8, 'maj'], ['VII', 10, 'maj']],
+  };
+  const SIMPLE = { major: ['I', 'IV', 'V', 'vi'], minor: ['i', 'iv', 'V', 'VI', 'VII'] };
+  const PRIOR = { I: 0.15, i: 0.15, V: 0.1, IV: 0.1, iv: 0.1, vi: 0.05, VI: 0.05, VII: 0.03 };
+  const MOVE = { 'V>I': 0.25, 'V>i': 0.25, 'IV>I': 0.12, 'iv>i': 0.12, 'ii>V': 0.15, 'IV>V': 0.1, 'iv>V': 0.1, 'vi>ii': 0.05, 'vi>IV': 0.05, 'VII>i': 0.1, 'VI>VII': 0.08, 'I>IV': 0.05, 'I>V': 0.05, 'i>iv': 0.05, 'i>VI': 0.04 };
+  const SCALE = { major: [0, 2, 4, 5, 7, 9, 11], minor: [0, 2, 3, 5, 7, 8, 10] };
+  /* Chords for a melody, one per bar (or two per bar), from the chords of its key: each chord is
+     judged by how many of the melody's notes in its bar belong to it (longer notes and notes at
+     the start of the bar count more), then the whole sequence is chosen together so that common
+     moves (V to I, IV to I, ii to V) and starting and ending on the home chord are preferred.
+     opts: key ("G", "Em"; the most likely key when left out), style ("simple": I IV V vi, or
+     "full": every chord of the key), per ("bar" or "half"), beatsPerBar (4), bpm (to override the
+     estimate). Returns the key, the tempo, and segments { start, end, chord, alts, fit, roman }.
+     These are suggestions: a melody fits many chord sequences. */
+  L.suggestChords = function (notes, opts) {
+    opts = opts || {};
+    notes = (notes || []).filter((n) => Number.isFinite(n.midi) && Number.isFinite(n.start) && n.end > n.start).slice().sort((a, b) => a.start - b.start);
+    const kc = L.keyCandidates(notes);
+    // Melodies usually end on their home note: among keys that fit about as well as the best, take
+    // the one whose home note is the melody's last note.
+    const last = notes.length ? ((Math.round(notes[notes.length - 1].midi) % 12) + 12) % 12 : -1;
+    const home = kc.candidates.find((c) => kc.candidates[0].score - c.score <= 0.1 && (L.parseKey(c.key) || {}).root === last);
+    const keyName = opts.key || ((home || kc.candidates[0]) && (home || kc.candidates[0]).key) || '';
+    const k = L.parseKey(keyName);
+    if (!notes.length || !k) return { key: keyName, segments: [], keyCandidates: kc, reason: notes.length ? 'no key' : 'no notes' };
+    const mode = k.minor ? 'minor' : 'major', flats = L.prefersFlats(k.name);
+    const names = flats ? FLAT : SHARP;
+    const use = opts.style === 'full' ? DEG[mode] : DEG[mode].filter((d) => SIMPLE[mode].includes(d[0]));
+    const chords = use.map(([roman, deg, q]) => {
+      const root = (k.root + deg) % 12, third = (root + (q === 'maj' ? 4 : 3)) % 12, fifth = (root + 7) % 12;
+      return { roman, root, pcs: [root, third, fifth], name: names[root] + (q === 'min' ? 'm' : '') };
+    });
+    const scale = SCALE[mode].map((d) => (k.root + d) % 12);
+    // the grid: bars from the tempo (estimated unless given), the first note taken as a downbeat
+    const est = L.estimateTempo(notes);
+    const bpm = opts.bpm > 0 ? +opts.bpm : est.bpm;
+    const beats = (opts.beatsPerBar > 0 ? +opts.beatsPerBar : 4) / (opts.per === 'half' ? 2 : 1);
+    const t0 = notes[0].start, tEnd = Math.max.apply(null, notes.map((n) => n.end));
+    let len, start = t0;
+    if (bpm) {
+      const P = 60 / bpm;
+      len = beats * P;
+      if (!(opts.bpm > 0) && est.phase != null) { const g = est.phase + Math.round((t0 - est.phase) / P) * P; start = Math.min(t0, g); }
+    } else len = 2;
+    const count = Math.max(1, Math.ceil((tEnd - start - 1e-6) / len));
+    const segs = [];
+    for (let i = 0; i < count; i++) segs.push({ start: +(start + i * len).toFixed(3), end: +(start + (i + 1) * len).toFixed(3) });
+    const local = segs.map((sg) => {
+      let tw = 0; const sc = chords.map(() => 0), inTone = chords.map(() => 0);
+      for (const n of notes) {
+        const ov = Math.min(n.end, sg.end) - Math.max(n.start, sg.start);
+        if (ov <= 0) continue;
+        const w = ov * (n.start >= sg.start && n.start < sg.start + len * 0.25 ? 1.3 : 1), pc = ((Math.round(n.midi) % 12) + 12) % 12;
+        tw += w;
+        chords.forEach((c, j) => {
+          const t = pc === c.root ? 1.15 : c.pcs.includes(pc) ? 1 : scale.includes(pc) ? -0.1 : -0.7;
+          sc[j] += w * t; if (c.pcs.includes(pc)) inTone[j] += w;
+        });
+      }
+      return { sc: sc.map((x) => (tw ? x / tw : 0)), fit: inTone.map((x) => (tw ? x / tw : null)) };
+    });
+    // the whole sequence at once (Viterbi): fit in each bar, how common each chord is, and the moves
+    const N = segs.length, C = chords.length, isHome = (c) => c.roman === 'I' || c.roman === 'i';
+    const score = (i, j) => local[i].sc[j] + (PRIOR[chords[j].roman] || 0) + (i === 0 && isHome(chords[j]) ? 0.25 : 0) + (i === N - 1 ? (isHome(chords[j]) ? 0.35 : chords[j].roman === 'V' ? 0.1 : 0) : 0);
+    let best = chords.map((_, j) => score(0, j)); const back = [];
+    for (let i = 1; i < N; i++) {
+      const nb = [], bk = [];
+      for (let j = 0; j < C; j++) {
+        let m = -Infinity, arg = 0;
+        for (let a = 0; a < C; a++) { const v = best[a] + (MOVE[chords[a].roman + '>' + chords[j].roman] || 0); if (v > m) { m = v; arg = a; } }
+        nb.push(m + score(i, j)); bk.push(arg);
+      }
+      best = nb; back.push(bk);
+    }
+    const pick = new Array(N); pick[N - 1] = best.indexOf(Math.max.apply(null, best));
+    for (let i = N - 1; i > 0; i--) pick[i - 1] = back[i - 1][pick[i]];
+    const out = segs.map((sg, i) => {
+      const c = chords[pick[i]];
+      const alts = chords.map((x, j) => ({ x, v: local[i].sc[j] + (PRIOR[x.roman] || 0) })).filter((a) => a.x !== c).sort((a, b) => b.v - a.v).slice(0, 3).map((a) => a.x.name);
+      return Object.assign(sg, { chord: c.name, roman: c.roman, pcs: c.pcs, alts, fit: local[i].fit[pick[i]] == null ? null : +local[i].fit[pick[i]].toFixed(2) });
+    });
+    return { key: k.name, keyUncertain: !opts.key && kc.uncertain, keyByEnding: !opts.key && !!home && home !== kc.candidates[0], autoKey: ((home || kc.candidates[0]) || {}).key || '', keyCandidates: kc, mode, bpm, bpmUncertain: !(opts.bpm > 0) && (est.uncertain || !bpm), tempoReason: est.reason || '', beatsPerChord: beats, segments: out, chords: chords.map((c) => ({ name: c.name, roman: c.roman, pcs: c.pcs })) };
+  };
+  // A chord chart line for them: "| G | C | D | G |", or "| G C | D G |" with two chords a bar, four bars a line
+  L.chordChartText = function (segments, perBar) {
+    const per = perBar || 1, bars = [];
+    for (let i = 0; i < segments.length; i += per) bars.push(segments.slice(i, i + per).map((s) => s.chord).join(' '));
+    const lines = [];
+    for (let i = 0; i < bars.length; i += 4) lines.push('| ' + bars.slice(i, i + 4).join(' | ') + ' |');
+    return lines.join('\n');
+  };
+
   /* Which harmonica fits a song key in a given position (1st: straight harp; 2nd: cross harp,
      usual for blues; 3rd: often for minor keys). Returns the harmonica key. */
   const POS_SHIFT = { 1: 0, 2: 5, 3: 10, 4: 3, 5: 8, 12: 7 };

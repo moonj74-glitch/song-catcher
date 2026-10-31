@@ -227,6 +227,40 @@ const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   ok(bad(bytes.subarray(0, bytes.length - 10)) && bad(bytes.subarray(0, 300)) && bad('[1,2]') && bad('{"a":1} extra') && bad('{"a":[1,2}') && bad(fs.readFileSync(path.join(__dirname, 'mary.wav'))) && bad(''),
     'Cut-off files, lists instead of objects, extra data, mismatched brackets, a WAV file and an empty file are all refused');
 
+  // ---------- v0.7.0: chords that could go with a captured melody ----------
+  const tune = (seq, bpm, t0 = 0.3, jitter = 0) => {
+    let t = t0, k = 1; const q = 60 / bpm;
+    return seq.map(([m, b]) => { k = (k * 9301 + 49297) % 233280; const j = jitter * (k / 233280 - 0.5) * 2; const n = { midi: m, start: +(t + j).toFixed(3), end: +(t + j + b * q * 0.9).toFixed(3) }; t += b * q; return n; });
+  };
+  const MARY = [[64, 1], [62, 1], [60, 1], [62, 1], [64, 1], [64, 1], [64, 2], [62, 1], [62, 1], [62, 2], [64, 1], [67, 1], [67, 2], [64, 1], [62, 1], [60, 1], [62, 1], [64, 1], [64, 1], [64, 1], [64, 1], [62, 1], [62, 1], [64, 1], [62, 1], [60, 4]];
+  const t100 = L.estimateTempo(tune(MARY, 100, 0.3, 0.02)), t72 = L.estimateTempo(tune(MARY, 72)), t140 = L.estimateTempo(tune(MARY, 140));
+  ok(t100.bpm >= 98 && t100.bpm <= 102 && !t100.uncertain && t72.bpm >= 70 && t72.bpm <= 74 && t140.bpm >= 137 && t140.bpm <= 143,
+    `Tempo from where notes start: ${t100.bpm} (sung at 100 with timing wobbles of ±20 ms), ${t72.bpm} (72), ${t140.bpm} (140)`);
+  const free = L.estimateTempo([0, 0.7, 1.1, 2.4, 2.9, 4.6, 5.0, 6.9].map((t, i) => ({ midi: 60 + i, start: t, end: t + 0.3 })));
+  ok(free.uncertain && L.estimateTempo([{ midi: 60, start: 0, end: 1 }]).bpm === null, `Free time is called a guess (${free.bpm}, fit ${free.fit}); one note has no tempo`);
+  const mary = L.suggestChords(tune(MARY, 100));
+  const used = [...new Set(mary.segments.map((x) => x.chord))];
+  ok(mary.key === 'C' && mary.keyByEnding && mary.bpm === 100 && mary.segments.length === 8 && used.every((c) => ['C', 'F', 'G', 'Am'].includes(c)) &&
+    mary.segments[0].chord === 'C' && mary.segments[7].chord === 'C' && mary.segments.every((x) => x.alts.length === 3),
+    `"Mary had a little lamb": key C (it ends on C), 8 bars at 100 BPM, chords from C F G Am, starting and ending on C: ${L.chordChartText(mary.segments).replace(/\n/g, ' ')}`);
+  const half = L.suggestChords(tune(MARY, 100), { key: 'C', per: 'half' });
+  ok(half.segments.length === 16 && /^\| \S+ \S+ \|/.test(L.chordChartText(half.segments, 2)) && L.chordChartText(half.segments, 2).split('\n').length === 2,
+    'Two chords a bar: 16 changes, written two to a bar, four bars a line');
+  const inG = L.suggestChords(tune(MARY, 100), { key: 'G' });
+  ok(inG.key === 'G' && inG.segments.every((x) => ['G', 'C', 'D', 'Em'].includes(x.chord)) && !inG.keyUncertain, `A chosen key is used as given: in G, ${L.chordChartText(inG.segments).replace(/\n/g, ' ')}`);
+  const FOLK = [[69, 1], [72, 1], [76, 1], [74, 1], [72, 1], [71, 1], [69, 2], [64, 1], [69, 1], [72, 1], [71, 1], [69, 1], [68, 1], [69, 3]];
+  const am = L.suggestChords(tune(FOLK, 90, 0), { beatsPerBar: 3 });
+  ok(am.key === 'Am' && am.mode === 'minor' && am.bpm >= 88 && am.bpm <= 92 && am.segments[0].chord === 'Am' && am.segments[am.segments.length - 1].chord === 'Am' && am.segments.length === 6,
+    `A minor tune in 3/4: key A minor, ${am.bpm} BPM, 6 bars from Am to Am: ${L.chordChartText(am.segments).replace(/\n/g, ' ')}`);
+  const full = L.suggestChords(tune(MARY, 100), { key: 'C', style: 'full' });
+  ok(full.chords.map((c) => c.name).join(' ') === 'C Dm Em F G Am' && L.suggestChords(tune(MARY, 100), { key: 'Bb' }).chords.map((c) => c.name).join(' ') === 'Bb Eb F Gm',
+    'Simple chords are I IV V vi (Bb Eb F Gm in B flat, named with flats); "every chord in the key" adds ii and iii');
+  const slow = L.suggestChords(tune(MARY, 100), { key: 'C', bpm: 50 });
+  ok(slow.bpm === 50 && slow.segments.length === 4 && !slow.bpmUncertain && L.suggestChords([], {}).segments.length === 0,
+    'A tempo typed in replaces the estimate (half as fast: 4 bars); no notes give no chords');
+  const chordTones = mary.segments.every((x) => x.pcs.length === 3 && x.fit >= 0 && x.fit <= 1);
+  ok(chordTones, 'Each bar says which notes the chord has and how much of the melody in that bar belongs to it');
+
   console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
   process.exit(fails ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(2); });

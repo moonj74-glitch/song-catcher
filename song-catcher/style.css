@@ -109,6 +109,16 @@ select { max-width: 100%; }
 .tab-scroll, .fret-scroll { overflow-x: auto; margin-top: 8px; }
 #tab, #fret { display: block; }
 #octave { max-width: min(17em, 62vw); text-overflow: ellipsis; } #gTuning { max-width: min(12em, 46vw); text-overflow: ellipsis; } /* a long choice ("… would not fit") must not widen the page */
+.chord-strip { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
+.chord-strip .chip { display: inline-flex; flex-direction: column; align-items: center; min-width: 58px; padding: 6px 10px; border-radius: 10px; line-height: 1.15; }
+.chord-strip .chip b { font-size: 1.15rem; color: var(--accent); }
+.chord-strip .chip small { font-size: .72rem; color: var(--muted); }
+.chord-strip .chip.picked { border-color: var(--checked); box-shadow: inset 0 0 0 1px var(--checked); }
+.chord-strip .chip.picked b { color: var(--checked); }
+.chord-strip .chip.now { background: var(--accent); border-color: var(--accent); }
+.chord-strip .chip.now b, .chord-strip .chip.now small { color: var(--accent-ink); }
+.chord-opts select { max-width: min(14em, 56vw); }
+textarea.copy-box { width: 100%; font-family: ui-monospace, Menlo, Consolas, monospace; }
 .fit-box { color: var(--warn-ink); background: var(--warn-bg); padding: 8px 10px; border-radius: 8px; margin: 8px 0; font-size: .86rem; }
 .fit-box p { margin: 0 0 8px; }
 #fretSay.warn { color: var(--warn-ink); background: var(--warn-bg); padding: 6px 10px; border-radius: 8px; }

@@ -1398,7 +1398,7 @@
   function renderAll() {
     renderMsg();
     range = pitchRange();
-    drawRoll(); drawRuler(); renderNoteBar(); renderTab(); renderAnaInfo(); updateTimeRead();
+    drawRoll(); drawRuler(); renderNoteBar(); renderChords(); renderTab(); renderAnaInfo(); updateTimeRead();
   }
   function renderMsg() {
     const m = $('#analysisMsg');
@@ -1545,8 +1545,8 @@
   let tabKey = '', tabState = null;
   function renderTab() {
     const notes = cur.idea.notes;
-    const g = guitar();
-    const key = [cur.idea.id, cur.idea.octaveMode, g.id, g.capo, cur.idea.spacing, cur.idea.spacing === 'even' ? '' : zoom(), css('--ink'), css('--accent'),
+    const g = guitar(), chordSegs = notes.length >= 4 ? chordResult().segments : [];
+    const key = [cur.idea.id, cur.idea.octaveMode, g.id, g.capo, chordSegs.map((x) => x.chord).join(' '), cur.idea.spacing, cur.idea.spacing === 'even' ? '' : zoom(), css('--ink'), css('--accent'),
       notes.map((n) => n.id + ':' + n.start + ':' + n.end + ':' + n.midi).join(',')].join('|');
     if (key === tabKey && tabState && $('#tab').firstChild) { renderTabFocus(); return; }
     tabKey = key;
@@ -1595,7 +1595,7 @@
     $('#tabNote').textContent = notes.length ? note : '';
     const svg = $('#tab');
     const even = cur.idea.spacing === 'even';
-    const colW = 34, left = 22, top = 30, gap = 16;
+    const colW = 34, left = 22, top = 40, gap = 16;
     const xs = notes.map((n, i) => even ? left + 14 + i * colW : left + 14 + n.start * zoom());
     const w = Math.max(320, (xs.length ? xs[xs.length - 1] : 0) + 40);
     const h = top + gap * 5 + 26;
@@ -1612,7 +1612,7 @@
     s += `<rect id="tabHiPlay" x="0" y="4" width="26" height="${h - 8}" rx="5" fill="${accent}" opacity="0.18" visibility="hidden"/>`;
     notes.forEach((n, i) => {
       const x = xs[i], p = frets[i];
-      s += `<text x="${x}" y="17" font-size="10" text-anchor="middle" fill="${muted}">${SC.midiName(n.midi)}</text>`;
+      s += `<text x="${x}" y="28" font-size="10" text-anchor="middle" fill="${muted}">${SC.midiName(n.midi)}</text>`;
       if (p) {
         const y = top + (5 - p.s) * gap;
         s += `<rect x="${x - 9}" y="${y - 8}" width="18" height="16" fill="${card}"/>`;
@@ -1627,6 +1627,11 @@
       s += `<rect data-i="${i}" x="${x - 14}" y="0" width="28" height="${h}" fill="transparent" style="cursor:pointer"/>`;
     });
     s += `<line x1="${left}" y1="${top}" x2="${left}" y2="${top + gap * 5}" stroke="${line}" stroke-width="2"/>`;
+    // the chords suggested below (or chosen there), over the first note of their bar
+    for (const sg of chordSegs) {
+      const i = notes.findIndex((n) => n.start >= sg.start - 0.02 && n.start < sg.end);
+      if (i >= 0) s += `<text class="tab-chord" x="${xs[i] - 6}" y="12" font-size="12" font-weight="700" fill="${accent}">${sg.chord}</text>`;
+    }
     svg.setAttribute('width', w); svg.setAttribute('height', h); svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
     svg.innerHTML = s;
     tabState = { xs, frets };
@@ -1708,6 +1713,73 @@
     const say = $('#fretSay');
     say.textContent = words; say.hidden = !words; say.classList.toggle('warn', idx >= 0 && !frets[idx]);
     if (x != null) keepInView($('#fret').parentNode, x, key);
+  }
+
+  /* ================= chords that could go with it ================= */
+  /* Suggestions only (SongLib.suggestChords), worked out again whenever the notes or the choices
+     change; chords the user taps to choose last while this idea is open. To keep them, they go into
+     a song's spare lines. */
+  const CHORD_KEYS = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B', 'Cm', 'C#m', 'Dm', 'Ebm', 'Em', 'Fm', 'F#m', 'Gm', 'G#m', 'Am', 'Bbm', 'Bm'];
+  let chordOpts = { id: null }, chordMemo = { sig: '', r: null };
+  function chordResult() {
+    if (chordOpts.id !== cur.idea.id) chordOpts = { id: cur.idea.id, key: 'auto', beats: 4, per: 'bar', bpm: '', style: 'simple', picks: {} };
+    const o = chordOpts, sig = [cur.idea.id, o.key, o.beats, o.per, o.bpm, o.style, cur.idea.notes.map((n) => n.start + ':' + n.end + ':' + n.midi).join(',')].join('|');
+    if (chordMemo.sig !== sig) chordMemo = { sig, r: window.SongLib.suggestChords(cur.idea.notes, { key: o.key === 'auto' ? '' : o.key, beatsPerBar: +o.beats, per: o.per, bpm: +o.bpm || 0, style: o.style }) };
+    const r = chordMemo.r;
+    const segments = r.segments.map((sg, i) => {
+      const p = o.picks[i], c = p && r.chords.find((x) => x.name === p);
+      return c && p !== sg.chord ? Object.assign({}, sg, { chord: p, pcs: c.pcs, picked: true, suggested: sg.chord }) : sg;
+    });
+    return Object.assign({}, r, { segments });
+  }
+  function chordText(r) {
+    return window.SongLib.chordChartText(r.segments, chordOpts.per === 'half' ? 2 : 1);
+  }
+  function renderChords() {
+    const notes = cur.idea.notes, enough = notes.length >= 4, r = enough ? chordResult() : null;
+    const ks = $('#chKey'), autoLabel = r ? `Automatic (${r.autoKey}${r.keyCandidates.uncertain ? ', a guess' : ''})` : 'Automatic';
+    if (ks.dataset.auto !== autoLabel) {
+      ks.innerHTML = '';
+      ks.appendChild(Object.assign(document.createElement('option'), { value: 'auto', textContent: autoLabel }));
+      for (const k of CHORD_KEYS) ks.appendChild(Object.assign(document.createElement('option'), { value: k, textContent: k.endsWith('m') ? k.slice(0, -1) + ' minor' : k + ' major' }));
+      ks.dataset.auto = autoLabel;
+    }
+    ks.value = chordOpts.key || 'auto';
+    $('#chBeats').value = String(chordOpts.beats || 4); $('#chPer').value = chordOpts.per || 'bar'; $('#chStyle').value = chordOpts.style || 'simple';
+    if (document.activeElement !== $('#chBpm')) $('#chBpm').value = chordOpts.bpm || '';
+    $('#chBpm').placeholder = r && r.bpm ? String(r.bpm) : '';
+    for (const id of ['#chPlayNotes', '#chToSong', '#chCopy']) $(id).disabled = !enough;
+    $('#chPlayRec').disabled = !enough || !cur.audioEl;
+    const strip = $('#chStrip'); strip.innerHTML = '';
+    if (!enough) { $('#chInfo').textContent = 'Chord suggestions need at least four notes.'; return; }
+    const ends = SC.pitchClass(notes[notes.length - 1].midi);
+    $('#chInfo').textContent = `Key ${r.key.endsWith('m') ? r.key.slice(0, -1) + ' minor' : r.key + ' major'}` +
+      (r.keyUncertain ? ` (a guess: ${r.keyCandidates.reason || 'several keys fit'}${r.keyByEnding ? `; chosen because the melody ends on ${ends}` : ''})` : '') + '. ' +
+      (r.bpm ? `About ${r.bpm} beats per minute${r.bpmUncertain ? ` (a guess${r.tempoReason ? ': ' + r.tempoReason : ''})` : ''}, bars of ${chordOpts.beats} beats from the first note. ` : 'No steady beat found, so a chord every 2 seconds. ') +
+      'Tap a chord to try the next suggestion. These are suggestions, worked out again each time; to keep them, add them to the song.';
+    r.segments.forEach((sg, i) => {
+      const bar = chordOpts.per === 'half' ? `${Math.floor(i / 2) + 1}${i % 2 ? '½' : ''}` : String(i + 1);
+      const b = document.createElement('button');
+      b.className = 'chip' + (sg.picked ? ' picked' : ''); b.dataset.seg = String(i); b.setAttribute('role', 'listitem');
+      b.setAttribute('aria-label', `Bar ${bar}: ${sg.chord}${sg.picked ? ', chosen by you' : ''}`);
+      b.innerHTML = `<b>${sg.chord}</b><small>bar ${bar}${sg.fit != null && !sg.picked ? ' · ' + Math.round(sg.fit * 100) + '%' : ''}</small>`;
+      b.title = sg.picked ? `Chosen by you (suggested: ${sg.suggested})` : `Fits ${Math.round((sg.fit || 0) * 100)}% of the melody in this bar. Other choices: ${sg.alts.join(', ')}`;
+      b.onclick = () => {
+        const base = chordMemo.r.segments[i], list = [base.chord].concat(base.alts), now = list.indexOf(sg.chord), next = list[(now + 1) % list.length];
+        if (next === base.chord) delete chordOpts.picks[i]; else chordOpts.picks[i] = next;
+        renderChords(); renderTab();
+      };
+      strip.appendChild(b);
+    });
+  }
+  function chordNow(t) {
+    for (const b of document.querySelectorAll('#chStrip .chip')) {
+      const sg = t != null && play.chords && play.chords[+b.dataset.seg];
+      b.classList.toggle('now', !!(sg && t >= sg.start && t < sg.end));
+    }
+  }
+  function chordChange(field) {
+    return (e) => { chordOpts[field] = field === 'bpm' ? (Math.round(+e.target.value) >= 30 && Math.round(+e.target.value) <= 260 ? String(Math.round(+e.target.value)) : '') : e.target.value; chordOpts.picks = {}; renderChords(); renderTab(); };
   }
 
   /* ================= editing ================= */
@@ -1933,10 +2005,26 @@
     o1.start(when); o2.start(when); o1.stop(end + 0.08); o2.stop(end + 0.08);
     return [o1, o2];
   }
+  // A soft strummed chord: the root low, the three chord notes above it
+  function chordVoice(c, pcs, when, dur) {
+    const end = when + Math.max(0.12, dur), bus = c.createGain(), lp = c.createBiquadFilter(), out = [];
+    lp.type = 'lowpass'; lp.frequency.value = 1500; bus.connect(lp); lp.connect(c.destination);
+    bus.gain.setValueAtTime(0, when); bus.gain.linearRampToValueAtTime(1, when + 0.03);
+    bus.gain.setValueAtTime(1, Math.max(when + 0.04, end - 0.1)); bus.gain.linearRampToValueAtTime(0, end + 0.03);
+    const tone = (midi, type, gain, at) => {
+      const o = c.createOscillator(), g = c.createGain(); o.type = type; o.frequency.value = 440 * Math.pow(2, (midi - 69) / 12);
+      g.gain.setValueAtTime(0, at); g.gain.linearRampToValueAtTime(gain, at + 0.015); g.gain.exponentialRampToValueAtTime(gain * 0.45, Math.max(at + 0.05, end));
+      o.connect(g); g.connect(bus); o.start(at); o.stop(end + 0.06); out.push(o);
+    };
+    tone(40 + ((pcs[0] - 4 + 12) % 12), 'sine', 0.1, when);
+    pcs.forEach((pc, i) => tone(52 + ((pc - 4 + 12) % 12), 'triangle', 0.045, when + 0.012 * (i + 1)));
+    return out;
+  }
   function blip(midi) { try { if (!Rec.active) audioSession('playback'); const c = ctx(); voiceNote(c, midi, c.currentTime + 0.01, 0.32, 0.2); } catch (e) {} }
 
-  async function startPlayback(mode) {
+  async function startPlayback(mode, opts) {
     if (!cur) return;
+    const chords = opts && opts.chords;
     stopPlayback();
     audioSession('playback');
     const c = ctx();
@@ -1950,7 +2038,7 @@
     const wantOrig = mode !== 'notes' && cur.audioEl;
     const wantNotes = mode !== 'orig';
     const gen = play.gen = (play.gen || 0) + 1; // a newer tap on Play makes this one stand down quietly
-    Object.assign(play, { on: true, mode, from, to, speed, t: from, oscs: [], startCtx: 0 });
+    Object.assign(play, { on: true, mode, from, to, speed, t: from, oscs: [], startCtx: 0, chords: chords || null });
     if (wantOrig) {
       const el = cur.audioEl;
       el.playbackRate = speed; el.volume = mode === 'both' ? 0.75 : 1;
@@ -1977,12 +2065,23 @@
         play.oscs.push(...voiceNote(c, n.midi, Math.max(c.currentTime, when), (e - s) / speed, mode === 'both' ? 0.16 : 0.22));
       }
     } else play.startCtx = c.currentTime;
+    if (chords) {
+      // the chords follow the same clock as the notes (or the recording)
+      const t0 = wantNotes ? play.startCtx : c.currentTime + 0.04 - (wantOrig ? cur.audioEl.currentTime - from : 0) / speed;
+      for (const sg of chords) {
+        if (sg.end <= from || sg.start >= to) continue;
+        const s = Math.max(sg.start, from), e = Math.min(sg.end, to), when = t0 + (s - from) / speed;
+        if (when + (e - s) / speed < c.currentTime) continue;
+        play.oscs.push(...chordVoice(c, sg.pcs, Math.max(c.currentTime, when), (e - s) / speed));
+      }
+    }
     const loopFn = () => {
       if (!play.on) return;
       play.t = wantOrig ? cur.audioEl.currentTime : play.from + (c.currentTime - play.startCtx) * play.speed;
       const n = cur.idea.notes.find((x) => play.t >= x.start && play.t < x.end);
       const nid = n ? n.id : null;
       if (nid !== play.noteId) { play.noteId = nid; renderTab(); }
+      if (play.chords) chordNow(play.t);
       drawRoll(); drawRuler(); updateTimeRead();
       const sc = $('#rollScroll'), x = play.t * zoom();
       if (x > sc.scrollLeft + sc.clientWidth - 40 || x < sc.scrollLeft) sc.scrollLeft = x - 40;
@@ -2000,7 +2099,7 @@
     play.oscs = [];
     if (cur && cur.audioEl) { try { cur.audioEl.pause(); } catch (e) {} }
     const was = play.on;
-    play.on = false; play.noteId = null;
+    play.on = false; play.noteId = null; play.chords = null; chordNow(null);
     if (was && cur) { drawRoll(); drawRuler(); renderTab(); updateTimeRead(); }
   }
 
@@ -2075,6 +2174,21 @@
       renderTab(); changed();
     };
     $('#gTuning').onchange = setGuitar; $('#gCapo').onchange = setGuitar;
+    $('#chKey').onchange = chordChange('key'); $('#chBeats').onchange = chordChange('beats'); $('#chPer').onchange = chordChange('per');
+    $('#chStyle').onchange = chordChange('style'); $('#chBpm').onchange = chordChange('bpm');
+    $('#chPlayNotes').onclick = () => startPlayback('notes', { chords: chordResult().segments });
+    $('#chPlayRec').onclick = () => startPlayback('orig', { chords: chordResult().segments });
+    $('#chStop').onclick = () => stopPlayback();
+    const chordLabel = () => { const r = chordResult(); return `Chords suggested for “${cur.idea.title}” (key ${r.key}, ${chordOpts.per === 'half' ? 'two chords' : 'one chord'} a bar of ${chordOpts.beats} beats${r.bpm ? `, about ${r.bpm} BPM` : ''}):\n` + chordText(r); };
+    $('#chToSong').onclick = async () => { await saveNow(); await core.lib.addChordsToSong(cur.idea, chordLabel()); };
+    $('#chCopy').onclick = async () => {
+      const text = chordLabel();
+      try { await navigator.clipboard.writeText(text); notice('Chords copied: paste them wherever you like.'); }
+      catch (e) {
+        const ta = Object.assign(document.createElement('textarea'), { value: text, rows: 6, readOnly: true, className: 'copy-box' });
+        await core.lib.modal('Copy these chords', ta, [{ label: 'Done', value: true }]);
+      }
+    };
     $('#btnFit').onclick = () => {
       // one setting for the whole melody, checked before it is applied; the notes themselves never change
       const ms = cur.idea.notes.map((n) => n.midi), g = guitar(), r = SC.octaveOptions(ms, g.tuning, g.maxFret), to = SC.fitShift(ms, octaveShift(), g.tuning, g.maxFret, g.comfort);
