@@ -2138,6 +2138,15 @@
     const txt = cur.idea.title + '\n' + SC.textTab(cur.idea.notes, frets, k, g);
     deliver(new Blob([txt], { type: 'text/plain' }), safeName(cur.idea.title) + ' - tab.txt');
   }
+  /* Sheet music for notation programs: the notes as corrected, the rhythm rounded to sixteenths at
+     the tempo and bar length shown under "Chords that could go with it", with its chords. */
+  function exportXml() {
+    if (!cur.idea.notes.length) { notice('There are no notes to export yet.'); return; }
+    const r = cur.idea.notes.length >= 4 ? chordResult() : null;
+    const x = window.SongLib.musicXML(cur.idea.notes, { title: cur.idea.title, bpm: (r && r.bpm) || 100, beatsPerBar: +(chordOpts.beats || 4), key: r ? r.key : '', chords: r ? r.segments : [] });
+    deliver(new Blob([x.xml], { type: 'application/vnd.recordare.musicxml+xml' }), safeName(cur.idea.title) + '.musicxml',
+      `Sheet music for MuseScore, Finale, Sibelius or Dorico: ${x.measures} bar${x.measures === 1 ? '' : 's'} at ${x.bpm} BPM. The notes are as you corrected them; the rhythm is rounded to sixteenth notes, so check it (set the tempo and bar length under “Chords that could go with it”).`);
+  }
   async function deleteIdea() {
     const id = cur.idea.id;
     const songs = (await store.all('songs')).filter((s) => (s.recordingIds || []).includes(id));
@@ -2229,6 +2238,7 @@
     $('#xAudio').onclick = exportAudio;
     $('#xMidi').onclick = exportMidi;
     $('#xTab').onclick = exportTab;
+    $('#xXml').onclick = exportXml;
     $('#btnDelete').onclick = deleteIdea;
     for (const b of document.querySelectorAll('#notebar button')) b.onclick = () => act(b.dataset.act);
     document.addEventListener('keydown', (e) => {

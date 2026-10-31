@@ -283,6 +283,22 @@ const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   ok(L.chartChords('{c: Verse}\n[G]Down the [C]road\n[D7]x [G]y\n[Chorus]\n[N.C.]stop', 0).join(' ') === 'G C D7' && L.chartChords('[G]a [Em]b', -2, true).join(' ') === 'F Dm',
     'The chords of a chart in order, once each, moved for a capo when the chart has the sounding chords');
 
+  // ---------- v0.7.0: sheet music (MusicXML) ----------
+  const balanced = (x) => { const st = []; for (const m of x.replace(/<\?[^>]*\?>|<!DOCTYPE[^>]*>/g, '').matchAll(/<(\/?)([a-z][\w-]*)[^>]*?(\/?)>/g)) { if (m[3]) continue; if (!m[1]) st.push(m[2]); else if (st.pop() !== m[2]) return false; } return st.length === 0; };
+  const barsOk = (x, perBar) => [...x.matchAll(/<measure number="\d+">([\s\S]*?)<\/measure>/g)].every((m) => [...m[1].matchAll(/<note>[\s\S]*?<duration>(\d+)<\/duration>/g)].reduce((a, d) => a + +d[1], 0) === perBar);
+  const mx = L.musicXML(tune(MARY, 100), { title: 'Mary & <test>', bpm: 100, beatsPerBar: 4, key: 'C', chords: mary.segments });
+  ok(balanced(mx.xml) && mx.measures === 8 && mx.notes === 26 && barsOk(mx.xml, 16) && /<work-title>Mary &amp; &lt;test&gt;<\/work-title>/.test(mx.xml) && /<fifths>0<\/fifths>/.test(mx.xml) && /<per-minute>100<\/per-minute>/.test(mx.xml) && (mx.xml.match(/<harmony>/g) || []).length === 8,
+    `"Mary had a little lamb" as sheet music: well-formed MusicXML, 8 bars of 4/4 that each add up, all 26 notes, the title made safe, C major, 100 BPM, a chord symbol per bar`);
+  const held = L.musicXML([{ midi: 67, start: 0, end: 0.6 * 3 }, { midi: 69, start: 0.6 * 3, end: 0.6 * 6 }], { bpm: 100, beatsPerBar: 4, key: 'G' });
+  ok(barsOk(held.xml, 16) && /<tie type="start"\/>/.test(held.xml) && /<tie type="stop"\/>/.test(held.xml) && held.measures === 2 && /<fifths>1<\/fifths>/.test(held.xml),
+    'A note held across the bar line is tied into the next bar; G major has one sharp');
+  const fl = L.musicXML([{ midi: 70, start: 0, end: 0.5 }, { midi: 63, start: 0.6, end: 1.1 }, { midi: 65, start: 1.2, end: 1.7 }, { midi: 70, start: 1.8, end: 2.4 }], { bpm: 100, beatsPerBar: 3, key: 'Bb', chords: [{ start: 0, chord: 'Bb' }, { start: 0.6, chord: 'Ebmaj7' }, { start: 1.2, chord: 'F7/A' }] });
+  ok(/<step>B<\/step><alter>-1<\/alter>/.test(fl.xml) && /<step>E<\/step><alter>-1<\/alter>/.test(fl.xml) && /<fifths>-2<\/fifths>/.test(fl.xml) && /<beats>3<\/beats>/.test(fl.xml) && barsOk(fl.xml, 12) &&
+    /<kind text="maj7">major-seventh<\/kind>/.test(fl.xml) && /<kind text="7">dominant<\/kind><bass><bass-step>A<\/bass-step><\/bass>/.test(fl.xml),
+    'In B flat the notes are spelled with flats (Bb, Eb), bars of 3/4, and chord symbols keep their kind and bass (Ebmaj7, F7/A)');
+  const gap = L.musicXML([{ midi: 60, start: 0, end: 0.3 }, { midi: 62, start: 1.2, end: 1.5 }], { bpm: 100, beatsPerBar: 4 });
+  ok(/<rest\/>/.test(gap.xml) && barsOk(gap.xml, 16) && L.musicXML([], {}).measures === 1, 'Gaps become rests; no notes give one empty bar');
+
   console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
   process.exit(fails ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(2); });

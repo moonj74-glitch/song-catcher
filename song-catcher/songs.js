@@ -1064,6 +1064,89 @@
     return lines.join('\n');
   };
 
+  /* ---------- sheet music (MusicXML) for a captured melody ---------- */
+  /* A captured melody as MusicXML, the file notation programs (MuseScore, Finale, Sibelius, Dorico)
+     open: one part, the key signature of the key, the tempo, bars of beatsPerBar quarter notes, the
+     rhythm rounded to the nearest sixteenth (notes crossing a bar line are tied, gaps become rests),
+     and chord symbols over the notes where given. opts: { title, bpm, beatsPerBar, key, chords:
+     [{ start, chord }] }. Returns { xml, measures, notes, rounding }. The pitches are exact; the
+     rhythm is only as steady as the singing, so the file says it is a rounded transcription. */
+  const XML_ESC = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const FIFTHS = { C: 0, G: 1, D: 2, A: 3, E: 4, B: 5, 'F#': 6, 'C#': 7, F: -1, Bb: -2, Eb: -3, Ab: -4, Db: -5, Gb: -6, Cb: -7 };
+  const KINDS = { '': 'major', M: 'major', maj: 'major', m: 'minor', min: 'minor', '-': 'minor', 7: 'dominant', maj7: 'major-seventh', M7: 'major-seventh', m7: 'minor-seventh', min7: 'minor-seventh',
+    dim: 'diminished', '°': 'diminished', dim7: 'diminished-seventh', m7b5: 'half-diminished', 'ø': 'half-diminished', aug: 'augmented', '+': 'augmented', sus4: 'suspended-fourth', sus: 'suspended-fourth', sus2: 'suspended-second',
+    6: 'major-sixth', m6: 'minor-sixth', 9: 'dominant-ninth', maj9: 'major-ninth', m9: 'minor-ninth', 5: 'power' };
+  const DUR = [[16, 'whole', 0], [12, 'half', 1], [8, 'half', 0], [6, 'quarter', 1], [4, 'quarter', 0], [3, 'eighth', 1], [2, 'eighth', 0], [1, '16th', 0]];
+  L.musicXML = function (notes, opts) {
+    opts = opts || {};
+    notes = (notes || []).filter((n) => Number.isFinite(n.midi) && n.end > n.start).slice().sort((a, b) => a.start - b.start);
+    const bpm = Math.max(30, Math.min(260, +opts.bpm || 100)), beats = Math.max(1, Math.min(12, +opts.beatsPerBar || 4)), D = 4; // divisions per quarter note
+    const P = 60 / bpm, step = P / D, perBar = beats * D, t0 = notes.length ? notes[0].start : 0;
+    const k = L.parseKey(opts.key || '') || { root: 0, minor: false, name: 'C' };
+    const major = k.minor ? (k.root + 3) % 12 : k.root, majName = MAJOR_NAMES[major];
+    const fifths = FIFTHS[majName] != null ? FIFTHS[majName] : 0, flats = fifths < 0;
+    // onto the sixteenth grid: each note from its rounded start to its rounded end (at least one step, never past the next note)
+    const ev = [];
+    notes.forEach((n, i) => {
+      const s = Math.max(0, Math.round((n.start - t0) / step));
+      let e = Math.max(s + 1, Math.round((n.end - t0) / step));
+      if (ev.length && s < ev[ev.length - 1].e) return; // two notes rounded onto the same sixteenth: the first is kept
+      const nx = notes[i + 1]; if (nx) e = Math.min(e, Math.max(s + 1, Math.round((nx.start - t0) / step)));
+      ev.push({ s, e, midi: Math.round(n.midi) });
+    });
+    const chords = (opts.chords || []).map((c) => ({ at: Math.max(0, Math.round((c.start - t0) / step)), p: L.parseChord(c.chord), name: c.chord })).filter((c) => c.p);
+    const end = ev.length ? Math.ceil(ev[ev.length - 1].e / perBar) * perBar : perBar;
+    // the timeline in pieces that never cross a bar line: notes (tied across bars) and rests
+    const items = []; let t = 0;
+    const push = (from, to, midi) => { for (let a = from; a < to;) { const b = Math.min(to, (Math.floor(a / perBar) + 1) * perBar); items.push({ a, b, midi, tieStart: midi != null && b < to, tieStop: midi != null && a > from }); a = b; } };
+    for (const x of ev) { if (x.s > t) push(t, x.s, null); push(x.s, x.e, x.midi); t = x.e; }
+    if (t < end) push(t, end, null);
+    const spell = (m) => {
+      const pc = ((m % 12) + 12) % 12, oct = Math.floor(m / 12) - 1;
+      const name = (flats ? FLAT : SHARP)[pc];
+      return { step: name[0], alter: name.length > 1 ? (name[1] === 'b' ? -1 : 1) : 0, octave: name === 'Cb' ? oct + 1 : oct };
+    };
+    const noteXml = (it, len, first, last) => {
+      const d = DUR.find((x) => x[0] <= len), type = d[1], dot = d[2] ? '<dot/>' : '';
+      if (it.midi == null) return `<note><rest/><duration>${d[0]}</duration><type>${type}</type>${dot}</note>`;
+      const sp = spell(it.midi), ties = [];
+      if (it.tieStop || !first) ties.push('stop');
+      if (it.tieStart || !last) ties.push('start');
+      return `<note><pitch><step>${sp.step}</step>${sp.alter ? `<alter>${sp.alter}</alter>` : ''}<octave>${sp.octave}</octave></pitch><duration>${d[0]}</duration>` +
+        ties.map((x) => `<tie type="${x}"/>`).join('') + `<type>${type}</type>${dot}` + (ties.length ? `<notations>${ties.map((x) => `<tied type="${x}"/>`).join('')}</notations>` : '') + '</note>';
+    };
+    const harmony = (c) => {
+      const r = (flats ? FLAT : SHARP)[c.p.root], q = String(c.p.quality).replace(/[()]/g, ''), kind = KINDS[q] || (/^m(?!aj)/.test(q) ? 'minor' : 'major');
+      const bass = c.p.bass != null ? (flats ? FLAT : SHARP)[c.p.bass] : '';
+      return `<harmony><root><root-step>${r[0]}</root-step>${r.length > 1 ? `<root-alter>${r[1] === 'b' ? -1 : 1}</root-alter>` : ''}</root><kind text="${XML_ESC(q)}">${kind}</kind>` +
+        (bass ? `<bass><bass-step>${bass[0]}</bass-step>${bass.length > 1 ? `<bass-alter>${bass[1] === 'b' ? -1 : 1}</bass-alter>` : ''}</bass>` : '') + '</harmony>';
+    };
+    let body = '', bar = -1, noteCount = 0;
+    for (const it of items) {
+      const b = Math.floor(it.a / perBar);
+      if (b !== bar) {
+        if (bar >= 0) body += '</measure>';
+        bar = b;
+        body += `<measure number="${b + 1}">`;
+        if (b === 0) body += `<attributes><divisions>${D}</divisions><key><fifths>${fifths}</fifths><mode>${k.minor ? 'minor' : 'major'}</mode></key><time><beats>${beats}</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>` +
+          `<direction placement="above"><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>${bpm}</per-minute></metronome></direction-type><sound tempo="${bpm}"/></direction>`;
+      }
+      // chord symbols that fall within this piece go before it
+      for (const c of chords) if (c.at >= it.a && c.at < it.b && !c.done) { body += harmony(c); c.done = true; }
+      // split the length into note values that exist (with ties between them)
+      let len = it.b - it.a; const parts = [];
+      while (len > 0) { const d = DUR.find((x) => x[0] <= len); parts.push(d[0]); len -= d[0]; }
+      parts.forEach((pl, j) => { body += noteXml(it, pl, j === 0, j === parts.length - 1); if (it.midi != null && j === 0 && !it.tieStop) noteCount++; });
+    }
+    body += '</measure>';
+    const title = XML_ESC(opts.title || 'Song idea');
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 4.0 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">\n` +
+      `<score-partwise version="4.0"><work><work-title>${title}</work-title></work><identification><encoding><software>Song Catcher</software></encoding>` +
+      `<miscellaneous><miscellaneous-field name="note">Transcribed from a recording by Song Catcher: pitches as corrected; rhythm rounded to sixteenth notes at ${bpm} BPM.</miscellaneous-field></miscellaneous></identification>` +
+      `<part-list><score-part id="P1"><part-name>Melody</part-name></score-part></part-list><part id="P1">${body}</part></score-partwise>\n`;
+    return { xml, measures: bar + 1, notes: noteCount, bpm, beats };
+  };
+
   /* Which harmonica fits a song key in a given position (1st: straight harp; 2nd: cross harp,
      usual for blues; 3rd: often for minor keys). Returns the harmonica key. */
   const POS_SHIFT = { 1: 0, 2: 5, 3: 10, 4: 3, 5: 8, 12: 7 };

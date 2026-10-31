@@ -32,7 +32,7 @@ const savedNow = (p) => p.waitForFunction(() => /Saved on this device/.test(docu
     args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream',
       '--use-file-for-fake-audio-capture=' + MARY, '--autoplay-policy=no-user-gesture-required'],
   });
-  const context = await browser.newContext({ permissions: ['microphone', 'clipboard-read', 'clipboard-write'], viewport: { width: 390, height: 844 } });
+  const context = await browser.newContext({ permissions: ['microphone', 'clipboard-read', 'clipboard-write'], viewport: { width: 390, height: 844 }, acceptDownloads: true });
   const p = await context.newPage();
   const errors = [];
   p.on('pageerror', (e) => errors.push(e.message));
@@ -137,7 +137,16 @@ const savedNow = (p) => p.waitForFunction(() => /Saved on this device/.test(docu
   await p.waitForSelector('#edit:not([hidden])');
   const crc1 = await p.evaluate(async () => { const a = await SCCore.store.get('audio', SongCatcher.cur.idea.id); return SC.crc32(new Uint8Array(a.buf)); });
   ok(crc1 === crc0 && await p.evaluate(() => JSON.stringify(SongCatcher.cur.idea.notes)) === notes0, 'The recording and the notes are exactly as before: chords are only suggested');
-  // 6. short melodies: nothing to suggest yet
+  // 6. sheet music: the same tune, tempo, bars and chords in a file notation programs open
+  const [dl] = await Promise.all([p.waitForEvent('download'), p.click('#xXml')]);
+  const xmlFile = path.join(OUT, 'tune.musicxml');
+  await dl.saveAs(xmlFile);
+  const xmlText = fs.readFileSync(xmlFile, 'utf8');
+  const parsed = await p.evaluate((t) => { const d = new DOMParser().parseFromString(t, 'application/xml'); return { error: !!d.querySelector('parsererror'), measures: d.querySelectorAll('measure').length, pitched: d.querySelectorAll('note pitch').length, chords: [...d.querySelectorAll('harmony root-step')].map((x) => x.textContent).join(' '), tempo: (d.querySelector('per-minute') || {}).textContent }; }, xmlText);
+  ok(dl.suggestedFilename().endsWith('.musicxml') && !parsed.error && parsed.measures === 8 && parsed.pitched >= 26 && parsed.tempo === '100' && parsed.chords.split(' ').length === 8 && /notes are as you corrected them; the rhythm is rounded/.test(await p.textContent('#notice')),
+    `Sheet music (MusicXML): a file that parses, ${parsed.measures} bars at ${parsed.tempo} BPM with the chords (${parsed.chords}), and the message says the rhythm is rounded`);
+
+  // 7. short melodies: nothing to suggest yet
   await p.evaluate(async () => { const i = SongCatcher.cur.idea; i.notes = i.notes.slice(0, 3); await SCCore.store.put('ideas', i); });
   await p.reload();
   await p.waitForFunction(() => window.SCCore && SCCore.view === 'home' && SCCore.db, null, { timeout: 15000 });
