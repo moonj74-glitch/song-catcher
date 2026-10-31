@@ -830,7 +830,7 @@
   const x = -1;
   const OPEN = {
     C: [x, 3, 2, 0, 1, 0], C7: [x, 3, 2, 3, 1, 0], Cmaj7: [x, 3, 2, 0, 0, 0], Cadd9: [x, 3, 2, 0, 3, 0], Csus2: [x, 3, 0, 0, 1, 3], Csus4: [x, 3, 3, 0, 1, 1], 'C/G': [3, 3, 2, 0, 1, 0], 'C/E': [0, 3, 2, 0, 1, 0],
-    D: [x, x, 0, 2, 3, 2], Dm: [x, x, 0, 2, 3, 1], D7: [x, x, 0, 2, 1, 2], Dmaj7: [x, x, 0, 2, 2, 2], Dm7: [x, x, 0, 2, 1, 1], Dsus2: [x, x, 0, 2, 3, 0], Dsus4: [x, x, 0, 2, 3, 3], 'D/F#': [2, x, 0, 2, 3, 2], Dadd9: [x, x, 0, 2, 3, 0], D6: [x, x, 0, 2, 0, 2],
+    D: [x, x, 0, 2, 3, 2], Dm: [x, x, 0, 2, 3, 1], D7: [x, x, 0, 2, 1, 2], Dmaj7: [x, x, 0, 2, 2, 2], Dm7: [x, x, 0, 2, 1, 1], Dsus2: [x, x, 0, 2, 3, 0], Dsus4: [x, x, 0, 2, 3, 3], 'D/F#': [2, x, 0, 2, 3, 2], Dadd9: [x, 5, 4, 2, 3, 0], D6: [x, x, 0, 2, 0, 2],
     E: [0, 2, 2, 1, 0, 0], Em: [0, 2, 2, 0, 0, 0], E7: [0, 2, 0, 1, 0, 0], Em7: [0, 2, 0, 0, 0, 0], Emaj7: [0, 2, 1, 1, 0, 0], Esus4: [0, 2, 2, 2, 0, 0], Esus2: [0, 2, 4, 4, 0, 0],
     F: [1, 3, 3, 2, 1, 1], Fmaj7: [x, x, 3, 2, 1, 0], 'F/C': [x, 3, 3, 2, 1, 1],
     G: [3, 2, 0, 0, 0, 3], G7: [3, 2, 0, 0, 0, 1], Gmaj7: [3, 2, 0, 0, 0, 2], G6: [3, 2, 0, 0, 0, 0], Gsus4: [3, x, 0, 0, 1, 3], 'G/B': [x, 2, 0, 0, 0, 3], 'G/D': [x, x, 0, 0, 0, 3], Gadd9: [3, 0, 0, 2, 0, 3],
@@ -842,10 +842,17 @@
     m7: [[0, 2, 0, 0, 0, 0], [x, 0, 2, 0, 1, 0]], maj7: [[0, 2, 1, 1, 0, 0], [x, 0, 2, 1, 2, 0]], sus4: [[0, 2, 2, 2, 0, 0], [x, 0, 2, 2, 3, 0]], sus2: [null, [x, 0, 2, 2, 0, 0]],
   };
   const formOf = (q) => ({ M: '', maj: '', min: 'm', '-': 'm', min7: 'm7', '-7': 'm7', M7: 'maj7', sus: 'sus4' }[q] != null ? { M: '', maj: '', min: 'm', '-': 'm', min7: 'm7', '-7': 'm7', M7: 'maj7', sus: 'sus4' }[q] : q);
+  // a barre only when four fingers are not enough: across every string from the lowest one at the lowest fret
+  function barreOf(fr) {
+    const held = fr.filter((f) => f > 0);
+    if (held.length <= 4) return null;
+    const minF = Math.min.apply(null, held), from = fr.indexOf(minF);
+    return fr.slice(from).every((f) => f >= minF) ? { fret: minF, from, to: fr.length - 1 } : null;
+  }
   function standardShape(p, name) {
     const spell = (r) => SHARP[r] + p.quality + (p.bass != null ? '/' + SHARP[p.bass] : ''), flat = (r) => FLAT[r] + p.quality + (p.bass != null ? '/' + FLAT[p.bass] : '');
     const known = OPEN[name] || OPEN[spell(p.root)] || OPEN[flat(p.root)];
-    if (known) return { frets: known.slice(), base: 1, barre: name.startsWith('F') && !/maj7/.test(name) && known[5] === 1 ? { fret: 1, from: 0, to: 5 } : null, exact: true };
+    if (known) return { frets: known.slice(), base: 1, barre: barreOf(known), exact: true };
     const f = FORMS[formOf(p.quality)];
     if (!f || p.bass != null) return null;
     const cands = [];

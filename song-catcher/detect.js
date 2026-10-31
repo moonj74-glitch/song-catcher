@@ -767,7 +767,7 @@
     g = g || Object.assign(SC.guitarSetup(), { label: 'Standard tuning (E A D G B E)' });
     const labels = SC.stringLabels(g.open, g.flats).slice().reverse(), lw = Math.max.apply(null, labels.map((l) => l.length));
     const rows = labels.map((l) => l.padEnd(lw, ' ') + '|');
-    let names = '  ';
+    let names = ' '.repeat(lw + 1);
     notes.forEach((nt, i) => {
       const p = frets[i];
       const w = Math.max(3, SC.midiName(nt.midi).length + 1);

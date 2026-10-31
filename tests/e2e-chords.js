@@ -90,6 +90,18 @@ const savedNow = (p) => p.waitForFunction(() => /Saved on this device/.test(docu
   await p.fill('#chBpm', ''); await p.press('#chBpm', 'Tab');
   ok(await chips(p) === first, 'Clearing the tempo goes back to the guess');
 
+  // 3b. a chord chosen by tapping belongs to the notes as they were: changing a note clears the choices
+  await p.click('#chStrip .chip[data-seg="1"]');
+  ok((await chips(p)).includes('*'), 'A tapped choice is marked');
+  await p.click('#tab rect[data-i="5"]');
+  await p.click('[data-act="up"]');
+  await p.waitForTimeout(300);
+  ok(!(await chips(p)).includes('*'), 'After a note is corrected the bars are worked out again, so earlier choices are cleared rather than landing on the wrong bar');
+  await p.click('[data-act="undo"]');
+  await p.waitForTimeout(300);
+  ok(await chips(p) === first, 'Undo brings back the same suggestion');
+  await p.evaluate(() => { SongCatcher.cur.idea.view.cursor = 0; }); // (choosing the note moved the play position)
+
   // 4. hearing it: the chord playing is lit, and Stop lets go
   await p.click('#chPlayNotes');
   await p.waitForFunction(() => document.querySelector('#chStrip .chip.now'), null, { timeout: 4000 }).catch(() => {});
@@ -102,6 +114,16 @@ const savedNow = (p) => p.waitForFunction(() => /Saved on this device/.test(docu
   const recPlaying = await p.evaluate(() => !SongCatcher.cur.audioEl.paused);
   await p.click('#chStop');
   ok(recPlaying && await p.evaluate(() => SongCatcher.cur.audioEl.paused), 'Your recording + chords plays the recording itself with the chords, and stops');
+  // a looped selection keeps its chords on every pass
+  await p.evaluate(() => { SongCatcher.cur.region = { a: 0.3, b: 1.2 }; SongCatcher.cur.idea.view.cursor = 0.3; });
+  await p.check('#loop');
+  await p.click('#chPlayNotes');
+  await p.waitForTimeout(2400); // more than two passes of the 0.9-second loop
+  const looped = await p.evaluate(() => ({ lit: document.querySelectorAll('#chStrip .chip.now').length }));
+  await p.click('#chStop');
+  await p.uncheck('#loop');
+  await p.evaluate(() => { SongCatcher.cur.region = null; });
+  ok(looped.lit === 1, 'Looping a selection with chords: still playing them (and lighting the chord) after the loop has come round');
 
   // 5. keeping them: copied, or added to a song's spare lines (never its lyrics)
   await p.click('#chCopy');
@@ -119,11 +141,15 @@ const savedNow = (p) => p.waitForFunction(() => /Saved on this device/.test(docu
   await p.waitForFunction(() => SCCore.view === 'home');
   await p.click('#ideaList li button');
   await p.waitForSelector('#edit:not([hidden])');
+  // meanwhile another screen writes to the song directly (as a backup's "Download requested" mark does);
+  // Write still holds its older copy of the song, which must not be written back over it
+  await p.evaluate(async () => { const s = (await SCCore.store.all('songs'))[0]; s.history.push({ id: 'h_marker', at: Date.now(), kind: 'note', text: 'Written by another screen (test)' }); s.exportRequestedAt = 123; await SCCore.store.put('songs', s); });
   await p.click('#chStrip .chip[data-seg="2"]'); // a choice of the user's goes in as chosen
   const added = await chips(p);
   await p.click('#chToSong');
   await p.waitForTimeout(400);
   const song = await p.evaluate(async () => (await SCCore.store.all('songs'))[0]);
+  ok(song.history.some((h) => h.id === 'h_marker') && song.exportRequestedAt === 123, 'Adding the chords keeps what another screen stored in the song meanwhile (Write’s older copy is not written back)');
   const want = added.replace(/\*/g, '').split(' ');
   ok(song.draft === '[C]Words that must stay as typed' && song.spare.includes('Chords suggested for') && song.spare.includes(`| ${want.slice(0, 4).join(' | ')} |`) &&
     /Chord suggestions from the captured idea/.test(song.history.map((h) => h.text).join(' ')),

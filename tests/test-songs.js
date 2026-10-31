@@ -283,6 +283,9 @@ const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   ok(L.chartChords('{c: Verse}\n[G]Down the [C]road\n[D7]x [G]y\n[Chorus]\n[N.C.]stop', 0).join(' ') === 'G C D7' && L.chartChords('[G]a [Em]b', -2, true).join(' ') === 'F Dm',
     'The chords of a chart in order, once each, moved for a capo when the chart has the sounding chords');
 
+  const dadd9 = L.chordShape('Dadd9'), fc = L.chordShape('F/C');
+  ok(sh('Dadd9') === 'x54230' && [2, 6, 9, 4].every((pc) => tones('Dadd9').includes(pc)) && fc.barre && fc.barre.from === 4 && L.chordShape('F').barre.from === 0 && !L.chordShape('A').barre,
+    'Dadd9 has its F# (x54230); F/C bars only the two strings at the first fret; A needs no barre');
   // ---------- v0.7.0: sheet music (MusicXML) ----------
   const balanced = (x) => { const st = []; for (const m of x.replace(/<\?[^>]*\?>|<!DOCTYPE[^>]*>/g, '').matchAll(/<(\/?)([a-z][\w-]*)[^>]*?(\/?)>/g)) { if (m[3]) continue; if (!m[1]) st.push(m[2]); else if (st.pop() !== m[2]) return false; } return st.length === 0; };
   const barsOk = (x, perBar) => [...x.matchAll(/<measure number="\d+">([\s\S]*?)<\/measure>/g)].every((m) => [...m[1].matchAll(/<note>[\s\S]*?<duration>(\d+)<\/duration>/g)].reduce((a, d) => a + +d[1], 0) === perBar);

@@ -108,6 +108,7 @@ const arrSel = (p, label, v) => p.selectOption(`#wArrangements select[aria-label
   await p.click('#stShapes');
   await p.waitForTimeout(300);
   const onStage = await shapes(p, '#stChart .stage-shapes');
+  ok(!/Returned to your performance/.test(await p.textContent('#stNotice')), 'Showing the shapes does not claim the show was reopened');
   ok(onStage.length === 7 && await p.$eval('#stShapes', (b) => b.getAttribute('aria-pressed')) === 'true' && await p.$eval('#stChart', (c) => c.firstElementChild.classList.contains('stage-shapes') && /willows/.test(c.textContent)), `"Shapes" shows them above the words (${onStage.length} chords)`);
   await p.reload();
   await p.waitForFunction(() => window.SCCore && SCCore.view === 'stage', null, { timeout: 15000 });

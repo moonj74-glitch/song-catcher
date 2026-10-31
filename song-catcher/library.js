@@ -399,14 +399,15 @@
   /* The practice player: a song's recording with a position bar, 5-second steps, a slower or
      faster speed that keeps the pitch, and a loop between two points (A and B). One player at a
      time; it stops for a scratch take and when Write is left. */
-  let player = null, practice = null;
+  let player = null, practice = null, playGen = 0;
   async function playIdea(id) {
-    const au = await C.store.get('audio', id);
+    const gen = ++playGen; // a quicker second tap wins; this one stands down after its reads
+    const au = await C.store.get('audio', id), idea = au && await C.store.get('ideas', id);
+    if (gen !== playGen) return;
     if (!au) { C.notice('That recording is missing from this device.'); return; }
     const keep = practice && practice.id === id ? practice : null;
     if (player) { player.pause(); URL.revokeObjectURL(player.src); }
     C.audioSession('playback');
-    const idea = await C.store.get('ideas', id);
     player = new Audio(URL.createObjectURL(new Blob([au.buf], { type: au.mime || 'audio/wav' })));
     player.preservesPitch = true; player.mozPreservesPitch = true; player.webkitPreservesPitch = true;
     practice = { id, title: idea ? idea.title : 'Recording', a: keep ? keep.a : null, b: keep ? keep.b : null, speed: keep ? keep.speed : 1 };
@@ -803,14 +804,23 @@
     for (const s of all.slice(0, 300)) body.appendChild(el('button', { type: 'button', class: 'pick-item', onclick: () => closeModal(s.id) }, s.title));
     const chosen = await modal('Add this recording to a song', body, [{ label: 'Cancel', value: null }]);
     if (!chosen) return;
-    const s = (current && current.id === chosen && !dirty) ? current : await songsStore.get(chosen);
-    if (!s.recordingIds.includes(idea.id)) {
+    await editStoredSong(chosen, (s) => {
+      if (s.recordingIds.includes(idea.id)) return false;
       s.recordingIds.push(idea.id);
       s.history.push({ id: L.newId('h'), at: Date.now(), kind: 'recording', text: `Attached recording “${idea.title}”` });
-      s.updatedAt = Date.now();
-      await songsStore.put(s);
-    }
+    });
     renderIdeaSong(idea);
+  }
+  /* A change made to a song from another screen: always to the stored song (Write's copy may be older
+     than what other screens have stored since), and Write's copy follows: replaced by the stored one
+     when it has no unsaved changes, otherwise given the same change so its next save keeps it. */
+  async function editStoredSong(id, change) {
+    const s = await songsStore.get(id);
+    if (!s || change(s) === false) return s;
+    s.updatedAt = Date.now();
+    await songsStore.put(s);
+    if (current && current.id === id) { if (dirty) change(current); else current = L.normalizeSong(JSON.parse(JSON.stringify(s))); }
+    return s;
   }
 
   /* ================= wiring ================= */
@@ -889,11 +899,11 @@
       id = await modal('Add the chords to which song?', body, [{ label: 'Cancel', value: null }]);
       if (!id) return false;
     }
-    const s = (current && current.id === id && !dirty) ? current : await songsStore.get(id);
-    s.spare = (s.spare && s.spare.trim() ? s.spare.replace(/\s+$/, '') + '\n\n' : '') + text;
-    s.history.push({ id: L.newId('h'), at: Date.now(), kind: 'note', text: `Chord suggestions from the captured idea “${idea.title}” added to the spare lines` });
-    s.updatedAt = Date.now();
-    await songsStore.put(s);
+    const s = await editStoredSong(id, (x) => {
+      x.spare = (x.spare && x.spare.trim() ? x.spare.replace(/\s+$/, '') + '\n\n' : '') + text;
+      x.history.push({ id: L.newId('h'), at: Date.now(), kind: 'note', text: `Chord suggestions from the captured idea “${idea.title}” added to the spare lines` });
+    });
+    if (!s) { C.notice('That song could not be found.'); return false; }
     C.notice(`Added to the spare lines of “${s.title}” (under Spare lines and alternate verses in Write). Nothing in its lyrics was changed.`, false, [{ label: 'Open it', fn: () => C.navigate('write', s.id) }]);
     return true;
   }

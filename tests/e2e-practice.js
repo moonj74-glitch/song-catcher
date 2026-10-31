@@ -96,6 +96,10 @@ const server = http.createServer((q, r) => {
   await p.waitForFunction(() => window.__media.some((m) => !m.paused), null, { timeout: 3000 });
   const keptSpeed = await media();
   ok(keptSpeed.rate === 1, 'Played again after closing: normal speed');
+  await p.click('#wPractice button:has-text("Close")');
+  await p.dblclick('#wRecordings button:has-text("Play")'); // a quick double tap
+  await p.waitForTimeout(800);
+  ok(await p.evaluate(() => window.__media.filter((m) => !m.paused).length) === 1, 'A quick double tap on Play starts one player, not two');
   await p.click('#nav [data-tab="songs"]');
   await p.waitForFunction(() => SCCore.view === 'songs');
   ok(await p.evaluate(() => window.__media.every((m) => m.paused)), 'Leaving Write stops it');

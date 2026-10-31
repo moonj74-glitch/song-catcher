@@ -18,6 +18,18 @@ To try it on a PC without Netlify, open `song-catcher/index.html` in Chrome or E
 
 Read `CLAUDE.md` first. It has the current status, the rules the code must keep, how to run the tests, and how to deliver a new version.
 
+## Changes in v0.7.0
+
+New tools for writing and playing, and a fresher look.
+
+- **Your tuning and capo on the Capture tab.** Choose DADGAD, Open G, Open D, Drop D or half step down, and a capo, for each idea. The tab, the fretboard (with the capo drawn) and the text tab follow it, counting frets from the capo.
+- **Chords that could go with it.** For a captured melody the app guesses the key and tempo (and says when it is a guess), suggests a chord for each bar from the chords of the key, and shows them over the tab. Tap a chord to try the next suggestion; play the notes or your own recording with soft strummed chords; copy the chords, or add them to the song's spare lines (never its lyrics). Nothing about the recording changes.
+- **Sheet music.** Export a captured melody as MusicXML for MuseScore, Finale, Sibelius or Dorico, with the key, tempo, bars and chords; the rhythm is rounded to sixteenth notes, and the app says so.
+- **Chord shapes.** Write shows a diagram for every chord in the chart: the usual open and barre shapes in standard tuning, worked-out shapes for other tunings, and with a capo what each shape sounds like. The stage has a Shapes button, and Chart layout can print shapes under the title.
+- **Practice player.** A song's recordings play with a position bar, 5-second steps, slower or faster speeds that keep the pitch, an A–B loop, and "Log this practice".
+- **Tuner and metronome.** An arc gauge for the tuner; beat lights, eighths and triplets for the metronome.
+- **Look and feel.** Pictures in the menu, a picture of each idea's melody, a search box for a long list of ideas, song tiles coloured by readiness, tidier controls on phones, light and dark.
+
 ## Changes in v0.6.5
 
 Guitar tab fix, second part. Automatic now always places as many notes as any setting can: a melody that fits as sung is never shifted into question marks to reach easier frets (v0.6.4 could do that, for example E2 G#5 A5 A#5 B5 C6). Each "Guitar plays" choice is checked against the whole melody: a choice that would leave notes without a position is greyed out, says how many notes would not fit, and the line beside the control says which notes and why. A setting saved earlier that leaves notes as ? shows "Fit melody to guitar", which applies the nearest setting that places every note and updates the dropdown, tab and fretboard together. When no single setting can place every note, the app says which notes conflict and why, keeps every note, and never claims a complete fit. Guitar plays never changes the recording, the corrected notes or their timing; a note's own Octave buttons still correct the note, with Undo and Redo as before.

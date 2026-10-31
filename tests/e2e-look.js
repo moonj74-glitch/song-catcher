@@ -54,6 +54,12 @@ const server = http.createServer((q, r) => {
   ok(await p.$$eval('#ideaList li:not([hidden])', (a) => a.length) === 0 && !(await p.$eval('#ideaNone', (x) => x.hidden)), 'No match says so');
   await p.fill('#ideaSearch', '');
   ok(await p.$$eval('#ideaList li:not([hidden])', (a) => a.length) === 8 && await p.$eval('#ideaNone', (x) => x.hidden), 'Clearing the search shows them all again');
+  await p.fill('#ideaSearch', 'xyz');
+  await p.evaluate(async () => { for (const id of ['idea_look_6', 'idea_look_7']) { await SCCore.store.del('ideas', id); await SCCore.store.del('audio', id); } });
+  await p.click('#nav [data-tab="songs"]'); await p.waitForFunction(() => SCCore.view === 'songs');
+  await p.click('#nav [data-tab="capture"]'); await p.waitForFunction(() => SCCore.view === 'home');
+  await p.waitForTimeout(200);
+  ok(await p.$eval('#ideaSearch', (x) => x.hidden && x.value === '') && await p.$$eval('#ideaList li:not([hidden])', (a) => a.length) === 6, 'With six ideas left the search box goes away and no old search keeps hiding them');
 
   // 2. songs: a tile with the first letter, coloured by readiness
   await p.click('#nav [data-tab="songs"]');
@@ -64,6 +70,7 @@ const server = http.createServer((q, r) => {
   await p.waitForTimeout(600);
   await p.click('#nav [data-tab="songs"]');
   await p.waitForFunction(() => SCCore.view === 'songs');
+  await p.waitForSelector('#songList li');
   const tile = await p.$eval('#songList li', (li) => ({ cls: li.className, initial: li.querySelector('button').dataset.initial, before: getComputedStyle(li.querySelector('button'), '::before').content, text: li.querySelector('button').textContent }));
   ok(tile.cls === 'ready-ready' && tile.initial === 'L' && tile.before === '"L"' && /^Lantern Light \(test\)/.test(tile.text), 'A song shows a tile with its first letter, marked "ready to perform"; its title still reads first');
 

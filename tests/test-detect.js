@@ -106,6 +106,13 @@ async function check(label, x, expect, extra) {
     'The text tab names the tuning and capo; E2 is playable there (the low D string at capo 2 is E2), so there is no ?');
   ok(SC.chooseOctaveShift([40, 80, 81, 82, 83, 84], dg.tuning, dg.maxFret, dg.comfort) === 0 && SC.octaveOptions([38], dg.tuning, dg.maxFret).options.find((o) => o.k === 0).below.join() === '0',
     'With a capo the whole-melody rules still hold: E2 to C6 fits as sung on DADGAD capo 2; D2 is below it');
+  {
+    // with two-letter string names (Eb, Bb) the note names still sit over their frets
+    const hg = Object.assign(SC.guitarSetup([39, 44, 49, 54, 58, 63], 0), { label: 'Half step down', flats: true });
+    const ht = SC.textTab([{ midi: 63 }, { midi: 61 }], SC.fingerTab([63, 61], hg.tuning, hg.maxFret, hg.comfort), 0, hg).split('\n');
+    const nameLine = ht[ht.indexOf('Sung notes:') + 1], top = ht.find((l) => l.startsWith('eb|')), bb = ht.find((l) => l.startsWith('Bb|'));
+    ok(nameLine.indexOf('D#4') === top.indexOf('0') && nameLine.indexOf('C#4') === bb.indexOf('3'), `Half step down: note names line up with their frets\n${nameLine}\n${top}\n${bb}`);
+  }
   const whistle = [96, 98, 100, 101, 103, 104]; // C7 D7 E7 F7 G7 G#7
   const w2 = SC.tabRange(whistle, -2);
   ok(w2.out.length === 0 && SC.midiName(w2.high) === 'E8' && SC.fingerTab(whistle.map((m) => m - 24)).every(Boolean) && SC.chooseOctaveShift(whistle) === -2,

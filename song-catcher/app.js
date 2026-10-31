@@ -829,7 +829,7 @@
     if (inc.octaveMode == null) inc.octaveMode = 'auto';
     if (!OCTAVE_MODES.includes(String(inc.octaveMode))) return bad('its guitar octave setting is damaged');
     inc.octaveMode = String(inc.octaveMode);
-    if (inc.guitar != null && (typeof inc.guitar !== 'object' || (inc.guitar.tuning != null && !window.SongLib.TUNINGS[inc.guitar.tuning]) ||
+    if (inc.guitar != null && (typeof inc.guitar !== 'object' || (inc.guitar.tuning != null && !isTuning(inc.guitar.tuning)) ||
       (inc.guitar.capo != null && !(Number.isInteger(inc.guitar.capo) && inc.guitar.capo >= 0 && inc.guitar.capo <= 11)))) return bad('its guitar tuning or capo setting is damaged');
     SC.ensureSpans(inc.notes); // copies made by version 0.1.0 have no spans; give them the same ones a migrated library gets
     if (inc.cleared != null && (!Array.isArray(inc.cleared) || inc.cleared.some((c) => !Array.isArray(c) || c.length !== 2 || !Number.isFinite(c[0]) || !Number.isFinite(c[1])))) return bad('its record of deleted notes is damaged');
@@ -1204,6 +1204,7 @@
       li.appendChild(b); list.appendChild(li);
     }
     $('#ideaSearch').hidden = ideas.length <= 6; // a search box once the list is long
+    if ($('#ideaSearch').hidden) $('#ideaSearch').value = '';
     filterIdeas();
     const r = $('#resume');
     if (ideas.length) {
@@ -1363,10 +1364,11 @@
   /* ================= derived guitar data ================= */
   // The guitar this idea's tab is for: a tuning from the song library's list and a capo (since v0.7.0)
   function guitar(idea) {
-    const gi = (idea || cur.idea).guitar || {}, id = window.SongLib.TUNINGS[gi.tuning] ? gi.tuning : 'standard', t = window.SongLib.TUNINGS[id];
+    const gi = (idea || cur.idea).guitar || {}, id = isTuning(gi.tuning) ? gi.tuning : 'standard', t = window.SongLib.TUNINGS[id];
     return Object.assign(SC.guitarSetup(t.strings, gi.capo), { id, label: id === 'standard' ? 'Standard tuning (E A D G B E)' : t.label, flats: id === 'halfDown' });
   }
   const isPlain = (g) => g.id === 'standard' && !g.capo;
+  function isTuning(x) { return typeof x === 'string' && Object.prototype.hasOwnProperty.call(window.SongLib.TUNINGS, x); }
   function octaveShift() {
     const ms = cur.idea.notes.map((n) => n.midi), g = guitar();
     const auto = SC.chooseOctaveShift(ms, g.tuning, g.maxFret, g.comfort);
@@ -1740,9 +1742,16 @@
      a song's spare lines. */
   const CHORD_KEYS = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B', 'Cm', 'C#m', 'Dm', 'Ebm', 'Em', 'Fm', 'F#m', 'Gm', 'G#m', 'Am', 'Bbm', 'Bm'];
   let chordOpts = { id: null }, chordMemo = { sig: '', r: null };
+  // the choices start afresh for each idea; chords chosen by tapping are dropped when the notes change (the bars move)
+  function ensureChordOpts() {
+    if (chordOpts.id !== cur.idea.id) chordOpts = { id: cur.idea.id, key: 'auto', beats: 4, per: 'bar', bpm: '', style: 'simple', picks: {}, notesSig: '' };
+    const ns = cur.idea.notes.map((n) => n.start + ':' + n.end + ':' + n.midi).join(',');
+    if (chordOpts.notesSig !== ns) { chordOpts.notesSig = ns; chordOpts.picks = {}; }
+    return ns;
+  }
   function chordResult() {
-    if (chordOpts.id !== cur.idea.id) chordOpts = { id: cur.idea.id, key: 'auto', beats: 4, per: 'bar', bpm: '', style: 'simple', picks: {} };
-    const o = chordOpts, sig = [cur.idea.id, o.key, o.beats, o.per, o.bpm, o.style, cur.idea.notes.map((n) => n.start + ':' + n.end + ':' + n.midi).join(',')].join('|');
+    const ns = ensureChordOpts();
+    const o = chordOpts, sig = [cur.idea.id, o.key, o.beats, o.per, o.bpm, o.style, ns].join('|');
     if (chordMemo.sig !== sig) chordMemo = { sig, r: window.SongLib.suggestChords(cur.idea.notes, { key: o.key === 'auto' ? '' : o.key, beatsPerBar: +o.beats, per: o.per, bpm: +o.bpm || 0, style: o.style }) };
     const r = chordMemo.r;
     const segments = r.segments.map((sg, i) => {
@@ -1755,6 +1764,7 @@
     return window.SongLib.chordChartText(r.segments, chordOpts.per === 'half' ? 2 : 1);
   }
   function renderChords() {
+    ensureChordOpts();
     const notes = cur.idea.notes, enough = notes.length >= 4, r = enough ? chordResult() : null;
     const ks = $('#chKey'), autoLabel = r ? `Automatic (${r.autoKey}${r.keyCandidates.uncertain ? ', a guess' : ''})` : 'Automatic';
     if (ks.dataset.auto !== autoLabel) {
@@ -2105,7 +2115,7 @@
       const sc = $('#rollScroll'), x = play.t * zoom();
       if (x > sc.scrollLeft + sc.clientWidth - 40 || x < sc.scrollLeft) sc.scrollLeft = x - 40;
       if (play.t >= play.to - 0.01 || (wantOrig && cur.audioEl.ended)) {
-        if ($('#loop').checked && cur.region) { startPlayback(mode); return; }
+        if ($('#loop').checked && cur.region) { startPlayback(mode, chords ? { chords } : undefined); return; }
         stopPlayback(); return;
       }
       play.raf = requestAnimationFrame(loopFn);
@@ -2142,6 +2152,7 @@
      the tempo and bar length shown under "Chords that could go with it", with its chords. */
   function exportXml() {
     if (!cur.idea.notes.length) { notice('There are no notes to export yet.'); return; }
+    ensureChordOpts();
     const r = cur.idea.notes.length >= 4 ? chordResult() : null;
     const x = window.SongLib.musicXML(cur.idea.notes, { title: cur.idea.title, bpm: (r && r.bpm) || 100, beatsPerBar: +(chordOpts.beats || 4), key: r ? r.key : '', chords: r ? r.segments : [] });
     deliver(new Blob([x.xml], { type: 'application/vnd.recordare.musicxml+xml' }), safeName(cur.idea.title) + '.musicxml',
@@ -2195,7 +2206,7 @@
     };
     // The guitar the tab is for: a tuning and a capo, kept with the idea (only when not standard, no capo)
     for (const [id, t] of Object.entries(window.SongLib.TUNINGS)) $('#gTuning').appendChild(Object.assign(document.createElement('option'), { value: id, textContent: id === 'standard' ? 'Standard' : t.label.replace(/ \(.*\)$/, ''), title: t.label }));
-    for (let c = 0; c <= 9; c++) $('#gCapo').appendChild(Object.assign(document.createElement('option'), { value: String(c), textContent: c ? 'Capo ' + c : 'No capo' }));
+    for (let c = 0; c <= 11; c++) $('#gCapo').appendChild(Object.assign(document.createElement('option'), { value: String(c), textContent: c ? 'Capo ' + c : 'No capo' }));
     const setGuitar = () => {
       const t = $('#gTuning').value, c = +$('#gCapo').value;
       if (t === 'standard' && !c) delete cur.idea.guitar; else cur.idea.guitar = { tuning: t, capo: c };

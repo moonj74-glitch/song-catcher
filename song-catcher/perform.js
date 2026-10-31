@@ -480,6 +480,7 @@
     const lights = $('#mLights'); lights.innerHTML = '';
     for (let i = 0; i < (beats || 1); i++) lights.appendChild(el('span', { class: 'met-light' + (beats && i === 0 ? ' accent' : '') }));
     met.tick = 0;
+    const run = met.run = (met.run || 0) + 1; // lights still pending from an earlier run stay out
     met.timer = setInterval(() => {
       while (met.next < c.currentTime + 0.12) {
         const onBeat = met.tick % sub === 0, accent = onBeat && beats && met.beat % beats === 0;
@@ -490,7 +491,7 @@
         o.connect(g); g.connect(c.destination); o.start(met.next); o.stop(met.next + 0.06);
         if (onBeat) {
           const n = beats ? met.beat % beats : 0, wait = Math.max(0, (met.next - c.currentTime) * 1000);
-          setTimeout(() => { if (!met.on) return; lights.querySelectorAll('.met-light').forEach((x, k) => x.classList.toggle('lit', k === n)); }, wait);
+          setTimeout(() => { if (!met.on || met.run !== run) return; lights.querySelectorAll('.met-light').forEach((x, k) => x.classList.toggle('lit', k === n)); }, wait);
           met.beat++;
         }
         met.next += 60 / bpm / sub; met.tick++;
@@ -523,7 +524,15 @@
     $('#stScroll').onclick = toggleScroll;
     $('#stChart').addEventListener('pointerdown', () => { if (scrollRaf) stopScroll(); }); // touching the words pauses scrolling
     // chord diagrams on stage: shown or not, remembered on this device
-    $('#stShapes').onclick = async () => { stageShapes = !stageShapes; try { await C.store.put('settings', { key: 'stageShapes', value: stageShapes }); } catch (e) {} if (perf) renderStage(true); };
+    $('#stShapes').onclick = async () => {
+      stageShapes = !stageShapes;
+      try { await C.store.put('settings', { key: 'stageShapes', value: stageShapes }); } catch (e) {}
+      if (!perf) return;
+      const box = $('#stChart'), before = box.scrollTop, strip = box.querySelector('.stage-shapes'), was = strip ? strip.offsetHeight : 0;
+      await renderStage(); // the same song, redrawn: the place in it is kept
+      const now = box.querySelector('.stage-shapes');
+      box.scrollTop = Math.max(0, before + (now ? now.offsetHeight : 0) - was);
+    };
     $('#stFind').onclick = () => { const b = $('#stFindBox'); b.hidden = !b.hidden; if (!b.hidden) { $('#stFindInput').focus(); renderFind(); } };
     $('#stFindInput').oninput = renderFind;
     document.addEventListener('keydown', (e) => {
