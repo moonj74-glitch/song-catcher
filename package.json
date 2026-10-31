@@ -1,6 +1,6 @@
 {
   "name": "song-catcher",
-  "version": "0.6.5",
+  "version": "0.7.0",
   "private": true,
   "description": "Hum or sing a melody and see the notes and where to play them on guitar. The app itself (song-catcher/) has no dependencies and no build step; Playwright is only for the browser tests.",
   "scripts": {
