@@ -119,6 +119,16 @@ select { max-width: 100%; }
 .chord-strip .chip.now b, .chord-strip .chip.now small { color: var(--accent-ink); }
 .chord-opts select { max-width: min(14em, 56vw); }
 textarea.copy-box { width: 100%; font-family: ui-monospace, Menlo, Consolas, monospace; }
+/* chord diagrams */
+.shapes { margin: 10px 0 4px; }
+.shapes-row { display: flex; flex-wrap: wrap; gap: 6px 14px; }
+.shapes figure.shape { margin: 0; display: flex; flex-direction: column; align-items: center; color: var(--ink); min-width: 64px; }
+.shapes figcaption { display: flex; flex-direction: column; align-items: center; line-height: 1.1; }
+.shapes figcaption b { font-size: 1rem; color: var(--accent); }
+.shapes figcaption small { font-size: .68rem; color: var(--muted); }
+.stage-shapes { padding-bottom: 8px; margin-bottom: 10px; border-bottom: 1px solid #2c3632; }
+.stage-shapes figure.shape { color: #e8e6df; } .stage-shapes figcaption b { color: #8fd3b4; } .stage-shapes .shapes-note { display: none; }
+.print-shapes figure.shape { color: #000; } .print-shapes figcaption b { color: #000; }
 .fit-box { color: var(--warn-ink); background: var(--warn-bg); padding: 8px 10px; border-radius: 8px; margin: 8px 0; font-size: .86rem; }
 .fit-box p { margin: 0 0 8px; }
 #fretSay.warn { color: var(--warn-ink); background: var(--warn-bg); padding: 6px 10px; border-radius: 8px; }

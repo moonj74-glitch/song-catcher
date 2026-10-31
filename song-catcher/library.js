@@ -56,7 +56,7 @@
 
   /* ================= chart layout (provisional) ================= */
   // Until Jason approves a layout, this one is provisional and says so where it can be changed.
-  const DEFAULT_LAYOUT = { font: 'sans', size: 20, chordScale: 0.9, lineHeight: 1.35, margin: 16, chordColor: 'accent', sectionStyle: 'bold', showChords: true, approved: false };
+  const DEFAULT_LAYOUT = { font: 'sans', size: 20, chordScale: 0.9, lineHeight: 1.35, margin: 16, chordColor: 'accent', sectionStyle: 'bold', showChords: true, shapes: false, approved: false };
   let layout = Object.assign({}, DEFAULT_LAYOUT);
   async function loadLayout() {
     try { const s = await C.store.get('settings', 'chartLayout'); layout = Object.assign({}, DEFAULT_LAYOUT, s && s.value); } catch (e) {}
@@ -96,6 +96,30 @@
     }
     if (!any && o.empty) box.appendChild(el('p', { class: 'muted' }, o.empty));
     return p;
+  }
+
+  /* Chord diagrams for a chart: the shapes played (with a capo, frets count from the capo) in the
+     arrangement's tuning. Standard tuning uses the usual open and barre shapes; other tunings get
+     one worked-out way to play each chord. A song tuned a half step down uses standard shapes. */
+  function renderShapes(box, text, a) {
+    box.innerHTML = '';
+    a = a || L.newArrangement();
+    const v = L.arrangementView(a), shift = v.shiftForShapes, flats = L.prefersFlats(v.shapesKey);
+    const written = L.chartChords(text || '', 0, flats);
+    if (!written.length) { box.hidden = true; return; }
+    box.hidden = false;
+    if (a.tuning === 'custom') { box.appendChild(el('p', { class: 'muted small' }, 'Chord shapes are not drawn for a custom tuning.')); return; }
+    const t = a.tuning === 'halfDown' || !L.TUNINGS[a.tuning] ? L.TUNINGS.standard : L.TUNINGS[a.tuning];
+    box.appendChild(el('p', { class: 'muted small shapes-note' }, a.tuning === 'halfDown' ? `Standard chord shapes (the guitar is tuned a half step down)${v.capo ? `, capo ${v.capo}: frets count from the capo` : ''}.`
+      : `Chord shapes in ${a.tuning === 'standard' ? 'standard tuning' : t.label}${v.capo ? `, capo ${v.capo}: frets count from the capo` : ''}${a.tuning !== 'standard' ? '. Worked out for this tuning: one way to play each chord' : ''}.`));
+    const row = el('div', { class: 'shapes-row' });
+    for (const c of written) {
+      const name = L.transposeChord(c, shift, flats), sh = L.chordShape(name, t.strings);
+      const fig = el('figure', { class: 'shape' }, el('figcaption', {}, el('b', {}, name), v.capo ? el('small', {}, 'sounds ' + L.transposeChord(name, v.capo, L.prefersFlats(v.sounding))) : ''));
+      if (sh) fig.insertAdjacentHTML('beforeend', L.chordDiagram(sh)); else fig.appendChild(el('span', { class: 'muted small' }, 'no shape found'));
+      row.appendChild(fig);
+    }
+    box.appendChild(row);
   }
 
   /* ================= status words ================= */
@@ -205,6 +229,7 @@
     const v = L.arrangementView(a);
     renderChart($('#wPreview'), current.draft, { size: 15, shift: 0, empty: 'The preview of your lyrics and chords appears here.' });
     $('#wPreview').dataset.capo = v.capo ? `Capo ${v.capo}` : '';
+    renderShapes($('#wShapes'), current.draft, a);
   }
   const performArr = (s) => s.arrangements.find((a) => a.id === s.performArrangementId) || s.arrangements[0];
   const addHistory = (kind, text) => current.history.push({ id: L.newId('h'), at: Date.now(), kind, text });
@@ -538,6 +563,7 @@
     const area = $('#printArea'); area.innerHTML = '';
     for (const pg of pages) {
       const page = el('section', { class: 'print-page' }, el('h1', {}, pg.title), pg.setup ? el('p', { class: 'print-setup' }, pg.setup) : '');
+      if (layout.shapes && pg.text) { const sb = el('div', { class: 'shapes print-shapes' }); renderShapes(sb, pg.text, pg.arrangement); page.appendChild(sb); }
       const box = el('div', { class: 'chart print-chart' });
       renderChart(box, pg.text, { size: 14, shift: pg.shift || 0, flats: pg.flats });
       page.appendChild(box); area.appendChild(page);
@@ -568,13 +594,15 @@
         field('Margins', sel('margin', [['8', 'Narrow'], ['16', 'Normal'], ['32', 'Wide']])),
         field('Chord colour', sel('chordColor', [['accent', 'Green'], ['ink', 'Same as words'], ['rec', 'Red']])),
         field('Section labels', sel('sectionStyle', [['bold', 'Bold'], ['italic', 'Italic'], ['boxed', 'Boxed']])),
-        field('Chords', sel('showChords', [['true', 'Show chords'], ['false', 'Words only']]))),
+        field('Chords', sel('showChords', [['true', 'Show chords'], ['false', 'Words only']])),
+        field('Chord shapes on printed charts', sel('shapes', [['false', 'Not printed'], ['true', 'Printed under the title']]))),
       el('label', { class: 'inline' }, el('input', { type: 'checkbox', checked: l.approved, onchange: (e) => { l.approved = e.target.checked; } }), 'Jason has approved this layout'),
       prev);
     draw();
     const ok = await modal('Chart layout', body, [{ label: 'Save layout', value: true, primary: true }, { label: 'Cancel', value: false }]);
     if (!ok) return;
     l.showChords = l.showChords === true || l.showChords === 'true';
+    l.shapes = l.shapes === true || l.shapes === 'true';
     layout = l;
     await C.store.put('settings', { key: 'chartLayout', value: l });
     if (current) renderPreview();
@@ -765,7 +793,7 @@
       }
       await C.exportSongCopy(current.id, { omitPrivate });
       const s = await songsStore.get(current.id); current.exportRequestedAt = s.exportRequestedAt; current.exportRequestedKey = s.exportRequestedKey; renderStatus(); };
-    $('#wPrint').onclick = () => { const a = performArr(current); const v = L.arrangementView(a); doPrint([{ title: current.title, text: current.draft, setup: setupLine(current, a), shift: v.shiftForShapes, flats: L.prefersFlats(v.shapesKey) }]); };
+    $('#wPrint').onclick = () => { const a = performArr(current); const v = L.arrangementView(a); doPrint([{ title: current.title, text: current.draft, setup: setupLine(current, a), shift: v.shiftForShapes, flats: L.prefersFlats(v.shapesKey), arrangement: a }]); };
     $('#wPerform').onclick = async () => { await saveSong(); if (C.tabs.stageSong) C.tabs.stageSong(current.id); };
   });
   C.tabs.songs = showSongs;
@@ -808,5 +836,5 @@
     C.notice(`Added to the spare lines of “${s.title}” (under Spare lines and alternate verses in Write). Nothing in its lyrics was changed.`, false, [{ label: 'Open it', fn: () => C.navigate('write', s.id) }]);
     return true;
   }
-  C.lib = { addChordsToSong, renderChart, applyLayout, loadLayout, get layout() { return layout; }, modal, el, openSong, setupLine, doPrint, performArr, songStatus, fileKind, saveSong, pruneFiles, get current() { return current; } };
+  C.lib = { addChordsToSong, renderShapes, renderChart, applyLayout, loadLayout, get layout() { return layout; }, modal, el, openSong, setupLine, doPrint, performArr, songStatus, fileKind, saveSong, pruneFiles, get current() { return current; } };
 })();

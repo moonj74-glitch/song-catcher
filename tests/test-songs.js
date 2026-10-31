@@ -261,6 +261,28 @@ const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const chordTones = mary.segments.every((x) => x.pcs.length === 3 && x.fit >= 0 && x.fit <= 1);
   ok(chordTones, 'Each bar says which notes the chord has and how much of the melody in that bar belongs to it');
 
+  // ---------- v0.7.0: chord shapes ----------
+  const sh = (n, t) => { const x = L.chordShape(n, t); return x ? x.frets.map((f) => (f < 0 ? 'x' : f)).join('') : 'none'; };
+  ok(['C', 'G', 'D', 'A', 'E', 'Am', 'Em', 'Dm', 'G7', 'D7', 'Cmaj7'].map((n) => sh(n)).join(' ') === 'x32010 320003 xx0232 x02220 022100 x02210 022000 xx0231 320001 xx0212 x32000',
+    'Standard tuning: the open shapes everyone learns (C x32010, G 320003, D xx0232 …)');
+  const bm = L.chordShape('Bm'), fsm = L.chordShape('F#m'), bb = L.chordShape('Bb'), cs = L.chordShape('C#m');
+  ok(sh('Bm') === 'x24432' && bm.barre.fret === 2 && bm.barre.from === 1 && sh('F#m') === '244222' && fsm.barre.from === 0 && sh('Bb') === 'x13331' && cs.base === 4 && sh('F') === '133211' && L.chordShape('F').barre.fret === 1,
+    `Other chords use the E-shape and A-shape barres, the lower one on the neck (Bm x24432, F#m 244222, Bb x13331, C#m from the 4th fret, F 133211)`);
+  const tones = (n, t) => { t = t || L.TUNINGS.standard.strings; const x = L.chordShape(n, t); return x && x.frets.map((f, i) => (f < 0 ? null : (t[i] + f) % 12)).filter((v) => v != null); };
+  const DG = L.TUNINGS.dadgad.strings, OG = L.TUNINGS.openG.strings;
+  const dTones = tones('D', DG), gTones = tones('G', OG), bmTones = tones('Bm', DG);
+  ok(dTones && dTones[0] === 2 && [2, 6, 9].every((pc) => dTones.includes(pc)) && dTones.every((pc) => [2, 6, 9].includes(pc)) &&
+    sh('G', OG) === 'x00000' && bmTones[0] === 11 && [11, 2].every((pc) => bmTones.includes(pc)) && bmTones.every((pc) => [11, 2, 6].includes(pc)),
+    `Other tunings get a worked-out shape with the root lowest, the root and third (the fifth may be left out) and nothing outside the chord: DADGAD D ${sh('D', DG)}, Bm ${sh('Bm', DG)}; open G: G ${sh('G', OG)}`);
+  const slash = tones('D/F#'), sev = L.chordShape('Cm7b5'), weird = L.chordShape('Gfoo');
+  ok(slash[0] === 6 && sh('G/B')[0] === 'x' && sev && [0, 3, 6, 10].every((pc) => tones('Cm7b5', L.TUNINGS.standard.strings).includes(pc)) && weird === null && L.chordShape('Chorus') === null,
+    `Slash chords put their bass lowest (D/F# ${sh('D/F#')}); a half-diminished chord is found (${sh('Cm7b5')}); words that are not chords get nothing`);
+  const svg = L.chordDiagram(L.chordShape('Bm'));
+  ok(/^<svg class="chord-svg"/.test(svg) && /aria-label="Bm: x 2 4 4 3 2"/.test(svg) && (svg.match(/<rect /g) || []).length === 1 && /×/.test(svg) && !/fr</.test(svg) && /4fr/.test(L.chordDiagram(L.chordShape('C#m'))),
+    'A diagram is plain SVG: a label to read aloud, × for a string not played, the barre, and the starting fret when it is not the first');
+  ok(L.chartChords('{c: Verse}\n[G]Down the [C]road\n[D7]x [G]y\n[Chorus]\n[N.C.]stop', 0).join(' ') === 'G C D7' && L.chartChords('[G]a [Em]b', -2, true).join(' ') === 'F Dm',
+    'The chords of a chart in order, once each, moved for a capo when the chart has the sounding chords');
+
   console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
   process.exit(fails ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(2); });

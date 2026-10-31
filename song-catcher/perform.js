@@ -10,7 +10,8 @@
   const songsById = async () => Object.fromEntries((await C.store.all('songs')).map((s) => [s.id, L.normalizeSong(s)]));
 
   /* ================= setlists ================= */
-  let set = null, setTimer = null;
+  let set = null, setTimer = null, stageShapes = false;
+  C.onReady.push(async () => { try { const st = await C.store.get('settings', 'stageShapes'); stageShapes = !!(st && st.value); } catch (e) {} });
   async function showPerform() {
     C.show('perform');
     await renderSetlists();
@@ -166,7 +167,7 @@
       const arr = snap ? snap.arrangement : s && (s.arrangements.find((a) => a.id === it.arrangementId) || C.lib.performArr(s));
       const text = snap ? snap.text : s ? (L.performanceVersion(s) || { text: s.draft }).text : '';
       const v = L.arrangementView(arr || L.newArrangement());
-      pages.push({ title: snap ? snap.title : s ? s.title : 'Missing song', text, setup: s ? C.lib.setupLine(s, arr) : '', shift: v.shiftForShapes, flats: L.prefersFlats(v.shapesKey) });
+      pages.push({ title: snap ? snap.title : s ? s.title : 'Missing song', text, setup: s ? C.lib.setupLine(s, arr) : '', shift: v.shiftForShapes, flats: L.prefersFlats(v.shapesKey), arrangement: arr });
     }
     C.lib.doPrint(pages);
   }
@@ -239,6 +240,8 @@
     stageNotes(it, resumed);
     const box = $('#stChart');
     C.lib.renderChart(box, it.text, { size: perf.size, shift: v.shiftForShapes, flats: L.prefersFlats(v.shapesKey), empty: it.attachmentIds.length ? '' : 'No lyrics or chords for this song.' });
+    if (stageShapes && it.text) { const sb = el('div', { class: 'shapes stage-shapes' }); C.lib.renderShapes(sb, it.text, it.arrangement); box.prepend(sb); }
+    $('#stShapes').classList.toggle('on', stageShapes); $('#stShapes').setAttribute('aria-pressed', String(stageShapes));
     for (const id of it.attachmentIds) {
       const f = await C.store.get('files', id);
       if (gen !== renderGen) return;
@@ -506,6 +509,8 @@
     $('#stSmaller').onclick = () => setSize(-2);
     $('#stScroll').onclick = toggleScroll;
     $('#stChart').addEventListener('pointerdown', () => { if (scrollRaf) stopScroll(); }); // touching the words pauses scrolling
+    // chord diagrams on stage: shown or not, remembered on this device
+    $('#stShapes').onclick = async () => { stageShapes = !stageShapes; try { await C.store.put('settings', { key: 'stageShapes', value: stageShapes }); } catch (e) {} if (perf) renderStage(true); };
     $('#stFind').onclick = () => { const b = $('#stFindBox'); b.hidden = !b.hidden; if (!b.hidden) { $('#stFindInput').focus(); renderFind(); } };
     $('#stFindInput').oninput = renderFind;
     document.addEventListener('keydown', (e) => {
