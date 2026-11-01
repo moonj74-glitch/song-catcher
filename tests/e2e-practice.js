@@ -39,7 +39,10 @@ const server = http.createServer((q, r) => {
   await p.goto(URL);
   await p.waitForFunction(() => window.SCCore && SCCore.view === 'home' && SCCore.db, null, { timeout: 15000 });
   await p.click('#btnRecord');
-  await p.waitForTimeout(6000);
+  const heard = new Set();
+  for (let i = 0; i < 30; i++) { await p.waitForTimeout(200); heard.add(await p.textContent('#recNote')); }
+  const trace = await p.evaluate(() => ({ n: SongCatcher.rec.trace.length, sung: SongCatcher.rec.trace.filter((x) => x.midi != null).length }));
+  ok(['E4', 'D4', 'C4'].every((n) => heard.has(n)) && trace.sung > 20, `While recording, the screen names the note being sung and draws its line (heard ${[...heard].filter((x) => x !== '–').join(' ')}; ${trace.sung} readings in the last 6 seconds)`);
   await p.click('#btnStop');
   await p.waitForFunction(() => SongCatcher.cur && SongCatcher.cur.idea.analyzedAt > 0 && document.querySelector('#progress').hidden, null, { timeout: 20000 });
   await p.click('#ideaSong button:has-text("Make it a song")');

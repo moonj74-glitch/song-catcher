@@ -190,7 +190,7 @@
       active: true, stream, startedAt, sr: c.sampleRate, session, parts: [], partLen: 0, idx: 0,
       captured: 0, saved: 0, held: [], memory: [], failed: false, failError: '',
       zeroRun: 0, lastData: performance.now(), writing: Promise.resolve(), level: 0, src: null, node: null, sink: null, wake: null,
-      gaps: 0, interruptTimer: null,
+      gaps: 0, interruptTimer: null, tail: new Float32Array(4096), trace: [], live: 0,
     });
     try {
       const src = c.createMediaStreamSource(stream);
@@ -224,8 +224,54 @@
       if (performance.now() - Rec.lastData > 2500 || Rec.zeroRun > Rec.sr * 3) stopRecording('nodata');
       else if (Rec.stream.getAudioTracks().some((t) => t.readyState === 'ended')) stopRecording('mic');
     }, 200);
+    Rec.live = setInterval(livePitch, 100);
     window.addEventListener('beforeunload', warnUnload);
     show('rec');
+  }
+  /* The live pitch line on the recording screen: about ten readings a second of the last moment of
+     sound (at half the sample rate, light enough for a phone), drawn as a line over the last six
+     seconds with the nearest note named. Only a guide for the singer: it never touches what is
+     saved, and anything going wrong here is ignored. */
+  function livePitch() {
+    if (!Rec.active) return;
+    try {
+      const t = Rec.tail, half = new Float32Array(t.length >> 1);
+      for (let i = 0; i < half.length; i++) half[i] = (t[2 * i] + t[2 * i + 1]) / 2;
+      const p = SC.pitchFrame(half, Rec.sr / 2, { minF: 70, maxF: 1500, threshold: 0.15, minRms: 0.01 });
+      const now = (Date.now() - Rec.startedAt) / 1000;
+      const midi = p && p.clarity > 0.6 ? 69 + 12 * Math.log2(p.freq / 440) : null;
+      Rec.trace.push({ t: now, midi });
+      while (Rec.trace.length && Rec.trace[0].t < now - 6) Rec.trace.shift();
+      // the last note stays named through the short gaps between notes, then fades to a dash
+      const recent = [...Rec.trace].reverse().find((x) => x.midi != null);
+      const label = midi != null ? SC.midiName(Math.round(midi)) : recent && now - recent.t < 0.5 ? SC.midiName(Math.round(recent.midi)) : '–';
+      $('#recNote').textContent = label; $('#recNote').classList.toggle('held', midi == null && label !== '–');
+      drawTrace(now);
+    } catch (e) {}
+  }
+  function drawTrace(now) {
+    const cv = $('#recTrace'), dpr = window.devicePixelRatio || 1, w = cv.clientWidth || 300, h = cv.clientHeight || 120;
+    if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
+    const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
+    const sung = Rec.trace.filter((x) => x.midi != null).map((x) => x.midi);
+    const mid = sung.length ? sung.slice().sort((a, b) => a - b)[sung.length >> 1] : 60, lo = Math.round(mid) - 9, hi = Math.round(mid) + 9;
+    const y = (m) => h - 6 - ((m - lo) / (hi - lo)) * (h - 12), x = (t) => w - ((now - t) / 6) * w;
+    g.font = '10px system-ui, sans-serif'; g.fillStyle = css('--muted'); g.strokeStyle = css('--roll-grid'); g.lineWidth = 1;
+    for (let m = lo; m <= hi; m++) {
+      if (![0, 4, 7].includes(((m % 12) + 12) % 12)) continue; // C, E and G rows, to read the line against
+      g.beginPath(); g.moveTo(0, y(m)); g.lineTo(w, y(m)); g.stroke(); g.fillText(SC.midiName(m), 3, y(m) - 2);
+    }
+    g.strokeStyle = css('--rec'); g.lineWidth = 3; g.lineCap = 'round'; g.lineJoin = 'round';
+    g.beginPath(); let open = false, prev = null;
+    for (const p of Rec.trace) {
+      if (p.midi == null || p.midi < lo - 3 || p.midi > hi + 3) { open = false; prev = null; continue; }
+      const px = x(p.t), py = y(p.midi);
+      if (!open || (prev && Math.abs(p.midi - prev) > 4)) g.moveTo(px, py); else g.lineTo(px, py);
+      open = true; prev = p.midi;
+    }
+    g.stroke();
+    const last = Rec.trace[Rec.trace.length - 1];
+    if (last && last.midi != null) { g.fillStyle = css('--rec'); g.beginPath(); g.arc(x(last.t), y(last.midi), 5, 0, Math.PI * 2); g.fill(); }
   }
   function warnUnload(e) { if (Rec.active) { e.preventDefault(); e.returnValue = ''; } }
 
@@ -236,6 +282,10 @@
     let s = 0, z = true; for (let i = 0; i < f.length; i += 4) { s += f[i] * f[i]; if (f[i] !== 0) z = false; }
     Rec.zeroRun = z ? (Rec.zeroRun || 0) + f.length : 0;
     Rec.level = Rec.level * 0.7 + Math.sqrt(s / (f.length / 4)) * 0.3;
+    try { // the last moment of sound, for the live pitch line (only a picture; nothing is saved from it)
+      const t = Rec.tail, n = t.length;
+      if (f.length >= n) t.set(f.subarray(f.length - n)); else { t.copyWithin(0, f.length); t.set(f, n - f.length); }
+    } catch (e) {}
     if (Rec.partLen >= Rec.sr / 2) flushRec(); // saved every half second
   }
   /* Every half second of audio is kept in memory AND written to the device.
@@ -281,7 +331,7 @@
     Rec.active = false;
     const session = Rec.session, startedAt = Rec.startedAt;
     const stopBtn = $('#btnStop'); stopBtn.disabled = true; stopBtn.textContent = 'Saving…';
-    clearInterval(Rec.timer);
+    clearInterval(Rec.timer); clearInterval(Rec.live);
     window.removeEventListener('beforeunload', warnUnload);
     // Release the microphone first, whatever else happens.
     try { if (Rec.src) Rec.src.disconnect(); } catch (e) {}
@@ -1497,7 +1547,13 @@
       if (x + nw < x0 - 4 || x > x1 + 4) continue;
       g.globalAlpha = n.edited ? 0.95 : (n.conf < 0.6 ? 0.55 : 0.85);
       g.fillStyle = n.edited ? chk : acc;
+      const playing = play.on && play.noteId === n.id;
+      g.shadowColor = playing ? css('--rec') : 'rgba(0,0,0,.18)'; g.shadowBlur = playing ? 12 : 3; g.shadowOffsetY = playing ? 0 : 1;
       roundRect(g, x, y, nw, ROW - 2, 4); g.fill();
+      g.shadowColor = 'transparent'; g.shadowBlur = 0; g.shadowOffsetY = 0;
+      // a soft highlight along the top of each note
+      const sheen = g.createLinearGradient(0, y, 0, y + ROW - 2); sheen.addColorStop(0, 'rgba(255,255,255,.32)'); sheen.addColorStop(0.6, 'rgba(255,255,255,0)');
+      g.fillStyle = sheen; roundRect(g, x, y, nw, ROW - 2, 4); g.fill();
       g.globalAlpha = 1;
       if (cur.sel === n.id) { g.strokeStyle = css('--ink'); g.lineWidth = 2.5; roundRect(g, x - 1, y - 1, nw + 2, ROW, 5); g.stroke(); }
       if (nw > 26) { g.fillStyle = '#fff'; g.font = '600 10px system-ui, sans-serif'; g.fillText(SC.midiName(n.midi), x + 4, y + ROW - 5); }
@@ -1513,7 +1569,12 @@
   function drawHeads(g, h) {
     const cx = (cur.idea.view.cursor || 0) * zoom();
     g.fillStyle = css('--ink'); g.globalAlpha = 0.5; g.fillRect(cx, 0, 1, h); g.globalAlpha = 1;
-    if (play.on) { g.fillStyle = css('--rec'); g.fillRect(play.t * zoom() - 1, 0, 2, h); }
+    if (play.on) {
+      const px = play.t * zoom();
+      g.fillStyle = css('--rec'); g.globalAlpha = 0.18; g.fillRect(px - 4, 0, 8, h); g.globalAlpha = 1; // a soft glow around the playhead
+      g.fillRect(px - 1, 0, 2, h);
+      g.beginPath(); g.moveTo(px - 6, 0); g.lineTo(px + 6, 0); g.lineTo(px, 8); g.closePath(); g.fill();
+    }
   }
   function roundRect(g, x, y, w, h, r) {
     r = Math.min(r, w / 2, h / 2);
@@ -1690,15 +1751,31 @@
     // f counts from the capo, as the tab does; the board shows where that is on the neck
     const capoX = nut + capo * fw - 9;
     const fx = (f) => (f === 0 ? (capo ? capoX : nut - 14) : nut + (f + capo - 0.5) * fw);
-    let s = `<rect x="${nut}" y="${top - 4}" width="${fw * frets_n}" height="${gap * 5 + 8}" fill="${css('--roll-sharp')}" rx="3"/>`;
-    if (capo) s += `<rect x="${nut}" y="${top - 4}" width="${capo * fw - 4}" height="${gap * 5 + 8}" fill="${css('--bg')}" opacity="0.55"/>`;
-    for (let f = 0; f <= frets_n; f++) s += `<line x1="${nut + f * fw}" y1="${top - 4}" x2="${nut + f * fw}" y2="${top + gap * 5 + 4}" stroke="${f === 0 ? ink : line}" stroke-width="${f === 0 ? 4 : 1.5}"/>`;
+    // a rosewood neck: bone nut, nickel frets, pearl dots (two at the 12th and 24th), silver strings, the low ones thicker
+    const top0 = top - 7, nh = gap * 5 + 14, neckW = fw * frets_n;
+    let s = '<defs><linearGradient id="fbWood" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#6e4631"/><stop offset=".55" stop-color="#583620"/><stop offset="1" stop-color="#47291a"/></linearGradient>' +
+      '<linearGradient id="fbCapo" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#2a2a2a"/><stop offset=".5" stop-color="#5a5a5a"/><stop offset="1" stop-color="#2a2a2a"/></linearGradient></defs>';
+    s += `<rect class="neck" x="${nut}" y="${top0}" width="${neckW}" height="${nh}" rx="4" fill="url(#fbWood)"/>`;
+    for (const f of [3, 5, 7, 9, 15, 17, 19, 21].filter((x) => x <= frets_n)) s += `<ellipse cx="${nut + (f - 0.5) * fw}" cy="${top + 2.5 * gap}" rx="4.5" ry="4.5" fill="#efe6d2" opacity="0.8"/>`;
+    for (const f of [12, 24].filter((x) => x <= frets_n)) for (const r of [1.5, 3.5]) s += `<ellipse cx="${nut + (f - 0.5) * fw}" cy="${top + r * gap}" rx="4.5" ry="4.5" fill="#efe6d2" opacity="0.8"/>`;
+    for (let f = 1; f <= frets_n; f++) {
+      const x = nut + f * fw;
+      s += `<line x1="${x + 1}" y1="${top0}" x2="${x + 1}" y2="${top0 + nh}" stroke="#2b1a10" stroke-width="1.2" opacity="0.6"/><line x1="${x}" y1="${top0}" x2="${x}" y2="${top0 + nh}" stroke="#d9d4ca" stroke-width="2"/>`;
+    }
+    s += `<rect x="${nut - 5}" y="${top0 - 1}" width="7" height="${nh + 2}" rx="2" fill="#f1ebdd" stroke="#b9ae97" stroke-width="0.8"/>`;
+    if (capo) s += `<rect x="${nut}" y="${top0}" width="${capo * fw - 4}" height="${nh}" fill="#000" opacity="0.38"/>`;
     for (const f of [3, 5, 7, 9, 12, 15, 17, 19, 21, 24].filter((x) => x <= frets_n)) s += `<text x="${nut + (f - 0.5) * fw}" y="${top + gap * 5 + 20}" font-size="10" text-anchor="middle" fill="${muted}">${f}</text>`;
-    for (let r = 0; r < 6; r++) s += `<line x1="${nut}" y1="${top + r * gap}" x2="${nut + fw * frets_n}" y2="${top + r * gap}" stroke="${muted}" stroke-width="${0.8 + (r * 0.25)}"/>`;
-    if (capo) s += `<rect class="capo" x="${capoX - 5}" y="${top - 9}" width="10" height="${gap * 5 + 18}" rx="5" fill="${ink}" opacity="0.85"><title>Capo on fret ${capo}</title></rect>`;
+    for (let r = 0; r < 6; r++) {
+      const y = top + r * gap, sw = 0.8 + r * 0.32; // the high E string at the top, the low E thickest at the bottom
+      s += `<line x1="${nut}" y1="${y + 1}" x2="${nut + neckW}" y2="${y + 1}" stroke="#1f120a" stroke-width="${sw}" opacity="0.45"/><line x1="${nut - 6}" y1="${y}" x2="${nut + neckW}" y2="${y}" stroke="${r >= 3 ? '#d9c9a3' : '#eceae4'}" stroke-width="${sw}"/>`;
+    }
+    if (capo) s += `<rect class="capo" x="${capoX - 6}" y="${top0 - 5}" width="12" height="${nh + 10}" rx="6" fill="url(#fbCapo)" stroke="#111" stroke-width="0.8"><title>Capo on fret ${capo}</title></rect>`;
     const used = new Set();
     frets.forEach((p) => { if (p) used.add(p.s + ':' + p.f); });
-    for (const k of used) { const [st, f] = k.split(':').map(Number); s += `<circle cx="${fx(f)}" cy="${top + (5 - st) * gap}" r="5" fill="${accent}" opacity="0.28"/>`; }
+    for (const k of used) {
+      const [st, f] = k.split(':').map(Number), cx = fx(f), cy = top + (5 - st) * gap;
+      s += cx < nut ? `<circle cx="${cx}" cy="${cy}" r="5" fill="none" stroke="${accent}" stroke-width="2"/>` : `<circle cx="${cx}" cy="${cy}" r="5.5" fill="#8fdcb8" stroke="#163328" stroke-width="1.2"/>`;
+    }
     s += '<g id="fretFocus"></g>';
     svg.setAttribute('width', w); svg.setAttribute('height', h); svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
     svg.innerHTML = s;
@@ -1716,7 +1793,7 @@
     if (idx >= 0 && frets[idx]) {
       const p = frets[idx], n = cur.idea.notes[idx];
       x = fx(p.f); key = n.id + ':' + p.s + ':' + p.f;
-      s += `<circle cx="${x}" cy="${top + (5 - p.s) * gap}" r="9" fill="${n.edited ? checked : accent}"/>`;
+      s += `<circle cx="${x}" cy="${top + (5 - p.s) * gap}" r="9.5" fill="${n.edited ? checked : accent}" stroke="#fff" stroke-width="1.6"/>`;
       s += `<text x="${x}" y="${top + (5 - p.s) * gap + 3.5}" font-size="9" font-weight="700" text-anchor="middle" fill="#fff">${SC.pitchClass(n.midi)}</text>`;
       const where = gs.capo ? (p.f ? `fret ${p.f} above the capo (fret ${p.f + gs.capo} on the neck)` : 'open, at the capo') : (p.f ? 'fret ' + p.f : 'open');
       words = `${SC.midiName(n.midi)}${k ? ` (played as ${SC.midiName(n.midi + 12 * k)})` : ''}: ${stringName(gs, p.s)} string, ${where}.`;
