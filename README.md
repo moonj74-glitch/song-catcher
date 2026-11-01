@@ -4,7 +4,7 @@ Hum it. See it. Play it. Keep it.
 
 Sing, hum or whistle a melody into your phone or computer, or import a voice memo. Song Catcher finds the notes, lets you fix them, and shows where to play them on guitar. It also keeps your songs together: lyrics and chords, versions, arrangements (key, capo, tuning, harmonica), recordings, attachments and history; setlists frozen for a show; a full-screen performance mode; and a guitar tuner. Everything runs in your browser, and your recordings and lyrics stay on your device.
 
-**Version:** 0.7.0 (release candidate: capture, song library, performance mode and tuner; not yet tested on a real iPhone)
+**Version:** 0.8.0 (release candidate: capture, song library, performance mode and tuner; not yet tested on a real iPhone)
 
 ## Put it online (Netlify)
 
@@ -17,6 +17,16 @@ To try it on a PC without Netlify, open `song-catcher/index.html` in Chrome or E
 ## For Claude Code
 
 Read `CLAUDE.md` first. It has the current status, the rules the code must keep, how to run the tests, and how to deliver a new version.
+
+## Changes in v0.8.0
+
+Graphics and guidance.
+
+- **Live pitch while recording.** The recording screen names the note you are singing and draws its line over the last few seconds, as a guide while you sing. (The notes are still found carefully after you stop; the line never touches what is saved.)
+- **A real-looking fretboard.** A rosewood neck with a bone nut, metal frets, pearl dots (two at the 12th and 24th), strings that get thicker toward the low E, a rubber capo, and clear dots for where each note is played.
+- **A smoother note grid.** Notes have a soft highlight; the playing note glows; the playhead has a marker.
+- **A welcome guide** on a first visit: catch a melody, make it a song, take it on stage, keep it safe. "Got it" puts it away; Tips can bring it back.
+- **Pictures for empty screens**, and **a progress bar on stage** showing how far through the set you are.
 
 ## Changes in v0.7.0
 
