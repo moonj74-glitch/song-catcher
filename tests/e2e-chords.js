@@ -67,6 +67,13 @@ const savedNow = (p) => p.waitForFunction(() => /Saved on this device/.test(docu
     `One chord for each of the 8 bars, from C F G Am, starting and ending on C (${first})`);
   ok(await tabChords(p) === first, 'The same chords are shown over the tab, each over the first note of its bar');
   ok(await p.$eval('#chKey option', (o) => o.textContent) === 'Automatic (C, a guess)', 'The key menu says which key Automatic chose');
+  // the note grid shows the bars and their chords (a canvas: compared with and without them)
+  const gridWith = await p.evaluate(() => document.querySelector('#roll').toDataURL());
+  await p.uncheck('#showBars'); await p.waitForTimeout(150);
+  const gridWithout = await p.evaluate(() => document.querySelector('#roll').toDataURL());
+  await p.check('#showBars'); await p.waitForTimeout(150);
+  const gridAgain = await p.evaluate(() => document.querySelector('#roll').toDataURL());
+  ok(gridWith !== gridWithout && gridAgain !== gridWithout, 'The note grid draws the bars and their chords, and "Show bars and chords" turns them off and on');
 
   // 2. tapping a chord tries the next suggestion; the tab follows; back to the suggestion
   const alts = await p.evaluate(() => document.querySelector('#chStrip .chip[data-seg="1"]').title);

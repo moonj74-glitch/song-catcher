@@ -1523,8 +1523,23 @@
       if (sharp.includes(((m % 12) + 12) % 12)) { g.fillStyle = css('--roll-sharp'); g.fillRect(x0, y, vw, ROW); }
       if (m % 12 === 0) { g.fillStyle = css('--roll-grid'); g.fillRect(x0, y + ROW - 1, vw, 1); }
     }
-    g.fillStyle = css('--roll-grid');
-    for (let s = Math.floor(x0 / zoom()); s * zoom() <= x1; s++) g.fillRect(s * zoom(), 0, 1, h);
+    // bars and chords from "Chords that could go with it" (its tempo, bar length and chords), as a guide
+    // for reading the rhythm; without them, a line every second
+    const bars = $('#showBars').checked && cur.idea.notes.length >= 4 ? chordResult() : null;
+    if (bars && bars.bpm && bars.segments.length) {
+      const beat = 60 / bars.bpm, first = bars.segments[0].start, perBar = chordOpts.per === 'half' ? 2 : 1;
+      g.fillStyle = css('--roll-grid');
+      for (let t = first + Math.max(0, Math.floor((x0 / zoom() - first) / beat)) * beat; t * zoom() <= x1; t += beat) g.fillRect(t * zoom(), 0, 1, h);
+      bars.segments.forEach((sg, i) => {
+        const x = sg.start * zoom();
+        if (x < x0 - 2 || x > x1 + 2) return;
+        g.fillStyle = css('--accent'); g.globalAlpha = i % perBar === 0 ? 0.45 : 0.22;
+        g.fillRect(x - (i % perBar === 0 ? 1 : 0.5), 0, i % perBar === 0 ? 2 : 1, h); g.globalAlpha = 1;
+      });
+    } else {
+      g.fillStyle = css('--roll-grid');
+      for (let s = Math.floor(x0 / zoom()); s * zoom() <= x1; s++) g.fillRect(s * zoom(), 0, 1, h);
+    }
     if (cur.region) {
       g.fillStyle = 'rgba(46,94,78,0.13)';
       g.fillRect(cur.region.a * zoom(), 0, (cur.region.b - cur.region.a) * zoom(), h);
@@ -1561,6 +1576,17 @@
       g.globalAlpha = 1;
       if (cur.sel === n.id) { g.strokeStyle = css('--ink'); g.lineWidth = 2.5; roundRect(g, x - 1, y - 1, nw + 2, ROW, 5); g.stroke(); }
       if (nw > 26) { g.fillStyle = '#fff'; g.font = '600 10px system-ui, sans-serif'; g.fillText(SC.midiName(n.midi), x + 4, y + ROW - 5); }
+    }
+    // the chord of each bar, in a small tag at the top
+    if (bars && bars.bpm) {
+      g.font = '700 11px system-ui, sans-serif';
+      bars.segments.forEach((sg, i) => {
+        const x = sg.start * zoom(), wTag = g.measureText(sg.chord).width + 10;
+        if (x + wTag < x0 || x > x1) return;
+        g.fillStyle = sg.picked ? chk : acc; g.globalAlpha = 0.9; roundRect(g, x + 3, 3, wTag, 16, 8); g.fill(); g.globalAlpha = 1;
+        g.fillStyle = '#fff'; g.fillText(sg.chord, x + 8, 15);
+        if (chordOpts.per !== 'half' || i % 2 === 0) { g.font = '9px system-ui, sans-serif'; g.fillStyle = css('--muted'); g.fillText(String(chordOpts.per === 'half' ? i / 2 + 1 : i + 1), x + 4, h - 4); g.font = '700 11px system-ui, sans-serif'; }
+      });
     }
     // labels at the left edge of the visible area
     g.font = '10px system-ui, sans-serif';
@@ -1877,7 +1903,7 @@
       b.onclick = () => {
         const base = chordMemo.r.segments[i], list = [base.chord].concat(base.alts), now = list.indexOf(sg.chord), next = list[(now + 1) % list.length];
         if (next === base.chord) delete chordOpts.picks[i]; else chordOpts.picks[i] = next;
-        renderChords(); renderTab();
+        renderChords(); renderTab(); drawRoll();
       };
       strip.appendChild(b);
     });
@@ -1889,7 +1915,7 @@
     }
   }
   function chordChange(field) {
-    return (e) => { chordOpts[field] = field === 'bpm' ? (Math.round(+e.target.value) >= 30 && Math.round(+e.target.value) <= 260 ? String(Math.round(+e.target.value)) : '') : e.target.value; chordOpts.picks = {}; renderChords(); renderTab(); };
+    return (e) => { chordOpts[field] = field === 'bpm' ? (Math.round(+e.target.value) >= 30 && Math.round(+e.target.value) <= 260 ? String(Math.round(+e.target.value)) : '') : e.target.value; chordOpts.picks = {}; renderChords(); renderTab(); drawRoll(); };
   }
 
   /* ================= editing ================= */
@@ -2295,6 +2321,7 @@
     };
     $('#gTuning').onchange = setGuitar; $('#gCapo').onchange = setGuitar;
     $('#ideaSearch').oninput = filterIdeas;
+    $('#showBars').onchange = () => drawRoll();
     $('#welcomeDone').onclick = async () => { core.showWelcome = false; try { await store.put('settings', { key: 'welcomeSeen', value: Date.now() }); } catch (e) {} await renderHome(); };
     $('#welcomeAgain').onclick = async () => { core.showWelcome = true; await renderHome(); $('#welcome').scrollIntoView({ block: 'start', behavior: 'smooth' }); };
     $('#chKey').onchange = chordChange('key'); $('#chBeats').onchange = chordChange('beats'); $('#chPer').onchange = chordChange('per');
