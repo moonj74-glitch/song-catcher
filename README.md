@@ -4,7 +4,7 @@ Hum it. See it. Play it. Keep it.
 
 Sing, hum or whistle a melody into your phone or computer, or import a voice memo. Song Catcher finds the notes, lets you fix them, and shows where to play them on guitar. It also keeps your songs together: lyrics and chords, versions, arrangements (key, capo, tuning, harmonica), recordings, attachments and history; setlists frozen for a show; a full-screen performance mode; and a guitar tuner. Everything runs in your browser, and your recordings and lyrics stay on your device.
 
-**Version:** 0.8.1 (release candidate: capture, song library, performance mode and tuner; not yet tested on a real iPhone)
+**Version:** 0.8.2 (release candidate: capture, song library, performance mode and tuner; not yet tested on a real iPhone)
 
 ## Put it online (Netlify)
 
@@ -17,6 +17,10 @@ To try it on a PC without Netlify, open `song-catcher/index.html` in Chrome or E
 ## For Claude Code
 
 Read `CLAUDE.md` first. It has the current status, the rules the code must keep, how to run the tests, and how to deliver a new version.
+
+## Changes in v0.8.2
+
+- **Join two ideas.** "Join with another idea…" makes a new idea from the one you are in and another one after it (a verse hum and a chorus hum, say): both recordings with half a second between, and all the notes with your corrections. Both originals stay exactly as they are.
 
 ## Changes in v0.8.1
 
