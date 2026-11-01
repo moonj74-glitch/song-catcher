@@ -280,6 +280,33 @@ async function exportTab(p, name) {
   await p.selectOption('#gTuning', 'standard'); await p.selectOption('#gCapo', '0'); await p.waitForTimeout(200);
   v = await view(p);
   ok(v.tab === '0 3 1 3 0 0' && await p.evaluate(() => SongCatcher.cur.idea.guitar === undefined), 'Back to standard tuning with no capo: the original tab, and nothing extra stored with the idea');
+  // 9. (v0.9.2) a fingering preference, and the other places the chosen note can be played
+  const notesBefore = await p.evaluate(() => JSON.stringify(SongCatcher.cur.idea.notes));
+  await p.selectOption('#gFinger', 'closed'); await p.waitForTimeout(200);
+  v = await view(p);
+  ok(v.tab === '5 3 1 3 5 5' && /no open strings/.test(await p.textContent('#tabNote')), `No open strings: ${v.tab} (all on the B string; the easiest was 0 3 1 3 0 0)`);
+  await p.selectOption('#gFinger', 'position'); await p.waitForTimeout(200);
+  v = await view(p);
+  ok(v.tab === '5 3 5 3 5 5' && /keep your hand in one position \(frets 3–5\)/.test(await p.textContent('#tabNote')), `Stay in one place: ${v.tab}, within frets 3 to 5`);
+  ok(await p.evaluate((b) => JSON.stringify(SongCatcher.cur.idea.notes) === b && SongCatcher.cur.idea.fingering === 'position', notesBefore), 'The notes are unchanged; the preference is kept with the idea');
+  await pick(p, 0);
+  v = await view(p);
+  const rings = await p.$$eval('#fretFocus circle.alt', (c) => c.length);
+  ok(rings === 5 && /E4: B string, fret 5\. Also playable on the G string, fret 9; high E string, open; D string, fret 14; A string, fret 19; low E string, fret 24 \(the dashed rings\)\./.test(v.fretNote),
+    `The chosen note's other places show as ${rings} dashed rings on the fretboard and are named: "${v.fretNote}"`);
+  await reopen(p);
+  v = await view(p);
+  ok(v.tab === '5 3 5 3 5 5' && await p.$eval('#gFinger', (x) => x.value) === 'position', 'After closing and reopening, the idea keeps its fingering');
+  await p.selectOption('#gFinger', 'easy'); await p.waitForTimeout(200);
+  v = await view(p);
+  ok(v.tab === '0 3 1 3 0 0' && await p.evaluate(() => SongCatcher.cur.idea.fingering === undefined), 'Back to Easiest: the original tab, and nothing extra stored with the idea');
+  copy.items[0].idea.beat = { bpm: 96, beats: 4 }; copy.items[0].idea.fingering = 'thumb'; copy.items[0].idea.id = 'idea_damaged_fingering';
+  fs.writeFileSync(badFile, JSON.stringify(copy));
+  await p.click('#nav [data-tab="capture"]'); await p.waitForFunction(() => SCCore.view === 'home');
+  await p.evaluate(() => { document.querySelector('#notice').textContent = ''; });
+  await p.setInputFiles('#fileRestore', badFile);
+  await p.waitForFunction(() => /fingering preference is damaged/.test(document.querySelector('#notice').textContent), null, { timeout: 10000 }).catch(() => {});
+  ok(/fingering preference is damaged/.test(await p.textContent('#notice')) && !(await p.evaluate(async () => !!(await SCCore.store.get('ideas', 'idea_damaged_fingering')))), 'A copy whose fingering preference is damaged is refused');
   await p.screenshot({ path: path.join(OUT, 'guitar-tab.png'), fullPage: true });
   ok(errors.length === 0, 'No script errors' + (errors.length ? ': ' + errors.join(' | ') : ''));
   await browser.close();

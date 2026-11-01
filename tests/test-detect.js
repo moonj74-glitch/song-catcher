@@ -126,6 +126,32 @@ async function check(label, x, expect, extra) {
   ok(/e\|\?--\?/.test(tt) && /E\|------0/.test(tt) && /\? = not playable in standard tuning within 24 frets at this octave setting: D4 would be D2, below the open low E string \(E2\); C4 would be C2, below the open low E string \(E2\)\. The notes themselves are unchanged\./.test(tt),
     'The text tab keeps a column for each note and explains every ? at the bottom');
 
+  {
+    // (v0.9.2) fingering preferences. Every style places the same notes, each at its own pitch; "No open
+    // strings" uses one only for a note with no fretted place; "Stay in one place" keeps the hand within
+    // a smaller stretch of the neck than the default, with fewer moves; the default is unchanged.
+    let seed = 99, same = true, pitch = true, closedOk = true, spanPos = 0, spanEasy = 0, shiftPos = 0, shiftEasy = 0;
+    const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+    const span = (fr) => { const f = fr.filter((p) => p && p.f > 0).map((p) => p.f); return f.length ? Math.max(...f) - Math.min(...f) : 0; };
+    const shifts = (fr) => { const f = fr.filter((p) => p && p.f > 0).map((p) => p.f); let c = 0; for (let i = 1; i < f.length; i++) if (Math.abs(f[i] - f[i - 1]) > 3) c++; return c; };
+    for (let t = 0; t < 2000; t++) {
+      const len = 6 + Math.floor(rnd() * 10); let m = 52 + Math.floor(rnd() * 20); const ms = [];
+      for (let i = 0; i < len; i++) { m = Math.max(36, Math.min(92, m + Math.floor(rnd() * 9) - 4)); ms.push(m); }
+      const e = SC.fingerTab(ms), by = SC.FINGERINGS.map((st) => SC.fingerTab(ms, undefined, undefined, undefined, st));
+      if (JSON.stringify(by[0]) !== JSON.stringify(e)) same = false;
+      for (const fr of by) fr.forEach((p, i) => { if (!!p !== !!e[i] || (p && SC.STANDARD_TUNING[p.s] + p.f !== ms[i])) pitch = false; });
+      by[2].forEach((p, i) => { if (p && p.f === 0 && SC.positions(ms[i], SC.STANDARD_TUNING, SC.MAX_FRET).some((q) => q.f > 0)) closedOk = false; });
+      spanEasy += span(e); spanPos += span(by[1]); shiftEasy += shifts(e); shiftPos += shifts(by[1]);
+    }
+    ok(same && pitch && closedOk && spanPos < spanEasy * 0.8 && shiftPos < shiftEasy,
+      `Fingering preferences on 2,000 random melodies: the same notes placed at their own pitch in every style; no open string where a fretted place exists; one position spans ${(spanPos / 2000).toFixed(1)} frets on average (the default ${(spanEasy / 2000).toFixed(1)}), with ${shiftPos} hand moves (the default ${shiftEasy})`);
+    const at = (ms, st) => SC.fingerTab(ms, undefined, undefined, undefined, st).map((p) => SC.STRING_LABELS[p.s] + p.f).join(' ');
+    const edc = [64, 62, 60, 62, 64, 64], gScale = [55, 57, 59, 60, 62, 64, 65, 67, 69, 71, 72];
+    ok(at(edc, 'easy') === 'e0 B3 B1 B3 e0 e0' && at(edc, 'position') === 'B5 B3 G5 B3 B5 B5' && at(edc, 'closed') === 'B5 B3 B1 B3 B5 B5' &&
+      at(gScale, 'position') === 'A10 D7 D9 D10 G7 G9 G10 B8 B10 e7 e8',
+      `E D C D E E: easiest ${at(edc, 'easy')}, one position ${at(edc, 'position')}, no open strings ${at(edc, 'closed')}; a G major scale in one position is the 7th-position shape`);
+  }
+
   console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
   process.exit(fails ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(2); });

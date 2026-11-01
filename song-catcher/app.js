@@ -1,7 +1,7 @@
 /* Song Catcher — Stage 1 prototype app. No build step, no dependencies. */
 (() => {
   'use strict';
-  const VERSION = '0.9.1';
+  const VERSION = '0.9.2';
   const $ = (s) => document.querySelector(s);
   /* What the other parts of the app (library.js, perform.js) can use and hook into. */
   const core = {
@@ -622,8 +622,8 @@
   }
   /* A fingerprint of everything that matters in an idea: the exact recording bytes, the title,
      the guitar octave setting, the notes with their protected spans, and the record of deleted
-     notes. Two ideas with the same fingerprint are the same. (Only the tab's spacing, a display
-     preference, is left out.) The fingerprint describes the idea; whether the recording itself is
+     notes. Two ideas with the same fingerprint are the same. (Only the tab's spacing and fingering,
+     display preferences, are left out.) The fingerprint describes the idea; whether the recording itself is
      really stored is always checked separately against the stored bytes. */
   const KEY_SCHEMA = 3;
   function contentKey(idea, audioCrc) {
@@ -902,6 +902,7 @@
     if (!OCTAVE_MODES.includes(String(inc.octaveMode))) return bad('its guitar octave setting is damaged');
     inc.octaveMode = String(inc.octaveMode);
     if (inc.beat != null && !validBeat(inc.beat)) return bad('its recording beat is damaged');
+    if (inc.fingering != null && !(typeof inc.fingering === 'string' && SC.FINGERINGS.includes(inc.fingering))) return bad('its fingering preference is damaged');
     if (inc.guitar != null && (typeof inc.guitar !== 'object' || (inc.guitar.tuning != null && !isTuning(inc.guitar.tuning)) ||
       (inc.guitar.capo != null && !(Number.isInteger(inc.guitar.capo) && inc.guitar.capo >= 0 && inc.guitar.capo <= 11)))) return bad('its guitar tuning or capo setting is damaged');
     SC.ensureSpans(inc.notes); // copies made by version 0.1.0 have no spans; give them the same ones a migrated library gets
@@ -1347,6 +1348,7 @@
     $('#sens').value = idea.sensitivity;
     $('#zoom').value = idea.view.zoom;
     $('#spacing').value = idea.spacing;
+    $('#gFinger').value = SC.FINGERINGS.includes(idea.fingering) ? idea.fingering : 'easy';
     $('#createdAt').textContent = fmtDate(idea.createdAt);
     $('#progress').hidden = true;
     show('edit');
@@ -1455,7 +1457,7 @@
   function tabData() {
     const k = octaveShift(), g = guitar();
     const notes = cur.idea.notes;
-    return { k, g, frets: SC.fingerTab(notes.map((n) => n.midi + 12 * k), g.tuning, g.maxFret, g.comfort) };
+    return { k, g, frets: SC.fingerTab(notes.map((n) => n.midi + 12 * k), g.tuning, g.maxFret, g.comfort, cur.idea.fingering) };
   }
   const octLabel = (v) => v === 0 ? 'as sung' : `${Math.abs(v)} octave${Math.abs(v) > 1 ? 's' : ''} ${v > 0 ? 'higher' : 'lower'}`;
   // "low E", "A", ... "high E" in standard tuning; the names follow the tuning
@@ -1682,7 +1684,7 @@
   function renderTab() {
     const notes = cur.idea.notes;
     const g = guitar(), chordSegs = notes.length >= 4 ? chordResult().segments : [];
-    const key = [cur.idea.id, cur.idea.octaveMode, g.id, g.capo, chordSegs.map((x) => x.chord).join(' '), cur.idea.spacing, cur.idea.spacing === 'even' ? '' : zoom(), css('--ink'), css('--accent'),
+    const key = [cur.idea.id, cur.idea.octaveMode, g.id, g.capo, chordSegs.map((x) => x.chord).join(' '), cur.idea.spacing, cur.idea.fingering || 'easy', cur.idea.spacing === 'even' ? '' : zoom(), css('--ink'), css('--accent'),
       notes.map((n) => n.id + ':' + n.start + ':' + n.end + ':' + n.midi).join(',')].join('|');
     if (key === tabKey && tabState && $('#tab').firstChild) { renderTabFocus(); return; }
     tabKey = key;
@@ -1727,7 +1729,10 @@
       note += !curOpt.available ? `“Fit melody to guitar” above chooses a setting that places ${fit.all ? 'every note' : 'as many as possible'}. `
         : fit.all ? '' : `No one setting places every note (see above). `;
     }
-    note += 'Fingerings are suggestions that keep your hand moving as little as possible.';
+    const fretted = frets.filter((p) => p && p.f > 0).map((p) => p.f);
+    note += cur.idea.fingering === 'position' ? `Fingerings are suggestions that keep your hand in one position${fretted.length ? ` (frets ${Math.min(...fretted)}–${Math.max(...fretted)})` : ''} as far as the melody allows.`
+      : cur.idea.fingering === 'closed' ? 'Fingerings are suggestions with no open strings (an open string only for a note that has no other place).'
+      : 'Fingerings are suggestions that keep your hand moving as little as possible.';
     $('#tabNote').textContent = notes.length ? note : '';
     const svg = $('#tab');
     const even = cur.idea.spacing === 'even';
@@ -1851,6 +1856,11 @@
       s += `<text x="${x}" y="${top + (5 - p.s) * gap + 3.5}" font-size="9" font-weight="700" text-anchor="middle" fill="#fff">${SC.pitchClass(n.midi)}</text>`;
       const where = gs.capo ? (p.f ? `fret ${p.f} above the capo (fret ${p.f + gs.capo} on the neck)` : 'open, at the capo') : (p.f ? 'fret ' + p.f : 'open');
       words = `${SC.midiName(n.midi)}${k ? ` (played as ${SC.midiName(n.midi + 12 * k)})` : ''}: ${stringName(gs, p.s)} string, ${where}.`;
+      // the other places the same note can be played, as dashed rings in the board's mint (the wood is dark in
+      // both themes); the tab's choice stays the filled dot
+      const alt = SC.positions(n.midi + 12 * k, gs.tuning, gs.maxFret).filter((q) => q.s !== p.s).sort((x, y) => Math.abs(x.f - p.f) - Math.abs(y.f - p.f) || y.s - x.s); // nearest first
+      for (const q of alt) s += `<circle class="alt" cx="${fx(q.f)}" cy="${top + (5 - q.s) * gap}" r="8" fill="#8fdcb8" fill-opacity="0.22" stroke="#8fdcb8" stroke-width="2" stroke-dasharray="3 2"><title>Also: ${stringName(gs, q.s)} string, ${q.f ? 'fret ' + q.f : 'open'}</title></circle>`;
+      if (alt.length) words += ` Also playable on the ${alt.map((q) => `${stringName(gs, q.s)} string, ${q.f ? 'fret ' + q.f : 'open'}`).join('; ')} (the dashed rings).`;
     } else if (idx >= 0) {
       // Out of reach at this setting: shown beside the board, at the end it falls off, with the reason.
       const n = cur.idea.notes[idx], r = SC.noteReach(n.midi, k, gs.tuning, gs.maxFret);
@@ -2481,6 +2491,7 @@
         : `Guitar plays is now ${octChoice(to)}: ${f.placed} of ${ms.length} notes have a guitar position, the most any one setting allows. The rest stay ?, and the tab says why.`);
     };
     $('#spacing').onchange = (e) => { cur.idea.spacing = e.target.value; renderTab(); changed(); };
+    $('#gFinger').onchange = (e) => { if (e.target.value === 'easy') delete cur.idea.fingering; else cur.idea.fingering = e.target.value; renderTab(); changed(); };
     $('#sens').onchange = (e) => { cur.idea.sensitivity = +e.target.value; changed(); };
     $('#btnReanalyze').onclick = () => analyze('keep');
     $('#btnStartOver').onclick = () => {

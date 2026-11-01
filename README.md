@@ -4,7 +4,7 @@ Hum it. See it. Play it. Keep it.
 
 Sing, hum or whistle a melody into your phone or computer, or import a voice memo. Song Catcher finds the notes, lets you fix them, and shows where to play them on guitar. It also keeps your songs together: lyrics and chords, versions, arrangements (key, capo, tuning, harmonica), recordings, attachments and history; setlists frozen for a show; a full-screen performance mode; and a guitar tuner. Everything runs in your browser, and your recordings and lyrics stay on your device.
 
-**Version:** 0.9.1 (release candidate: capture, song library, performance mode and tuner; not yet tested on a real iPhone)
+**Version:** 0.9.2 (release candidate: capture, song library, performance mode and tuner; not yet tested on a real iPhone)
 
 ## Put it online (Netlify)
 
@@ -17,6 +17,11 @@ To try it on a PC without Netlify, open `song-catcher/index.html` in Chrome or E
 ## For Claude Code
 
 Read `CLAUDE.md` first. It has the current status, the rules the code must keep, how to run the tests, and how to deliver a new version.
+
+## Changes in v0.9.2
+
+- **Choose how the tab is fingered.** "Fingering" on the guitar tab card: Easiest (as before: low on the neck, open strings welcome, the hand moving as little as possible), One position (the four-fret stretch of the neck that holds the most of the melody, as a guitarist playing "in position" would), or No open strings (an open string only for a note that has nowhere else). The notes themselves never change; the choice is kept with the idea.
+- **Every place a note can be played.** When you choose a note, the fretboard shows the other places the same pitch can be played as dashed rings, and names them, nearest first.
 
 ## Changes in v0.9.1
 

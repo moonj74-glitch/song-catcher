@@ -722,25 +722,43 @@
     return av.sort((a, b) => Math.abs(a - k) - Math.abs(b - k) || (b === auto) - (a === auto))[0];
   };
 
-  /* Chooses a playable string/fret for each note, keeping hand movement small. A position above
-     COMFORT_FRET costs extra, so it is chosen only when the note has no lower one (in 20,000 random
-     melodies that fit within 15 frets, the fingering came out exactly as with a 15-fret limit). */
-  SC.fingerTab = function (midis, tuning, maxFret, comfort) {
+  /* Chooses a playable string/fret for each note. style (a fingering preference, kept with the idea):
+     'easy' (the default): low on the neck, open strings welcome, the hand moving as little as possible.
+       A position above COMFORT_FRET costs extra, so it is chosen only when the note has no lower one
+       (in 20,000 random melodies that fit within 15 frets, the fingering came out exactly as with a
+       15-fret limit).
+     'position': one hand position: the four-fret stretch of the neck (plus open strings) that holds
+       the most of the melody, low on the neck between equals; notes outside it are fetched from as
+       near as possible.
+     'closed': no open strings (for a melody to bend, slide or mute): an open string only when the note
+       has no fretted position.
+     Every style places exactly the same notes; only where they are played differs. */
+  SC.FINGERINGS = ['easy', 'position', 'closed'];
+  SC.fingerTab = function (midis, tuning, maxFret, comfort, style) {
     tuning = tuning || SC.STANDARD_TUNING; maxFret = maxFret == null ? SC.MAX_FRET : maxFret; comfort = comfort == null ? SC.COMFORT_FRET : comfort;
     const opts = midis.map((m) => SC.positions(m, tuning, maxFret));
-    const res = new Array(midis.length).fill(null);
-    const own = (p) => (p.f === 0 ? 0 : 0.12 * p.f) + (p.f > comfort ? 5 : 0);
-    const move = (a, b) => {
-      if (a.f === 0 || b.f === 0) return 0.4 + 0.05 * Math.abs(a.s - b.s);
-      const d = Math.abs(a.f - b.f);
-      return (d <= 3 ? d * 0.5 : 1.5 + (d - 3) * 1.2) + 0.15 * Math.abs(a.s - b.s);
-    };
-    let i = 0;
-    while (i < midis.length) {
+    const high = (p) => (p.f > comfort ? 5 : 0);
+    const reach = (a, b) => { const d = Math.abs(a.f - b.f); return (d <= 3 ? d * 0.5 : 1.5 + (d - 3) * 1.2) + 0.15 * Math.abs(a.s - b.s); };
+    if (style === 'position') {
+      let best = null;
+      for (let b = 1; b + 3 <= Math.max(4, maxFret); b++) {
+        const away = (p) => (p.f === 0 ? 0.6 : p.f < b ? b - p.f : p.f > b + 3 ? p.f - b - 3 : 0);
+        const r = SC.viterbi(opts, (p) => 4 * away(p) + 0.02 * p.f + high(p), (x, y) => 0.08 * Math.abs(x.f - y.f) + 0.05 * Math.abs(x.s - y.s));
+        if (!best || r.cost < best.cost - 1e-9) best = r;
+      }
+      return best ? best.res : new Array(midis.length).fill(null);
+    }
+    if (style === 'closed') return SC.viterbi(opts, (p) => (p.f === 0 ? 20 : 0.12 * p.f) + high(p), reach).res;
+    return SC.viterbi(opts, (p) => (p.f === 0 ? 0 : 0.12 * p.f) + high(p), (a, b) => (a.f === 0 || b.f === 0 ? 0.4 + 0.05 * Math.abs(a.s - b.s) : reach(a, b))).res;
+  };
+  // The cheapest path through each run of playable notes (own: a position's cost, move: from one to the next)
+  SC.viterbi = function (opts, own, move) {
+    const res = new Array(opts.length).fill(null);
+    let total = 0, i = 0;
+    while (i < opts.length) {
       if (!opts[i].length) { i++; continue; }
       let j = i;
-      while (j + 1 < midis.length && opts[j + 1].length) j++;
-      // Viterbi over notes i..j
+      while (j + 1 < opts.length && opts[j + 1].length) j++;
       let cost = opts[i].map(own), back = [];
       for (let k = i + 1; k <= j; k++) {
         const nc = [], bk = [];
@@ -751,14 +769,15 @@
         }
         cost = nc; back.push(bk);
       }
-      let idx = cost.indexOf(Math.min.apply(null, cost));
+      const m = Math.min.apply(null, cost);
+      let idx = cost.indexOf(m); total += m;
       for (let k = j; k >= i; k--) {
         res[k] = opts[k][idx];
         if (k > i) idx = back[k - i - 1][idx];
       }
       i = j + 1;
     }
-    return res;
+    return { res, cost: total };
   };
 
   /* g: the guitar (SC.guitarSetup) with its tuning's name (label) and whether its names use flats;
