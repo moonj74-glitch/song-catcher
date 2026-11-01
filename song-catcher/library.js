@@ -907,5 +907,13 @@
     C.notice(`Added to the spare lines of “${s.title}” (under Spare lines and alternate verses in Write). Nothing in its lyrics was changed.`, false, [{ label: 'Open it', fn: () => C.navigate('write', s.id) }]);
     return true;
   }
-  C.lib = { addChordsToSong, renderShapes, renderChart, applyLayout, loadLayout, get layout() { return layout; }, modal, el, openSong, setupLine, doPrint, performArr, songStatus, fileKind, saveSong, pruneFiles, get current() { return current; } };
+  // Choose one of the other captured ideas (newest first); null when cancelled
+  async function pickIdea(title, exceptId) {
+    const ideas = (await C.store.all('ideas')).filter((i) => i.id !== exceptId).sort((a, b) => b.createdAt - a.createdAt);
+    if (!ideas.length) { await modal(title, 'There are no other captured ideas on this device.', [{ label: 'OK', value: null }]); return null; }
+    const body = el('div', { class: 'pick' });
+    for (const i of ideas.slice(0, 200)) body.appendChild(el('button', { type: 'button', class: 'pick-item', 'data-idea': i.id, onclick: () => closeModal(i.id) }, `${i.title} · ${C.fmtDate(i.createdAt)} · ${C.fmtClock(i.duration)}`));
+    return modal(title, body, [{ label: 'Cancel', value: null }]);
+  }
+  C.lib = { pickIdea, addChordsToSong, renderShapes, renderChart, applyLayout, loadLayout, get layout() { return layout; }, modal, el, openSong, setupLine, doPrint, performArr, songStatus, fileKind, saveSong, pruneFiles, get current() { return current; } };
 })();

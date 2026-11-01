@@ -2265,6 +2265,46 @@
     deliver(new Blob([x.xml], { type: 'application/vnd.recordare.musicxml+xml' }), safeName(cur.idea.title) + '.musicxml',
       `Sheet music for MuseScore, Finale, Sibelius or Dorico: ${x.measures} bar${x.measures === 1 ? '' : 's'} at ${x.bpm} BPM. The notes are as you corrected them; the rhythm is rounded to sixteenth notes, so check it (set the tempo and bar length under “Chords that could go with it”).`);
   }
+  /* Joining two ideas (a verse hum and a chorus hum, say): a new idea with this recording, half a
+     second of silence, then the other one, and both sets of notes (corrections, deletions and the sung
+     line moved along with them). Both ideas stay exactly as they are. */
+  async function joinIdeas() {
+    await saveNow();
+    const a = cur.idea, otherId = await core.lib.pickIdea('Join with which idea? It goes after this one.', a.id);
+    if (!otherId) return;
+    const b = await store.get('ideas', otherId);
+    let da, db;
+    try { da = await decodeAudio(a.id); db = await decodeAudio(b.id); } catch (e) { notice('One of the two recordings could not be read on this device (' + errName(e) + '), so they could not be joined. Both are unchanged.', true); return; }
+    const sr = da.sr, gap = 0.5, offset = da.duration + gap, at = Math.round(offset * sr);
+    const pcm = new Float32Array(at + db.mono.length);
+    pcm.set(da.mono, 0); pcm.set(db.mono, at);
+    const wav = SC.encodeWav(SC.floatToInt16(pcm), sr), crc = SC.crc32(new Uint8Array(wav));
+    const move = (n, d) => Object.assign({}, n, { id: uid('n'), start: +(n.start + d).toFixed(3), end: +(n.end + d).toFixed(3) }, SC.validSpan(n.span) ? { span: [+(n.span[0] + d).toFixed(3), +(n.span[1] + d).toFixed(3)] } : {});
+    let line = null;
+    if (a.line && b.line && a.line.hop === b.line.hop) { // the sung lines too, when both were measured the same way
+      const m = a.line.m.slice(), start = Math.round((offset + b.line.t0 - a.line.t0) / a.line.hop);
+      while (m.length < start) m.push(null);
+      line = { t0: a.line.t0, hop: a.line.hop, m: m.concat(b.line.m) };
+    }
+    const idea = newIdea({
+      title: `${a.title} + ${b.title}`.slice(0, 80), source: 'join', joinedFrom: [a.id, b.id], audioName: safeName(a.title) + ' + ' + safeName(b.title) + '.wav', audioMime: 'audio/wav',
+      audioSize: wav.byteLength, audioCrc: crc, duration: pcm.length / sr, notes: a.notes.map((n) => move(n, 0)).concat(b.notes.map((n) => move(n, offset))),
+      cleared: (a.cleared || []).concat((b.cleared || []).map((c) => [+(c[0] + offset).toFixed(3), +(c[1] + offset).toFixed(3)])), line,
+      tuningCents: a.tuningCents, sensitivity: a.sensitivity, octaveMode: a.octaveMode, analyzedAt: Date.now(),
+    });
+    if (a.guitar) idea.guitar = Object.assign({}, a.guitar);
+    try {
+      await txn(['ideas', 'audio'], (t) => { t.objectStore('audio').put({ buf: wav, mime: 'audio/wav', name: idea.audioName }, idea.id); t.objectStore('ideas').put(idea); });
+      const back = await storedAudio(idea.id, crc, wav.byteLength);
+      if (back.state !== 'ok') throw new Error('the saved recording did not match when read back');
+    } catch (e) {
+      try { await txn(['ideas', 'audio'], (t) => { t.objectStore('ideas').delete(idea.id); t.objectStore('audio').delete(idea.id); }); } catch (x) {}
+      notice('The joined idea could not be saved on this device (' + errName(e) + '). Both ideas are unchanged.', true);
+      return;
+    }
+    await openIdea(idea.id);
+    notice(`Joined: “${a.title}”, then “${b.title}” (${fmtClock(da.duration)} + ${fmtClock(db.duration)}), as a new idea with all ${idea.notes.length} notes and your corrections. Both originals are unchanged.`);
+  }
   async function deleteIdea() {
     const id = cur.idea.id;
     const songs = (await store.all('songs')).filter((s) => (s.recordingIds || []).includes(id));
@@ -2321,6 +2361,7 @@
     };
     $('#gTuning').onchange = setGuitar; $('#gCapo').onchange = setGuitar;
     $('#ideaSearch').oninput = filterIdeas;
+    $('#btnJoin').onclick = () => joinIdeas();
     $('#showBars').onchange = () => drawRoll();
     $('#welcomeDone').onclick = async () => { core.showWelcome = false; try { await store.put('settings', { key: 'welcomeSeen', value: Date.now() }); } catch (e) {} await renderHome(); };
     $('#welcomeAgain').onclick = async () => { core.showWelcome = true; await renderHome(); $('#welcome').scrollIntoView({ block: 'start', behavior: 'smooth' }); };
