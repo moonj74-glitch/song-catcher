@@ -86,6 +86,22 @@ select { max-width: 100%; }
 #songList .ready-learning .open::before { background: color-mix(in srgb, var(--checked) 22%, var(--card)); color: var(--checked); }
 #songList .ready-retired .open::before { background: var(--roll-sharp); color: var(--muted); }
 .idea-search { width: 100%; margin: 4px 0 6px; }
+/* the welcome guide */
+.welcome { background: linear-gradient(160deg, var(--accent-soft), var(--card) 70%); }
+.welcome h2 { font-size: 1.25rem; }
+.steps { list-style: none; margin: 12px 0; padding: 0; display: grid; gap: 12px; }
+@media (min-width: 760px) { .steps { grid-template-columns: 1fr 1fr; } }
+.steps li { display: flex; gap: 12px; align-items: flex-start; }
+.steps b { display: block; margin-bottom: 2px; } .steps span:not(.step-ico) { color: var(--muted); font-size: .92rem; }
+.step-ico { flex: none; width: 42px; height: 42px; border-radius: 50%; display: grid; place-items: center; background: var(--accent); color: var(--accent-ink); }
+.step-ico .ico { width: 22px; height: 22px; }
+/* empty screens */
+.empty { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 10px; padding: 18px 8px; }
+.empty-art { width: 76px; height: 76px; border-radius: 50%; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); }
+.empty-art svg { width: 38px; height: 38px; fill: currentColor; }
+/* stage: how far through the set */
+.st-progress { height: 4px; background: #232b28; } .st-progress span { display: block; height: 100%; width: 0; background: #8fd3b4; transition: width .25s ease; }
+@media (prefers-reduced-motion: reduce) { .st-progress span { transition: none; } }
 /* Phones: the tab's and the chords' choices in two tidy columns, each name above its menu */
 @media (max-width: 560px) {
   .tab-opts, .chord-opts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 10px; width: 100%; }

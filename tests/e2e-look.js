@@ -30,6 +30,26 @@ const server = http.createServer((q, r) => {
   await p.goto(URL);
   await p.waitForFunction(() => window.SCCore && SCCore.view === 'home' && SCCore.db, null, { timeout: 15000 });
 
+  // 0. a first visit: the welcome guide, until "Got it"; it can be shown again from Tips
+  const w0 = await p.evaluate(() => ({ shown: !document.querySelector('#welcome').hidden, steps: [...document.querySelectorAll('#welcome .steps b')].map((b) => b.textContent).join(' / '), ideas: document.querySelector('#ideasCard').hidden }));
+  ok(w0.shown && w0.steps === 'Catch a melody / Make it a song / Take it on stage / Keep it safe' && w0.ideas, `A first visit shows the welcome guide (${w0.steps}), in place of an empty idea list`);
+  await p.click('#welcomeDone');
+  await p.waitForTimeout(200);
+  ok(await p.$eval('#welcome', (x) => x.hidden) && !(await p.$eval('#ideasCard', (x) => x.hidden)) && await p.$eval('#emptyList', (x) => !x.hidden && !!x.querySelector('.empty-art svg')), '"Got it" puts it away; the empty list shows its picture and how to begin');
+  await p.reload();
+  await p.waitForFunction(() => window.SCCore && SCCore.view === 'home' && SCCore.db, null, { timeout: 15000 });
+  ok(await p.$eval('#welcome', (x) => x.hidden), 'It stays away after reopening');
+  await p.click('.tips summary');
+  await p.click('#welcomeAgain');
+  await p.waitForTimeout(200);
+  ok(!(await p.$eval('#welcome', (x) => x.hidden)), '"Show the welcome guide again" under Tips brings it back');
+  await p.click('#welcomeDone');
+  await p.click('#nav [data-tab="songs"]'); await p.waitForFunction(() => SCCore.view === 'songs');
+  ok(await p.$eval('#songEmpty', (x) => !x.hidden && !!x.querySelector('.empty-art svg')), 'An empty song list shows a picture and how to begin');
+  await p.click('#nav [data-tab="perform"]'); await p.waitForFunction(() => SCCore.view === 'perform');
+  ok(await p.$eval('#setEmpty', (x) => !x.hidden && !!x.querySelector('.empty-art svg') && /Prepare for the show/.test(x.textContent)), 'No setlists yet: a picture and what a setlist is for');
+  await p.click('#nav [data-tab="capture"]'); await p.waitForFunction(() => SCCore.view === 'home');
+
   // 1. ideas: a picture of each melody; a search box once there are more than six
   await p.evaluate(async () => {
     const names = ['Morning tune', 'River hum', 'Kitchen whistle', 'Train idea', 'Night verse', 'Porch riff', 'Rainy chorus', 'Bridge maybe'];

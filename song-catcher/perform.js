@@ -232,6 +232,7 @@
     const it = perf.items[perf.index];
     urls.forEach((u) => URL.revokeObjectURL(u)); urls = [];
     $('#stPos').textContent = perf.items.length > 1 ? `${perf.index + 1} / ${perf.items.length}` : '';
+    $('#stProgress').hidden = perf.items.length < 2; $('#stProgress span').style.width = ((perf.index + 1) / perf.items.length * 100).toFixed(1) + '%'; // how far through the set
     $('#stSong').textContent = it.title;
     const v = L.arrangementView(it.arrangement || L.newArrangement());
     const setup = [it.arrangement && it.arrangement.key ? `Key ${it.arrangement.key}` : '', v.capo ? `Capo ${v.capo}${it.arrangement.key ? ` (${v.shapesKey} shapes)` : ''}` : 'No capo',

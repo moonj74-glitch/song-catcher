@@ -1253,6 +1253,10 @@
       b.append(t, m); b.onclick = () => openIdea(i.id);
       li.appendChild(b); list.appendChild(li);
     }
+    // the welcome guide: on a first visit with nothing captured yet, until "Got it" (or when asked for again)
+    let seen = null; try { seen = await store.get('settings', 'welcomeSeen'); } catch (e) {}
+    $('#welcome').hidden = !(core.showWelcome || (!ideas.length && !seen));
+    $('#ideasCard').hidden = !$('#welcome').hidden && !ideas.length; // the guide says it already
     $('#ideaSearch').hidden = ideas.length <= 6; // a search box once the list is long
     if ($('#ideaSearch').hidden) $('#ideaSearch').value = '';
     filterIdeas();
@@ -2291,6 +2295,8 @@
     };
     $('#gTuning').onchange = setGuitar; $('#gCapo').onchange = setGuitar;
     $('#ideaSearch').oninput = filterIdeas;
+    $('#welcomeDone').onclick = async () => { core.showWelcome = false; try { await store.put('settings', { key: 'welcomeSeen', value: Date.now() }); } catch (e) {} await renderHome(); };
+    $('#welcomeAgain').onclick = async () => { core.showWelcome = true; await renderHome(); $('#welcome').scrollIntoView({ block: 'start', behavior: 'smooth' }); };
     $('#chKey').onchange = chordChange('key'); $('#chBeats').onchange = chordChange('beats'); $('#chPer').onchange = chordChange('per');
     $('#chStyle').onchange = chordChange('style'); $('#chBpm').onchange = chordChange('bpm');
     $('#chPlayNotes').onclick = () => startPlayback('notes', { chords: chordResult().segments });

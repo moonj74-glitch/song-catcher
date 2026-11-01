@@ -239,6 +239,7 @@ const errorsOk = (p, where) => ok(p.errors.length === 0, `No script errors (${wh
   await p.reload();
   await p.waitForFunction(() => window.SCCore && SCCore.view === 'stage' && document.querySelector('#stSong').textContent, null, { timeout: 15000 });
   const again = await seen();
+  ok(await p.$eval('#stProgress', (x) => !x.hidden && parseFloat(x.querySelector('span').style.width) === 40), 'The bar along the top of the stage shows how far through the set the show is (2 of 5)');
   ok(/^Yonder/.test(locked.song) && locked.pos === '2 / 5' && again.song === locked.song && again.pos === locked.pos, `Quick presses, a locked and unlocked screen, then reopening straight away: still on the same song (${locked.pos} ${locked.song.split(' ')[0]} → ${again.pos} ${again.song.split(' ')[0]})`);
   await p.keyboard.press('ArrowLeft');
   await p.click('#stExit');
