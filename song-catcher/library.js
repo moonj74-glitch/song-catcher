@@ -31,7 +31,12 @@
       // the invisible submit button in the page): treat it as the main button, never as a silent close
       // that leaves the action half done.
       const main = (buttons || []).find((x) => x.primary);
-      const onSubmit = (e) => { e.preventDefault(); if (main) finish(typeof main.value === 'function' ? main.value() : main.value); };
+      const onSubmit = (e) => {
+        e.preventDefault();
+        const a = document.activeElement, typing = a && ((a.tagName === 'INPUT' && /^(text|search|email|url|tel|number|password|date)$/.test(a.type)));
+        if (e.submitter && e.submitter.classList.contains('md-enter') && !typing) return; // Return on a checkbox or a button is not "save"
+        if (main) finish(typeof main.value === 'function' ? main.value() : main.value);
+      };
       const native = typeof d.showModal === 'function';
       const finish = (v) => {
         if (done) return;
@@ -90,9 +95,12 @@
       if (line.type === 'pre') { box.appendChild(el('pre', { class: 'ch-pre' }, line.text)); continue; }
       if (line.type !== 'lyric') continue;
       any = true;
-      if (!line.chords.length || !showChords) { box.appendChild(el('div', { class: 'ch-line' }, line.text || ' ')); continue; }
-      const row = el('div', { class: 'ch-line has-chords' });
+      const syl = o.syllables && /[a-z]/i.test(line.text) ? L.lineSyllables(line.text) : 0;
+      const count = () => (syl ? el('span', { class: 'ch-syl', title: `About ${syl} syllable${syl === 1 ? '' : 's'}` }, String(syl)) : '');
+      if (!line.chords.length || !showChords) { box.appendChild(el('div', { class: 'ch-line' + (syl ? ' counted' : '') }, line.text || ' ', count())); continue; }
+      const row = el('div', { class: 'ch-line has-chords' + (syl ? ' counted' : '') });
       for (const c of L.chunks(line, o.shift || 0, o.flats)) row.appendChild(el('span', { class: 'ch-chunk' }, el('span', { class: 'ch-chord' }, c.chord || ' '), el('span', { class: 'ch-lyric' }, c.text || ' ')));
+      if (syl) row.appendChild(count());
       box.appendChild(row);
     }
     if (!any && o.empty) box.appendChild(el('p', { class: 'muted' }, o.empty));
@@ -229,7 +237,7 @@
     if (!current) return;
     const a = performArr(current);
     const v = L.arrangementView(a);
-    renderChart($('#wPreview'), current.draft, { size: 15, shift: 0, empty: 'The preview of your lyrics and chords appears here.' });
+    renderChart($('#wPreview'), current.draft, { size: 15, shift: 0, syllables: $('#wSyl').checked, empty: 'The preview of your lyrics and chords appears here.' });
     $('#wPreview').dataset.capo = v.capo ? `Capo ${v.capo}` : '';
     renderShapes($('#wShapes'), current.draft, a);
   }
@@ -831,6 +839,9 @@
     $('#songSearch').oninput = () => { clearTimeout(searchTimer); searchTimer = setTimeout(renderSongList, 150); };
     $('#fltAuthor').onchange = renderSongList; $('#fltReady').onchange = renderSongList;
     $('#wTitle').oninput = (e) => { current.title = e.target.value.trim() || 'Untitled song'; changed(); };
+    // syllable counts in the preview (a writing aid; never on stage or in print), remembered on this device
+    $('#wSyl').onchange = async () => { renderPreview(); try { await C.store.put('settings', { key: 'syllables', value: $('#wSyl').checked }); } catch (e) {} };
+    C.onReady.push(async () => { try { const st = await C.store.get('settings', 'syllables'); $('#wSyl').checked = !!(st && st.value); } catch (e) {} if (current) renderPreview(); });
     $('#wDraft').oninput = (e) => { current.draft = e.target.value; current.draftUpdatedAt = Date.now(); changed(); clearTimeout(previewTimer); previewTimer = setTimeout(() => { renderPreview(); renderVersions(); }, 200); };
     $('#wSpare').oninput = (e) => { current.spare = e.target.value; changed(); };
     $('#wPrivate').oninput = (e) => { current.privateNotes = e.target.value; changed(); };

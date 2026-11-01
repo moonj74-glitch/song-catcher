@@ -22,6 +22,16 @@ Read `CLAUDE.md` first. It has the current status, the rules the code must keep,
 
 - **Choose how the tab is fingered.** "Fingering" on the guitar tab card: Easiest (as before: low on the neck, open strings welcome, the hand moving as little as possible), One position (the four-fret stretch of the neck that holds the most of the melody, as a guitarist playing "in position" would), or No open strings (an open string only for a note that has nowhere else). The notes themselves never change; the choice is kept with the idea.
 - **Every place a note can be played.** When you choose a note, the fretboard shows the other places the same pitch can be played as dashed rings, and names them, nearest first.
+- **Count syllables.** In Write, "Count syllables in the preview" shows about how many syllables each lyric line has, at the end of the line, to compare verses. It is an estimate from English spelling (a singer may stretch or squeeze words), and it never shows on stage or in print.
+- **Fixes from an independent review of 0.9.0–0.9.2.**
+  - After a brief interruption while recording, the beat lights now move back with the recording, so the bars still match what was sung.
+  - A recording saved from the red rescue panel keeps its beat.
+  - Keeping part of an idea keeps a corrected note's protected time inside the part (Detect again cannot refill it), stops where the sound actually ends, and keeps the fingering choice.
+  - Joining, or keeping part of, a recording that has been damaged on this device is refused with an explanation, instead of making a new recording that looks checked.
+  - Sheet music of a short melody sung to a beat uses that beat's tempo.
+  - Return on a checkbox in a dialog no longer saves it.
+  - "Every chord in the key" in minor keys suggests the same chords as 0.8.2 (a Folk-only rule had leaked into it).
+  - Times such as 9.96 seconds now show as 0:10.0 (they showed as 0:010.0).
 
 ## Changes in v0.9.1
 

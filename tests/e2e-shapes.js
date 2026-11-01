@@ -50,6 +50,12 @@ const arrSel = (p, label, v) => p.selectOption(`#wArrangements select[aria-label
   ok(s.join(' ') === 'G=320003 C=x32010 D=xx0232 Em=022000 Bm=x24432 Am7=x02010 D7=xx0212' && /^Chord shapes in standard tuning\.$/.test(await p.textContent('#wShapes .shapes-note')),
     `Write shows the shape of each chord in the chart, once, in order: ${s.join(' ')}`);
   ok(await p.$eval('#wShapes figure:nth-child(5) svg', (svg) => svg.querySelectorAll('rect').length === 1), 'Bm is drawn with its barre');
+  // (v0.9.2) syllable counts in Write's preview, a writing aid: about how many in each line, remembered, never on stage
+  ok(await p.$$eval('#wPreview .ch-syl', (a) => a.length) === 0, 'Syllable counts are off at first');
+  await p.check('#wSyl'); await p.waitForTimeout(200);
+  const syl = await p.$$eval('#wPreview .ch-syl', (a) => a.map((x) => x.textContent + ':' + x.title));
+  ok(syl.join(' | ') === '7:About 7 syllables | 7:About 7 syllables' && await p.evaluate(async () => (await SCCore.store.get('settings', 'syllables')).value === true),
+    `"Count syllables" puts about how many syllables each line has beside it, chords left out (${syl.map((x) => x.split(':')[0]).join(', ')}), and is remembered`);
   // 2. a capo: the shapes stay the shapes played, and say what they sound like
   await arrSel(p, 'Capo', '2');
   await p.waitForTimeout(300);
@@ -105,6 +111,7 @@ const arrSel = (p, label, v) => p.selectOption(`#wArrangements select[aria-label
   await modalPick(p, /Prepare the show first/, 'button[data-value="true"]');
   await p.waitForFunction(() => SCCore.view === 'stage');
   ok(await p.$$eval('#stChart .stage-shapes', (a) => a.length) === 0 && await p.$eval('#stShapes', (b) => b.getAttribute('aria-pressed')) === 'false', 'On stage the shapes are off at first');
+  ok(await p.$$eval('#stChart .ch-syl', (a) => a.length) === 0, 'Syllable counts never show on stage');
   await p.click('#stShapes');
   await p.waitForTimeout(300);
   const onStage = await shapes(p, '#stChart .stage-shapes');

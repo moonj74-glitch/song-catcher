@@ -140,6 +140,37 @@
   /* Reads a chart into lines for display. Works for ChordPro ([G]chords inside the lyrics,
      {directives}) and for plain lyrics. A line that is only [Something] that is not a chord, such
      as [Chorus], is a section label. Blank lines (stanza breaks) are kept as they are. */
+  /* About how many syllables a lyric line has (English spelling rules: vowel groups, a silent final e,
+     -ed and -es that are or are not sounded, -le after a consonant, "going", "couldn't"). A writing aid
+     for comparing lines, not a dictionary: it says "about", and a singer may stretch or squeeze words. */
+  const SYL_WORDS = { every: 2, one: 1, wherever: 3, whenever: 3, however: 3, people: 2, fire: 1, hour: 1, our: 1, heaven: 2, poem: 2, lion: 2, quiet: 2, idea: 3, create: 2, created: 3, real: 1, being: 2, cruel: 2, science: 2, giant: 2, piano: 3, usual: 3, actual: 3, violin: 3, radio: 3, video: 3, rodeo: 3, maria: 3, gloria: 3, evening: 2, ohio: 3 };
+  const SYL_PARTS = ['every', 'some', 'home', 'lone', 'love', 'life', 'time', 'where', 'there', 'here', 'fire', 'care', 'hope', 'stone', 'side', 'wide', 'house', 'horse', 'whole', 'white', 'more', 'base', 'name', 'wine', 'eye'];
+  L.wordSyllables = function (word) {
+    let w = String(word).toLowerCase().replace(/[’']/g, "'").replace(/[^a-z']/g, '');
+    const nt = /[^aeiouy']n't$/.test(w); // couldn't, didn't, wasn't: the n't is a syllable of its own
+    w = w.replace(/'/g, '');
+    if (!w) return 0;
+    if (SYL_WORDS[w]) return SYL_WORDS[w];
+    // compounds whose first part ends in a silent e (lonesome, homeward, somebody, wherever)
+    for (const p of SYL_PARTS) if (w.length >= p.length + 3 && w.startsWith(p) && /[aeiouy]/.test(w.slice(p.length))) return L.wordSyllables(p) + L.wordSyllables(w.slice(p.length)) + (nt ? 1 : 0);
+    if (w.length <= 3) return Math.max(1, (w.match(/[aeiouy]+/g) || []).length) + (nt ? 1 : 0);
+    w = w.replace(/([^aeiouy])e(ly|ness|ment|ful|less)$/, '$1$2'); // lonely, careful: a silent e inside
+    let extra = 0;
+    if (/[aeiouy]ings?$/.test(w)) extra++; // going, seeing, playing: the vowel runs into the i of -ing
+    if (/yed$/.test(w)) w = w.slice(0, -2); // played, stayed
+    else if (/[^aeiouytd]ed$/.test(w)) w = w.slice(0, -2); // loved, walked (but wanted, needed keep their -ed)
+    else if (/[^aeiouyszxcglh]es$/.test(w)) w = w.slice(0, -2); // times, makes (but roses, places, changes, wishes keep it)
+    else if (/[^aeiouy]le$/.test(w)) { /* table, little: the -le is sounded */ }
+    else if (/[^aeiouy]e$/.test(w)) w = w.slice(0, -1); // home, love, whole: a silent e
+    const groups = (w.match(/[aeiouy]+/g) || []).length;
+    return Math.max(1, groups + extra) + (nt ? 1 : 0);
+  };
+  L.lineSyllables = function (text) {
+    let n = 0;
+    for (const w of String(text || '').split(/[\s\-–—/]+/)) n += /[a-z]/i.test(w) ? L.wordSyllables(w) : 0;
+    return n;
+  };
+
   L.parseChart = function (text) {
     const out = { meta: {}, lines: [] };
     let section = '';
@@ -992,7 +1023,8 @@
   const QUAL = { maj: [[4, 7], ''], min: [[3, 7], 'm'], 7: [[4, 7, 10], '7'], m7: [[3, 7, 10], 'm7'] };
   const PRIOR = { I: 0.15, i: 0.15, V: 0.1, IV: 0.1, iv: 0.1, vi: 0.05, VI: 0.05, VII: 0.03, bVII: 0.05, I7: 0.15, IV7: 0.1, V7: 0.1, i7: 0.15, iv7: 0.1, v7: 0.08 };
   const MOVE = { 'V>I': 0.25, 'V>i': 0.25, 'IV>I': 0.12, 'iv>i': 0.12, 'ii>V': 0.15, 'IV>V': 0.1, 'iv>V': 0.1, 'vi>ii': 0.05, 'vi>IV': 0.05, 'VII>i': 0.1, 'VI>VII': 0.08, 'I>IV': 0.05, 'I>V': 0.05, 'i>iv': 0.05, 'i>VI': 0.04,
-    'bVII>I': 0.15, 'I>bVII': 0.04, 'bVII>IV': 0.08, 'v>i': 0.12, 'V7>I7': 0.2, 'IV7>I7': 0.12, 'I7>IV7': 0.06, 'V7>IV7': 0.1, 'v7>i7': 0.15, 'iv7>i7': 0.12, 'i7>iv7': 0.06 };
+    'bVII>I': 0.15, 'I>bVII': 0.04, 'bVII>IV': 0.08, 'V7>I7': 0.2, 'IV7>I7': 0.12, 'I7>IV7': 0.06, 'V7>IV7': 0.1, 'v7>i7': 0.15, 'iv7>i7': 0.12, 'i7>iv7': 0.06 };
+  const FOLK_MOVE = { 'v>i': 0.12 }; // the minor v going home, folk style (only there, so the other styles stay as they were)
   const SCALE = { major: [0, 2, 4, 5, 7, 9, 11], minor: [0, 2, 3, 5, 7, 8, 10] };
   const BLUES_SCALE = { major: [0, 2, 3, 4, 5, 7, 9, 10], minor: [0, 2, 3, 5, 6, 7, 8, 10] };
   const HOME = ['I', 'i', 'I7', 'i7'];
@@ -1063,7 +1095,7 @@
       const nb = [], bk = [];
       for (let j = 0; j < C; j++) {
         let m = -Infinity, arg = 0;
-        for (let a = 0; a < C; a++) { const v = best[a] + (MOVE[chords[a].roman + '>' + chords[j].roman] || 0); if (v > m) { m = v; arg = a; } }
+        for (let a = 0; a < C; a++) { const mv = chords[a].roman + '>' + chords[j].roman, v = best[a] + (MOVE[mv] || 0) + (style === 'folk' ? FOLK_MOVE[mv] || 0 : 0); if (v > m) { m = v; arg = a; } }
         nb.push(m + score(i, j)); bk.push(arg);
       }
       best = nb; back.push(bk);

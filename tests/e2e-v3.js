@@ -246,6 +246,7 @@ async function waitNotice(page, re) { await page.waitForFunction((s) => new RegE
   /* ------------------------------------------------------------ */
   section('3. A rescued recording stays available until downloaded or discarded');
   ({ context, page } = await newPage(browser));
+  await page.selectOption('#recBeat', '100'); // (v0.9.2) recorded to a beat: a rescued recording keeps it too
   await page.click('#btnRecord');
   await page.waitForTimeout(1700);
   await page.evaluate(() => { window.__fail.chunks = true; window.__fail.audio = true; window.__fail.ideas = true; });
@@ -291,7 +292,9 @@ async function waitNotice(page, re) { await page.waitForFunction((s) => new RegE
   ok(await page.isHidden('#rescue'), 'Saved into Song Catcher: the rescue panel is gone');
   const sd = await page.evaluate(() => SongCatcher.cur.idea.duration);
   ok(Math.abs(sd - rsecs) < 0.02, `The saved idea is the full rescued recording (${sd.toFixed(2)} s of ${rsecs.toFixed(2)} s)`);
+  ok(await page.evaluate(() => JSON.stringify(SongCatcher.cur.idea.beat)) === '{"bpm":100,"beats":4}', 'It keeps the beat it was recorded to (100 BPM, 4 a bar), as a recording saved normally does');
   await goHome(page);
+  await page.selectOption('#recBeat', '0');
   ok(await page.isHidden('#recovery'), 'The partial copy of the same recording is no longer offered for recovery');
   // a second rescue, deliberately discarded
   await page.click('#btnRecord');

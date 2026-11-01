@@ -9,7 +9,7 @@
     onWire: [], onReady: [], onShow: [], onRecordStart: [], onRecorded: [], onOpenIdea: [], onIdeaDeleted: [],
   };
   window.SCCore = core;
-  const fmtTime = (s) => { s = Math.max(0, s || 0); const m = Math.floor(s / 60); const r = s - m * 60; return m + ':' + (r < 10 ? '0' : '') + r.toFixed(r < 60 && s < 600 ? 1 : 0); };
+  const fmtTime = (s) => { s = Math.max(0, s || 0); const d = s < 600 ? 1 : 0; const t = +s.toFixed(d), m = Math.floor(t / 60), r = +(t - m * 60).toFixed(d); return m + ':' + (r < 10 ? '0' : '') + r.toFixed(d); };
   const fmtClock = (s) => { s = Math.floor(s); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
   const fmtDate = (ms) => new Date(ms).toLocaleString(undefined, { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
   const uid = (p) => p + '_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
@@ -190,7 +190,7 @@
       active: true, stream, startedAt, sr: c.sampleRate, session, parts: [], partLen: 0, idx: 0,
       captured: 0, saved: 0, held: [], memory: [], failed: false, failError: '',
       zeroRun: 0, lastData: performance.now(), writing: Promise.resolve(), level: 0, src: null, node: null, sink: null, wake: null,
-      gaps: 0, interruptTimer: null, tail: new Float32Array(4096), trace: [], live: 0, beat: recBeat(), firstAt: null, beatRaf: 0,
+      gaps: 0, interruptTimer: null, tail: new Float32Array(4096), trace: [], live: 0, beat: recBeat(), firstAt: null, beatRaf: 0, samplesIn: 0,
     });
     try {
       const src = c.createMediaStreamSource(stream);
@@ -298,7 +298,12 @@
   function onRecData(f) {
     if (!Rec.active) return;
     Rec.lastData = performance.now();
-    if (Rec.firstAt == null) Rec.firstAt = Rec.lastData - (f.length / Rec.sr) * 1000; // when the recording's first sound came in: beat 1
+    // When the recording's first sound came in (beat 1), counted from the sound received: after a brief
+    // interruption (no sound for a moment, none recorded) the beat lights move back with the recording,
+    // so they keep the beat the recording and its bars will have.
+    Rec.samplesIn += f.length;
+    const fa = Rec.lastData - (Rec.samplesIn / Rec.sr) * 1000;
+    if (Rec.firstAt == null || fa - Rec.firstAt > 120) Rec.firstAt = fa;
     Rec.parts.push(f); Rec.partLen += f.length;
     let s = 0, z = true; for (let i = 0; i < f.length; i += 4) { s += f[i] * f[i]; if (f[i] !== 0) z = false; }
     Rec.zeroRun = z ? (Rec.zeroRun || 0) + f.length : 0;
@@ -398,7 +403,7 @@
     }
     // The device could not store the finished recording. Report only what was really kept,
     // and keep the complete recording, still held in this page, in the rescue panel.
-    addRescue(memoryWav(), startedAt, capturedSecs, session);
+    addRescue(memoryWav(), startedAt, capturedSecs, session, Rec.beat);
     Rec.memory = [];
     show('home');
     try { await renderHome(); } catch (e) {}
@@ -415,9 +420,9 @@
      whatever else happens on screen, until the person downloads it and removes it, saves it
      into Song Catcher, or deliberately discards it. */
   const rescues = [];
-  function addRescue(wav, startedAt, secs, session) {
+  function addRescue(wav, startedAt, secs, session, beat) {
     const crc = SC.crc32(new Uint8Array(wav));
-    rescues.push({ id: uid('rescue'), wav, crc, startedAt, secs, session, name: safeName(defaultTitle(startedAt)) + ' - rescued.wav', requestedAt: 0, confirmedAt: 0 });
+    rescues.push({ id: uid('rescue'), wav, crc, startedAt, secs, session, beat: validBeat(beat) ? { bpm: beat.bpm, beats: beat.beats } : null, name: safeName(defaultTitle(startedAt)) + ' - rescued.wav', requestedAt: 0, confirmedAt: 0 });
     renderRescues();
   }
   function removeRescue(r) { const i = rescues.indexOf(r); if (i >= 0) rescues.splice(i, 1); renderRescues(); }
@@ -468,7 +473,7 @@
   }
   async function saveRescue(r) {
     const title = defaultTitle(r.startedAt);
-    const idea = newIdea({ title, createdAt: r.startedAt, source: 'recording', audioName: r.name, audioMime: 'audio/wav', audioSize: r.wav.byteLength, audioCrc: r.crc, duration: r.secs });
+    const idea = newIdea(Object.assign({ title, createdAt: r.startedAt, source: 'recording', audioName: r.name, audioMime: 'audio/wav', audioSize: r.wav.byteLength, audioCrc: r.crc, duration: r.secs }, r.beat ? { beat: r.beat } : {}));
     try {
       await txn(['ideas', 'audio'], (t) => {
         t.objectStore('audio').put({ buf: r.wav, mime: 'audio/wav', name: r.name }, idea.id);
@@ -2300,9 +2305,18 @@
     if (!cur.idea.notes.length) { notice('There are no notes to export yet.'); return; }
     ensureChordOpts();
     const r = cur.idea.notes.length >= 4 ? chordResult() : null;
-    const x = window.SongLib.musicXML(cur.idea.notes, { title: cur.idea.title, bpm: (r && r.bpm) || 100, beatsPerBar: +(chordOpts.beats || 4), key: r ? r.key : '', chords: r ? r.segments : [], origin: sungBeat() ? 0 : null });
+    const x = window.SongLib.musicXML(cur.idea.notes, { title: cur.idea.title, bpm: (r && r.bpm) || (sungBeat() || {}).bpm || +chordOpts.bpm || 100, beatsPerBar: +(chordOpts.beats || 4), key: r ? r.key : '', chords: r ? r.segments : [], origin: sungBeat() ? 0 : null });
     deliver(new Blob([x.xml], { type: 'application/vnd.recordare.musicxml+xml' }), safeName(cur.idea.title) + '.musicxml',
       `Sheet music for MuseScore, Finale, Sibelius or Dorico: ${x.measures} bar${x.measures === 1 ? '' : 's'} at ${x.bpm} BPM. The notes are as you corrected them; the rhythm is rounded to sixteenth notes, so check it (set the tempo and bar length under “Chords that could go with it”).`);
+  }
+  /* Joining and keeping part build a new recording from stored ones, and give it its own check value:
+     so first make sure each stored recording is exactly the one its idea was saved with, or a damaged
+     recording would come out looking saved and checked. */
+  async function recordingOk(idea, what) {
+    const st = await storedAudio(idea.id, idea.audioCrc, idea.audioSize);
+    if (st.state === 'ok') return true;
+    notice(`The recording of “${idea.title}” ${st.state === 'missing' ? 'is not on this device' : st.state === 'unreadable' ? 'could not be read on this device' : 'no longer matches the check value it was saved with (it has been damaged on this device; a checked backup can put it back)'}, so ${what}`, true);
+    return false;
   }
   /* Joining two ideas (a verse hum and a chorus hum, say): a new idea with this recording, half a
      second of silence, then the other one, and both sets of notes (corrections, deletions and the sung
@@ -2312,6 +2326,7 @@
     const a = cur.idea, otherId = await core.lib.pickIdea('Join with which idea? It goes after this one.', a.id);
     if (!otherId) return;
     const b = await store.get('ideas', otherId);
+    for (const x of [a, b]) if (!(await recordingOk(x, 'they could not be joined. Both are unchanged.'))) return;
     let da, db;
     try { da = await decodeAudio(a.id); db = await decodeAudio(b.id); } catch (e) { notice('One of the two recordings could not be read on this device (' + errName(e) + '), so they could not be joined. Both are unchanged.', true); return; }
     const sr = da.sr, gap = 0.5, offset = da.duration + gap, at = Math.round(offset * sr);
@@ -2332,6 +2347,7 @@
       tuningCents: a.tuningCents, sensitivity: a.sensitivity, octaveMode: a.octaveMode, analyzedAt: Date.now(),
     });
     if (a.guitar) idea.guitar = Object.assign({}, a.guitar);
+    if (a.fingering) idea.fingering = a.fingering;
     try {
       await txn(['ideas', 'audio'], (t) => { t.objectStore('audio').put({ buf: wav, mime: 'audio/wav', name: idea.audioName }, idea.id); t.objectStore('ideas').put(idea); });
       const back = await storedAudio(idea.id, crc, wav.byteLength);
@@ -2351,7 +2367,7 @@
     await saveNow();
     const a = cur.idea, dur = a.duration || 0, r = cur.region;
     const from0 = r ? r.a : Math.min(cur.idea.view.cursor || 0, Math.max(0, dur - 1)), to0 = r ? r.b : dur;
-    const num = (id, v) => Object.assign(document.createElement('input'), { id, value: fmtTime(v), inputMode: 'decimal', autocomplete: 'off', size: 7 });
+    const num = (id, v) => Object.assign(document.createElement('input'), { id, value: fmtTime(v), autocomplete: 'off', size: 7 });
     const secs = (x) => { const m = /^\s*(?:(\d+):)?(\d+(?:[.,]\d*)?)\s*$/.exec(x); return m ? (+(m[1] || 0)) * 60 + +m[2].replace(',', '.') : NaN; }; // 1:05.2 or 65.2
     const box = document.createElement('div'), f = num('kpFrom', from0), t = num('kpTo', to0);
     const lab = (txt, inp) => { const l = document.createElement('label'); l.className = 'kp-field'; l.append(txt, inp); return l; };
@@ -2361,24 +2377,32 @@
     const go = await core.lib.modal('Keep part as a new idea', box, [{ label: 'Cancel', value: false }, { label: 'Make the new idea', value: true, primary: true }]);
     if (!go) return;
     const exact = (inp, v) => inp.value === fmtTime(v) ? v : secs(inp.value); // a time strip selection is used exactly unless retyped
-    const A = Math.max(0, exact(f, from0)), B = Math.min(dur, exact(t, to0));
+    const A = Math.max(0, exact(f, from0));
+    let B = Math.min(dur, exact(t, to0));
     if (!Number.isFinite(A) || !Number.isFinite(B)) { notice('The times could not be read. Write them like 0:12.5 or 12.5. Nothing was made.'); return; }
     if (!(B - A >= 0.3)) { notice('Choose a part at least a third of a second long (the “to” time after the “from” time). Nothing was made.'); return; }
+    if (!(await recordingOk(a, 'no part was made. It is unchanged.'))) return;
     let d;
     try { d = await decodeAudio(a.id); } catch (e) { notice('This recording could not be read on this device (' + errName(e) + '), so no part was made. It is unchanged.', true); return; }
+    B = Math.min(B, d.duration); // (a decoder can give a little less sound than was measured when the idea was made)
+    if (!(B - A >= 0.3)) { notice('That part is past the end of the recording as it plays on this device. Nothing was made.'); return; }
     const sr = d.sr, i0 = Math.round(A * sr), i1 = Math.min(d.mono.length, Math.round(B * sr));
     const pcm = d.mono.slice(i0, i1), len = pcm.length / sr;
     const wav = SC.encodeWav(SC.floatToInt16(pcm), sr), crc = SC.crc32(new Uint8Array(wav));
     const cut = (x) => +Math.min(len, Math.max(0, x - A)).toFixed(3);
     const notes = [];
+    const keepClear = []; // where a corrected note left out of the part had protected time inside it
     for (const n of a.notes) {
       const s = Math.max(n.start, A), e = Math.min(n.end, B);
-      if (e - s < 0.05) continue; // outside the part, or only a sliver of it inside
+      if (e - s < 0.05 || cut(e) - cut(s) < 0.05) { // outside the part, or only a sliver of it inside
+        if (n.edited) { const ps = SC.protectedSpan(n), x0 = Math.max(ps[0], A), x1 = Math.min(ps[1], B); if (x1 > x0) keepClear.push([cut(x0), cut(x1)]); }
+        continue;
+      }
       const m = Object.assign({}, n, { id: uid('n'), start: cut(s), end: cut(e) });
       if (SC.validSpan(n.span)) { const ps = Math.max(n.span[0], A), pe = Math.min(n.span[1], B); m.span = pe > ps ? [cut(Math.min(ps, s)), cut(Math.max(pe, e))] : [cut(s), cut(e)]; }
       notes.push(m);
     }
-    const cleared = (a.cleared || []).map((c) => [Math.max(c[0], A), Math.min(c[1], B)]).filter((c) => c[1] > c[0]).map((c) => [cut(c[0]), cut(c[1])]);
+    const cleared = (a.cleared || []).map((c) => [Math.max(c[0], A), Math.min(c[1], B)]).filter((c) => c[1] > c[0]).map((c) => [cut(c[0]), cut(c[1])]).concat(keepClear.filter((c) => c[1] > c[0]));
     let line = null;
     if (a.line && a.line.hop > 0 && Array.isArray(a.line.m)) {
       const j0 = Math.max(0, Math.ceil((A - a.line.t0) / a.line.hop)), j1 = Math.floor((B - a.line.t0) / a.line.hop);
@@ -2391,6 +2415,7 @@
       tuningCents: a.tuningCents, sensitivity: a.sensitivity, octaveMode: a.octaveMode, analyzedAt: Date.now(),
     });
     if (a.guitar) idea.guitar = Object.assign({}, a.guitar);
+    if (a.fingering) idea.fingering = a.fingering;
     try {
       await txn(['ideas', 'audio'], (tx) => { tx.objectStore('audio').put({ buf: wav, mime: 'audio/wav', name: idea.audioName }, idea.id); tx.objectStore('ideas').put(idea); });
       const back = await storedAudio(idea.id, crc, wav.byteLength);

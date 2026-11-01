@@ -267,6 +267,18 @@ const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   ok(bl.chords.map((c) => c.name).join(' ') === 'G7 C7 D7' && bl.segments[0].chord === 'G7' && bl.segments.some((x) => x.chord === 'C7') && bl.segments.every((x) => x.pcs.length === 4) &&
     L.suggestChords(tune(BL, 100), { key: 'Em', style: 'blues' }).chords.map((c) => c.name).join(' ') === 'Em7 Am7 Bm7',
     `Blues style uses seventh chords (four notes each), with blue notes counted as fitting: ${L.chordChartText(bl.segments).replace(/\n/g, ' ')}; in a minor key, minor sevenths`);
+  { // (v0.9.2) about how many syllables a lyric line has: a writing aid, checked on common song words
+    const W = { river: 2, home: 1, where: 1, willows: 2, amazing: 3, grace: 1, going: 2, tonight: 2, little: 2, loved: 1, wanted: 2, played: 1, makes: 1, horses: 2, changes: 2, whole: 1, table: 2,
+      people: 2, beautiful: 3, "couldn't": 2, "don't": 1, "can’t": 1, being: 2, lying: 2, lonely: 2, lonesome: 2, homeward: 2, somebody: 3, everyone: 3, wherever: 3, wishes: 2, mountain: 2, whiskey: 2, hallelujah: 4 };
+    const wrong = Object.entries(W).filter(([w, n]) => L.wordSyllables(w) !== n).map(([w, n]) => `${w} ${L.wordSyllables(w)} (not ${n})`);
+    ok(!wrong.length && L.lineSyllables('Amazing grace, how sweet the sound') === 8 && L.lineSyllables("I'm going home tonight") === 6 && L.lineSyllables('Couldn’t sleep — a wink last night') === 7 && L.lineSyllables('') === 0 && L.lineSyllables('1 2 3 —') === 0,
+      'Syllables: common song words counted right (silent e, -ed, -es, -le, going, couldn’t, compounds), and whole lines: Amazing grace, how sweet the sound = 8' + (wrong.length ? '; wrong: ' + wrong.join(', ') : ''));
+  }
+  { // (v0.9.2, from the review) the folk style's minor v-to-i pull stays in Folk: "Every chord" in a minor key is as it was in v0.8.2
+    const mn = [[68, 0, 0.54], [65, 0.6, 1.14], [60, 1.2, 1.74], [61, 1.8, 2.34], [60, 2.4, 2.94], [65, 3, 3.54], [63, 3.6, 4.14], [63, 4.2, 4.74], [58, 4.8, 6]].map(([midi, start, end]) => ({ midi, start, end }));
+    const seq = (style) => L.suggestChords(mn, { style, bpm: 100, beatsPerBar: 2 }).segments.map((x) => x.chord).join(' ');
+    ok(seq('full') === 'Fm F F Ebm Bbm' && seq('folk') === 'Fm Bbm Fm Ebm Bbm', `In B flat minor, Every chord gives ${seq('full')} (as v0.8.2 did); only Folk leans on the minor v going home: ${seq('folk')}`);
+  }
   const chordTones = mary.segments.every((x) => x.pcs.length === 3 && x.fit >= 0 && x.fit <= 1);
   ok(chordTones, 'Each bar says which notes the chord has and how much of the melody in that bar belongs to it');
 
