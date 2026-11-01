@@ -1,6 +1,6 @@
-// Song Catcher v0.8.2: joining two captured ideas into a new one (a verse hum and a chorus hum):
+// Song Catcher v0.8.2–v0.9.0: joining two captured ideas into a new one (a verse hum and a chorus hum):
 // both recordings one after the other, all notes with their corrections and deletions moved along,
-// and both originals untouched. Phone-sized screen. Runs its own server on port 8782. (Chromium with
+// and both originals untouched; then a beat to sing to while recording. Phone-sized screen. Runs its own server on port 8782. (Chromium with
 // a fake microphone, not Safari.)
 const { chromium } = require('./pw.js');
 const http = require('http'), path = require('path'), fs = require('fs'), os = require('os');
