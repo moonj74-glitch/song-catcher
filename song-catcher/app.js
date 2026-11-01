@@ -1,7 +1,7 @@
 /* Song Catcher — Stage 1 prototype app. No build step, no dependencies. */
 (() => {
   'use strict';
-  const VERSION = '0.9.0';
+  const VERSION = '0.9.1';
   const $ = (s) => document.querySelector(s);
   /* What the other parts of the app (library.js, perform.js) can use and hook into. */
   const core = {
@@ -2334,6 +2334,65 @@
     await openIdea(idea.id);
     notice(`Joined: “${a.title}”, then “${b.title}” (${fmtClock(da.duration)} + ${fmtClock(db.duration)}), as a new idea with all ${idea.notes.length} notes and your corrections. Both originals are unchanged.`);
   }
+  /* Keeping part of an idea (the good take in a long voice memo, say): a new idea with just that stretch
+     of the recording and the notes in it (corrections, deletions and the sung line cut to it and moved to
+     the start). This idea stays exactly as it is. */
+  async function keepPart() {
+    await saveNow();
+    const a = cur.idea, dur = a.duration || 0, r = cur.region;
+    const from0 = r ? r.a : Math.min(cur.idea.view.cursor || 0, Math.max(0, dur - 1)), to0 = r ? r.b : dur;
+    const num = (id, v) => Object.assign(document.createElement('input'), { id, value: fmtTime(v), inputMode: 'decimal', autocomplete: 'off', size: 7 });
+    const secs = (x) => { const m = /^\s*(?:(\d+):)?(\d+(?:[.,]\d*)?)\s*$/.exec(x); return m ? (+(m[1] || 0)) * 60 + +m[2].replace(',', '.') : NaN; }; // 1:05.2 or 65.2
+    const box = document.createElement('div'), f = num('kpFrom', from0), t = num('kpTo', to0);
+    const lab = (txt, inp) => { const l = document.createElement('label'); l.className = 'kp-field'; l.append(txt, inp); return l; };
+    const p = document.createElement('p');
+    p.textContent = `Choose the stretch to keep, as minutes:seconds or just seconds (this recording is ${fmtTime(dur)} long). It becomes a new idea with the notes in it and your corrections; “${a.title}” stays as it is.` + (r ? '' : ' Tip: drag along the time strip above the notes to choose it there first.');
+    box.append(p, lab('From ', f), lab(' to ', t));
+    const go = await core.lib.modal('Keep part as a new idea', box, [{ label: 'Cancel', value: false }, { label: 'Make the new idea', value: true, primary: true }]);
+    if (!go) return;
+    const exact = (inp, v) => inp.value === fmtTime(v) ? v : secs(inp.value); // a time strip selection is used exactly unless retyped
+    const A = Math.max(0, exact(f, from0)), B = Math.min(dur, exact(t, to0));
+    if (!Number.isFinite(A) || !Number.isFinite(B)) { notice('The times could not be read. Write them like 0:12.5 or 12.5. Nothing was made.'); return; }
+    if (!(B - A >= 0.3)) { notice('Choose a part at least a third of a second long (the “to” time after the “from” time). Nothing was made.'); return; }
+    let d;
+    try { d = await decodeAudio(a.id); } catch (e) { notice('This recording could not be read on this device (' + errName(e) + '), so no part was made. It is unchanged.', true); return; }
+    const sr = d.sr, i0 = Math.round(A * sr), i1 = Math.min(d.mono.length, Math.round(B * sr));
+    const pcm = d.mono.slice(i0, i1), len = pcm.length / sr;
+    const wav = SC.encodeWav(SC.floatToInt16(pcm), sr), crc = SC.crc32(new Uint8Array(wav));
+    const cut = (x) => +Math.min(len, Math.max(0, x - A)).toFixed(3);
+    const notes = [];
+    for (const n of a.notes) {
+      const s = Math.max(n.start, A), e = Math.min(n.end, B);
+      if (e - s < 0.05) continue; // outside the part, or only a sliver of it inside
+      const m = Object.assign({}, n, { id: uid('n'), start: cut(s), end: cut(e) });
+      if (SC.validSpan(n.span)) { const ps = Math.max(n.span[0], A), pe = Math.min(n.span[1], B); m.span = pe > ps ? [cut(Math.min(ps, s)), cut(Math.max(pe, e))] : [cut(s), cut(e)]; }
+      notes.push(m);
+    }
+    const cleared = (a.cleared || []).map((c) => [Math.max(c[0], A), Math.min(c[1], B)]).filter((c) => c[1] > c[0]).map((c) => [cut(c[0]), cut(c[1])]);
+    let line = null;
+    if (a.line && a.line.hop > 0 && Array.isArray(a.line.m)) {
+      const j0 = Math.max(0, Math.ceil((A - a.line.t0) / a.line.hop)), j1 = Math.floor((B - a.line.t0) / a.line.hop);
+      if (j1 >= j0) line = { t0: +(a.line.t0 + j0 * a.line.hop - A).toFixed(4), hop: a.line.hop, m: a.line.m.slice(j0, j1 + 1) };
+    }
+    const span = `${fmtTime(A)}–${fmtTime(B)}`;
+    const idea = newIdea({
+      title: `${a.title} (${span})`.slice(0, 80), source: 'part', partOf: { id: a.id, from: +A.toFixed(3), to: +B.toFixed(3) }, audioName: safeName(a.title) + ' part.wav', audioMime: 'audio/wav',
+      audioSize: wav.byteLength, audioCrc: crc, duration: len, notes, cleared, line,
+      tuningCents: a.tuningCents, sensitivity: a.sensitivity, octaveMode: a.octaveMode, analyzedAt: Date.now(),
+    });
+    if (a.guitar) idea.guitar = Object.assign({}, a.guitar);
+    try {
+      await txn(['ideas', 'audio'], (tx) => { tx.objectStore('audio').put({ buf: wav, mime: 'audio/wav', name: idea.audioName }, idea.id); tx.objectStore('ideas').put(idea); });
+      const back = await storedAudio(idea.id, crc, wav.byteLength);
+      if (back.state !== 'ok') throw new Error('the saved recording did not match when read back');
+    } catch (e) {
+      try { await txn(['ideas', 'audio'], (tx) => { tx.objectStore('ideas').delete(idea.id); tx.objectStore('audio').delete(idea.id); }); } catch (x) {}
+      notice('The new idea could not be saved on this device (' + errName(e) + '). “' + a.title + '” is unchanged.', true);
+      return;
+    }
+    await openIdea(idea.id);
+    notice(`Kept ${span} of “${a.title}” as a new idea (${fmtTime(len)}, ${plural(notes.length, 'note')} with your corrections). The original is unchanged.`);
+  }
   async function deleteIdea() {
     const id = cur.idea.id;
     const songs = (await store.all('songs')).filter((s) => (s.recordingIds || []).includes(id));
@@ -2393,6 +2452,7 @@
     const beatChanged = async () => { $('#recBeatsWrap').hidden = !+$('#recBeat').value; try { await store.put('settings', { key: 'recBeat', value: { bpm: +$('#recBeat').value, beats: +$('#recBeats').value } }); } catch (e) {} };
     $('#recBeat').onchange = beatChanged; $('#recBeats').onchange = beatChanged;
     $('#btnJoin').onclick = () => joinIdeas();
+    $('#btnPart').onclick = () => keepPart();
     $('#showBars').onchange = () => drawRoll();
     $('#welcomeDone').onclick = async () => { core.showWelcome = false; try { await store.put('settings', { key: 'welcomeSeen', value: Date.now() }); } catch (e) {} await renderHome(); };
     $('#welcomeAgain').onclick = async () => { core.showWelcome = true; await renderHome(); $('#welcome').scrollIntoView({ block: 'start', behavior: 'smooth' }); };

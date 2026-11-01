@@ -131,7 +131,7 @@
     </div>
     <div id="exportState" class="export-state"></div>
     <div id="ideaSong" class="idea-song"></div>
-    <div class="buttons idea-join"><button id="btnJoin" title="Make a new idea from this one and another, one after the other (both stay as they are)">Join with another idea…</button></div>
+    <div class="buttons idea-join"><button id="btnJoin" title="Make a new idea from this one and another, one after the other (both stay as they are)">Join with another idea…</button><button id="btnPart" title="Make a new idea from a stretch of this recording, such as the good take in a long voice memo (this one stays as it is)">Keep part as a new idea…</button></div>
   </section>
 
   <div id="analysisMsg" class="msg" hidden></div>
@@ -461,7 +461,7 @@
   </section>
 </main>
 
-<dialog id="modal" class="modal"><form method="dialog"><h2 id="mdTitle"></h2><div id="mdBody"></div><div id="mdButtons" class="buttons"></div></form></dialog>
+<dialog id="modal" class="modal"><form method="dialog"><h2 id="mdTitle"></h2><div id="mdBody"></div><div id="mdButtons" class="buttons"></div><button type="submit" class="md-enter" tabindex="-1" aria-hidden="true">OK</button></form></dialog>
 <div id="printArea" class="print-area" aria-hidden="true"></div>
 
 <div id="progress" class="progress" hidden><div class="pbox"><div class="pl">Finding the notes…</div><div class="pbar"><div id="pfill"></div></div></div></div>

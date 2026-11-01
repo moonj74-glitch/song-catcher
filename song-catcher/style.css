@@ -338,3 +338,10 @@ body.on-stage { background: #0f1311; }
 /* Browsers without <dialog> (Safari before 15.4): the dialog on top, and gone when closed */
 dialog:not([open]) { display: none; }
 .modal.no-native[open] { position: fixed; inset: 0; margin: auto; z-index: 1000; max-height: 90vh; overflow: auto; height: fit-content; }
+
+/* Keep part of an idea: the from/to times */
+.kp-field { display: inline-flex; align-items: center; gap: 6px; margin: 4px 8px 4px 0; }
+.kp-field input { width: 6.5em; font-variant-numeric: tabular-nums; }
+/* The dialog's invisible submit button: browsers only treat Return in a form with several text boxes as
+   "submit" when the form has one, and the dialog turns that into its main button. */
+.md-enter { position: absolute; width: 1px; height: 1px; padding: 0; margin: 0; border: 0; opacity: 0; overflow: hidden; pointer-events: none; }

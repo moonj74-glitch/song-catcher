@@ -1,6 +1,6 @@
-// Song Catcher v0.8.2–v0.9.0: joining two captured ideas into a new one (a verse hum and a chorus hum):
+// Song Catcher v0.8.2–v0.9.1: joining two captured ideas into a new one (a verse hum and a chorus hum):
 // both recordings one after the other, all notes with their corrections and deletions moved along,
-// and both originals untouched; then a beat to sing to while recording. Phone-sized screen. Runs its own server on port 8782. (Chromium with
+// and both originals untouched; keeping part of an idea; then a beat to sing to while recording. Phone-sized screen. Runs its own server on port 8782. (Chromium with
 // a fake microphone, not Safari.)
 const { chromium } = require('./pw.js');
 const http = require('http'), path = require('path'), fs = require('fs'), os = require('os');
@@ -72,6 +72,32 @@ const snap = (p, id) => p.evaluate(async (id) => { const i = await SCCore.store.
   await p.click('#pStop');
   ok(playing, 'The joined recording plays');
   ok(await p.evaluate(async () => (await SCCore.store.all('ideas')).length) === 3, 'Three ideas now: the two originals and the joined one');
+  // keep part of an idea (v0.9.1): the verse's first three notes (the corrected one, and the deleted note's place) as a new idea
+  await p.click('#nav [data-tab="capture"]'); await p.waitForFunction(() => SCCore.view === 'home');
+  await p.locator('#ideaList li button', { has: p.locator('span.t', { hasText: /^Verse \(test\)$/ }) }).click(); await p.waitForSelector('#edit:not([hidden])');
+  await p.waitForFunction((v) => SongCatcher.cur && SongCatcher.cur.idea.id === v, verse);
+  const A = vNotes[0].start, B = vNotes[2].end;
+  await p.evaluate(([a, b]) => { SongCatcher.cur.region = { a, b }; }, [A, B]);
+  await p.click('#btnPart'); await p.waitForFunction(() => document.querySelector('#modal').open);
+  const shown = [await p.$eval('#kpFrom', (x) => x.value), await p.$eval('#kpTo', (x) => x.value)];
+  ok(shown[0] === '0:' + A.toFixed(1).padStart(4, '0') && shown[1] === '0:' + B.toFixed(1).padStart(4, '0'), `Keep part starts from the part chosen on the time strip (${shown.join(' to ')})`);
+  await p.click('#mdButtons button.primary');
+  await p.waitForFunction((v) => SongCatcher.cur && SongCatcher.cur.idea.id !== v && SongCatcher.cur.idea.source === 'part', verse, { timeout: 15000 });
+  const part = await p.evaluate(async () => { const i = SongCatcher.cur.idea, a = await SCCore.store.get('audio', i.id); const ab = await new AudioContext().decodeAudioData(a.buf.slice(0)); return { title: i.title, notes: i.notes, cleared: i.cleared, dur: i.duration, of: i.partOf, decoded: ab.duration, crcOk: SC.crc32(new Uint8Array(a.buf)) === i.audioCrc }; });
+  ok(part.crcOk && Math.abs(part.dur - (B - A)) < 0.01 && Math.abs(part.decoded - (B - A)) < 0.02 && part.of.id === verse && /^Verse \(test\) \(0:/.test(part.title),
+    `A new idea "${part.title}": just that ${part.dur.toFixed(2)} s of the recording, saved and checked`);
+  ok(part.notes.length === 3 && part.notes.every((n, k) => n.midi === vNotes[k].midi && Math.abs(n.start - (vNotes[k].start - A)) < 0.002 && Math.abs(n.end - (vNotes[k].end - A)) < 0.002) && part.notes[0].edited && part.notes[0].start === 0,
+    'Its three notes are the verse\'s, moved to the start, the correction still marked');
+  ok(part.cleared.length === 1 && part.cleared[0][0] >= 0 && part.cleared[0][1] <= part.dur, 'The note deleted from the verse stays deleted in the part');
+  ok(/Kept .* of “Verse \(test\)” as a new idea .*3 notes.*The original is unchanged/.test(await p.textContent('#notice')), 'The message says what was kept and that the original is unchanged');
+  ok(JSON.stringify(await snap(p, verse)) === JSON.stringify(v0), 'And it is: the verse is exactly as before, recording byte for byte');
+  await p.click('#btnPart'); await p.waitForFunction(() => document.querySelector('#modal').open);
+  await p.fill('#kpFrom', '0:00.5'); await p.fill('#kpTo', '0.6'); await p.click('#mdButtons button.primary');
+  await p.waitForFunction(() => /at least a third of a second/.test(document.querySelector('#notice').textContent));
+  await p.click('#btnPart'); await p.waitForFunction(() => document.querySelector('#modal').open);
+  await p.fill('#kpFrom', 'soon'); await p.press('#kpTo', 'Enter');
+  await p.waitForFunction(() => /could not be read/.test(document.querySelector('#notice').textContent));
+  ok(await p.evaluate(async () => (await SCCore.store.all('ideas')).length) === 4, 'A part too short to keep, or a time that cannot be read, is refused, and nothing is made');
   // a beat to sing to (v0.9.0): lights while recording, never a sound; kept with the recording and used for the bars
   await p.click('#nav [data-tab="capture"]'); await p.waitForFunction(() => SCCore.view === 'home');
   await p.selectOption('#recBeat', '100');

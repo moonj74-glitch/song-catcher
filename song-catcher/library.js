@@ -27,8 +27,9 @@
       const d = $('#modal');
       let done = false;
       const onCancel = (e) => { e.preventDefault(); finish(null); };
-      // Enter (iPhone "return") in a text box submits the dialog's form: treat it as the main button,
-      // never as a silent close that leaves the action half done.
+      // Enter (iPhone "return") in a text box submits the dialog's form (with several boxes too, thanks to
+      // the invisible submit button in the page): treat it as the main button, never as a silent close
+      // that leaves the action half done.
       const main = (buttons || []).find((x) => x.primary);
       const onSubmit = (e) => { e.preventDefault(); if (main) finish(typeof main.value === 'function' ? main.value() : main.value); };
       const native = typeof d.showModal === 'function';
