@@ -270,6 +270,12 @@ async function exportTab(p, name) {
   await p.waitForFunction(() => /guitar tuning or capo setting is damaged/.test(document.querySelector('#notice').textContent), null, { timeout: 10000 }).catch(() => {});
   ok(/guitar tuning or capo setting is damaged/.test(await p.textContent('#notice')) && !(await p.evaluate(async () => !!(await SCCore.store.get('ideas', 'idea_damaged_guitar2')))),
     'A tuning named like a built-in word ("toString") is refused too');
+  copy.items[0].idea.guitar = { tuning: 'dadgad', capo: 2 }; copy.items[0].idea.beat = { bpm: 'fast', beats: 4 }; copy.items[0].idea.id = 'idea_damaged_beat';
+  fs.writeFileSync(badFile, JSON.stringify(copy));
+  await p.evaluate(() => { document.querySelector('#notice').textContent = ''; });
+  await p.setInputFiles('#fileRestore', badFile);
+  await p.waitForFunction(() => /recording beat is damaged/.test(document.querySelector('#notice').textContent), null, { timeout: 10000 }).catch(() => {});
+  ok(/recording beat is damaged/.test(await p.textContent('#notice')) && !(await p.evaluate(async () => !!(await SCCore.store.get('ideas', 'idea_damaged_beat')))), 'A copy whose recording beat is damaged is refused');
   await p.click('#ideaList li button'); await p.waitForSelector('#edit:not([hidden])');
   await p.selectOption('#gTuning', 'standard'); await p.selectOption('#gCapo', '0'); await p.waitForTimeout(200);
   v = await view(p);

@@ -258,6 +258,15 @@ const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const slow = L.suggestChords(tune(MARY, 100), { key: 'C', bpm: 50 });
   ok(slow.bpm === 50 && slow.segments.length === 4 && !slow.bpmUncertain && L.suggestChords([], {}).segments.length === 0,
     'A tempo typed in replaces the estimate (half as fast: 4 bars); no notes give no chords');
+  const MIX = [[67, 1], [69, 1], [71, 1], [74, 1], [77, 1], [76, 1], [74, 1], [72, 1], [71, 1], [67, 1], [65, 2], [67, 4]];
+  const folk = L.suggestChords(tune(MIX, 100), { key: 'G', style: 'folk' }), simpleMix = L.suggestChords(tune(MIX, 100), { key: 'G' });
+  ok(folk.chords.map((c) => c.name).join(' ') === 'G C D Em F' && folk.segments.some((x) => x.chord === 'F') && !simpleMix.segments.some((x) => x.chord === 'F') && folk.segments[folk.segments.length - 1].chord === 'G',
+    `Folk style adds the flat seventh chord: a G melody with F naturals gets F (${L.chordChartText(folk.segments).replace(/\n/g, ' ')}); simple chords cannot`);
+  const BL = [[67, 1], [70, 1], [67, 1], [65, 1], [67, 2], [70, 2], [72, 1], [75, 1], [72, 1], [70, 1], [72, 2], [70, 2], [67, 1], [70, 1], [67, 1], [65, 1], [67, 4]];
+  const bl = L.suggestChords(tune(BL, 100), { key: 'G', style: 'blues' });
+  ok(bl.chords.map((c) => c.name).join(' ') === 'G7 C7 D7' && bl.segments[0].chord === 'G7' && bl.segments.some((x) => x.chord === 'C7') && bl.segments.every((x) => x.pcs.length === 4) &&
+    L.suggestChords(tune(BL, 100), { key: 'Em', style: 'blues' }).chords.map((c) => c.name).join(' ') === 'Em7 Am7 Bm7',
+    `Blues style uses seventh chords (four notes each), with blue notes counted as fitting: ${L.chordChartText(bl.segments).replace(/\n/g, ' ')}; in a minor key, minor sevenths`);
   const chordTones = mary.segments.every((x) => x.pcs.length === 3 && x.fit >= 0 && x.fit <= 1);
   ok(chordTones, 'Each bar says which notes the chord has and how much of the melody in that bar belongs to it');
 
@@ -299,6 +308,13 @@ const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   ok(/<step>B<\/step><alter>-1<\/alter>/.test(fl.xml) && /<step>E<\/step><alter>-1<\/alter>/.test(fl.xml) && /<fifths>-2<\/fifths>/.test(fl.xml) && /<beats>3<\/beats>/.test(fl.xml) && barsOk(fl.xml, 12) &&
     /<kind text="maj7">major-seventh<\/kind>/.test(fl.xml) && /<kind text="7">dominant<\/kind><bass><bass-step>A<\/bass-step><\/bass>/.test(fl.xml),
     'In B flat the notes are spelled with flats (Bb, Eb), bars of 3/4, and chord symbols keep their kind and bass (Ebmaj7, F7/A)');
+  // a known beat (sung to while recording): a pickup on beat 4 stays a pickup, in the chords and in the sheet music
+  const pick = tune([[67, 1], [72, 2], [76, 1], [74, 1], [72, 4]], 100, 1.8); // G on beat 4, then the tune from bar 2
+  const withBeat = L.suggestChords(pick, { key: 'C', bpm: 100, beatsPerBar: 4, origin: 0 }), noBeat = L.suggestChords(pick, { key: 'C', bpm: 100, beatsPerBar: 4 });
+  const pmx = L.musicXML(pick, { bpm: 100, beatsPerBar: 4, key: 'C', origin: 0 });
+  const firstBar = (/<measure number="1">([\s\S]*?)<\/measure>/.exec(pmx.xml) || [])[1] || '';
+  ok(withBeat.segments[0].start === 0 && withBeat.segments[1].start === 2.4 && noBeat.segments[0].start === 1.8 && /<rest\/><duration>12<\/duration>/.test(firstBar) && /<step>G<\/step>/.test(firstBar) && barsOk(pmx.xml, 16),
+    'With the beat that was sung to, bars count from the start of the recording: a pickup on beat 4 is the end of bar 1 (three beats of rest, then G), not the start of a bar');
   const gap = L.musicXML([{ midi: 60, start: 0, end: 0.3 }, { midi: 62, start: 1.2, end: 1.5 }], { bpm: 100, beatsPerBar: 4 });
   ok(/<rest\/>/.test(gap.xml) && barsOk(gap.xml, 16) && L.musicXML([], {}).measures === 1, 'Gaps become rests; no notes give one empty bar');
 

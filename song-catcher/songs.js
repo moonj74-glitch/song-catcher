@@ -978,13 +978,24 @@
     return { bpm: best.bpm, beat: best.beat, phase: best.phase, fit: +best.fit.toFixed(2), uncertain: best.fit < 0.75 || on.length < 8, reason: best.fit < 0.75 ? 'the notes do not keep a steady beat' : on.length < 8 ? 'short melody' : '' };
   };
   const DEG = {
-    major: [['I', 0, 'maj'], ['ii', 2, 'min'], ['iii', 4, 'min'], ['IV', 5, 'maj'], ['V', 7, 'maj'], ['vi', 9, 'min']],
-    minor: [['i', 0, 'min'], ['III', 3, 'maj'], ['iv', 5, 'min'], ['v', 7, 'min'], ['V', 7, 'maj'], ['VI', 8, 'maj'], ['VII', 10, 'maj']],
+    major: [['I', 0, 'maj'], ['ii', 2, 'min'], ['iii', 4, 'min'], ['IV', 5, 'maj'], ['V', 7, 'maj'], ['vi', 9, 'min'], ['bVII', 10, 'maj'], ['I7', 0, '7'], ['IV7', 5, '7'], ['V7', 7, '7']],
+    minor: [['i', 0, 'min'], ['III', 3, 'maj'], ['iv', 5, 'min'], ['v', 7, 'min'], ['V', 7, 'maj'], ['VI', 8, 'maj'], ['VII', 10, 'maj'], ['i7', 0, 'm7'], ['iv7', 5, 'm7'], ['v7', 7, 'm7']],
   };
-  const SIMPLE = { major: ['I', 'IV', 'V', 'vi'], minor: ['i', 'iv', 'V', 'VI', 'VII'] };
-  const PRIOR = { I: 0.15, i: 0.15, V: 0.1, IV: 0.1, iv: 0.1, vi: 0.05, VI: 0.05, VII: 0.03 };
-  const MOVE = { 'V>I': 0.25, 'V>i': 0.25, 'IV>I': 0.12, 'iv>i': 0.12, 'ii>V': 0.15, 'IV>V': 0.1, 'iv>V': 0.1, 'vi>ii': 0.05, 'vi>IV': 0.05, 'VII>i': 0.1, 'VI>VII': 0.08, 'I>IV': 0.05, 'I>V': 0.05, 'i>iv': 0.05, 'i>VI': 0.04 };
+  // Which chords each style picks from. Folk adds the flat seventh chord (G C D F in G, the
+  // Mixolydian sound of much Americana); blues uses seventh chords, with blue notes counted as fitting.
+  const STYLES = {
+    simple: { major: ['I', 'IV', 'V', 'vi'], minor: ['i', 'iv', 'V', 'VI', 'VII'] },
+    full: { major: ['I', 'ii', 'iii', 'IV', 'V', 'vi'], minor: ['i', 'III', 'iv', 'v', 'V', 'VI', 'VII'] },
+    folk: { major: ['I', 'IV', 'V', 'vi', 'bVII'], minor: ['i', 'iv', 'v', 'VI', 'VII'] },
+    blues: { major: ['I7', 'IV7', 'V7'], minor: ['i7', 'iv7', 'v7'] },
+  };
+  const QUAL = { maj: [[4, 7], ''], min: [[3, 7], 'm'], 7: [[4, 7, 10], '7'], m7: [[3, 7, 10], 'm7'] };
+  const PRIOR = { I: 0.15, i: 0.15, V: 0.1, IV: 0.1, iv: 0.1, vi: 0.05, VI: 0.05, VII: 0.03, bVII: 0.05, I7: 0.15, IV7: 0.1, V7: 0.1, i7: 0.15, iv7: 0.1, v7: 0.08 };
+  const MOVE = { 'V>I': 0.25, 'V>i': 0.25, 'IV>I': 0.12, 'iv>i': 0.12, 'ii>V': 0.15, 'IV>V': 0.1, 'iv>V': 0.1, 'vi>ii': 0.05, 'vi>IV': 0.05, 'VII>i': 0.1, 'VI>VII': 0.08, 'I>IV': 0.05, 'I>V': 0.05, 'i>iv': 0.05, 'i>VI': 0.04,
+    'bVII>I': 0.15, 'I>bVII': 0.04, 'bVII>IV': 0.08, 'v>i': 0.12, 'V7>I7': 0.2, 'IV7>I7': 0.12, 'I7>IV7': 0.06, 'V7>IV7': 0.1, 'v7>i7': 0.15, 'iv7>i7': 0.12, 'i7>iv7': 0.06 };
   const SCALE = { major: [0, 2, 4, 5, 7, 9, 11], minor: [0, 2, 3, 5, 7, 8, 10] };
+  const BLUES_SCALE = { major: [0, 2, 3, 4, 5, 7, 9, 10], minor: [0, 2, 3, 5, 6, 7, 8, 10] };
+  const HOME = ['I', 'i', 'I7', 'i7'];
   /* Chords for a melody, one per bar (or two per bar), from the chords of its key: each chord is
      judged by how many of the melody's notes in its bar belong to it (longer notes and notes at
      the start of the bar count more), then the whole sequence is chosen together so that common
@@ -1006,12 +1017,13 @@
     if (!notes.length || !k) return { key: keyName, segments: [], keyCandidates: kc, reason: notes.length ? 'no key' : 'no notes' };
     const mode = k.minor ? 'minor' : 'major', flats = L.prefersFlats(k.name);
     const names = flats ? FLAT : SHARP;
-    const use = opts.style === 'full' ? DEG[mode] : DEG[mode].filter((d) => SIMPLE[mode].includes(d[0]));
+    const style = STYLES[opts.style] ? opts.style : 'simple';
+    const use = STYLES[style][mode].map((r) => DEG[mode].find((d) => d[0] === r));
     const chords = use.map(([roman, deg, q]) => {
-      const root = (k.root + deg) % 12, third = (root + (q === 'maj' ? 4 : 3)) % 12, fifth = (root + 7) % 12;
-      return { roman, root, pcs: [root, third, fifth], name: names[root] + (q === 'min' ? 'm' : '') };
+      const root = (k.root + deg) % 12;
+      return { roman, root, pcs: [root].concat(QUAL[q][0].map((iv) => (root + iv) % 12)), name: names[root] + QUAL[q][1] };
     });
-    const scale = SCALE[mode].map((d) => (k.root + d) % 12);
+    const scale = (style === 'blues' ? BLUES_SCALE : SCALE)[mode].map((d) => (k.root + d) % 12);
     // the grid: bars from the tempo (estimated unless given), the first note taken as a downbeat
     const est = L.estimateTempo(notes);
     const bpm = opts.bpm > 0 ? +opts.bpm : est.bpm;
@@ -1021,7 +1033,10 @@
     if (bpm) {
       const P = 60 / bpm;
       len = beats * P;
-      if (!(opts.bpm > 0) && est.phase != null) { const g = est.phase + Math.round((t0 - est.phase) / P) * P; start = Math.min(t0, g); }
+      if (opts.bpm > 0 && opts.origin != null) { // a known beat (sung to while recording): bars counted from it, so a pickup stays a pickup
+        const bar = (opts.beatsPerBar > 0 ? +opts.beatsPerBar : 4) * P;
+        start = opts.origin + Math.floor((t0 - opts.origin + 1e-6) / bar) * bar;
+      } else if (!(opts.bpm > 0) && est.phase != null) { const g = est.phase + Math.round((t0 - est.phase) / P) * P; start = Math.min(t0, g); }
     } else len = 2;
     const count = Math.max(1, Math.ceil((tEnd - start - 1e-6) / len));
     const segs = [];
@@ -1041,8 +1056,8 @@
       return { sc: sc.map((x) => (tw ? x / tw : 0)), fit: inTone.map((x) => (tw ? x / tw : null)) };
     });
     // the whole sequence at once (Viterbi): fit in each bar, how common each chord is, and the moves
-    const N = segs.length, C = chords.length, isHome = (c) => c.roman === 'I' || c.roman === 'i';
-    const score = (i, j) => local[i].sc[j] + (PRIOR[chords[j].roman] || 0) + (i === 0 && isHome(chords[j]) ? 0.25 : 0) + (i === N - 1 ? (isHome(chords[j]) ? 0.35 : chords[j].roman === 'V' ? 0.1 : 0) : 0);
+    const N = segs.length, C = chords.length, isHome = (c) => HOME.includes(c.roman);
+    const score = (i, j) => local[i].sc[j] + (PRIOR[chords[j].roman] || 0) + (i === 0 && isHome(chords[j]) ? 0.25 : 0) + (i === N - 1 ? (isHome(chords[j]) ? 0.35 : chords[j].roman === 'V' || chords[j].roman === 'V7' ? 0.1 : 0) : 0);
     let best = chords.map((_, j) => score(0, j)); const back = [];
     for (let i = 1; i < N; i++) {
       const nb = [], bk = [];
@@ -1088,7 +1103,9 @@
     opts = opts || {};
     notes = (notes || []).filter((n) => Number.isFinite(n.midi) && n.end > n.start).slice().sort((a, b) => a.start - b.start);
     const bpm = Math.max(30, Math.min(260, +opts.bpm || 100)), beats = Math.max(1, Math.min(12, +opts.beatsPerBar || 4)), D = 4; // divisions per quarter note
-    const P = 60 / bpm, step = P / D, perBar = beats * D, t0 = notes.length ? notes[0].start : 0;
+    const P = 60 / bpm, step = P / D, perBar = beats * D;
+    // the first bar starts at the first note, or on the known beat's bar line before it (a pickup then starts with rests)
+    const t0 = !notes.length ? 0 : opts.origin != null ? opts.origin + Math.floor((notes[0].start - opts.origin + 1e-6) / (beats * P)) * beats * P : notes[0].start;
     const k = L.parseKey(opts.key || '') || { root: 0, minor: false, name: 'C' };
     const major = k.minor ? (k.root + 3) % 12 : k.root, majName = MAJOR_NAMES[major];
     const fifths = FIFTHS[majName] != null ? FIFTHS[majName] : 0, flats = fifths < 0;

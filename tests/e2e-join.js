@@ -71,7 +71,27 @@ const snap = (p, id) => p.evaluate(async (id) => { const i = await SCCore.store.
   const playing = await p.evaluate(() => SongCatcher.cur.audioEl && !SongCatcher.cur.audioEl.paused && SongCatcher.cur.audioEl.currentTime > 0);
   await p.click('#pStop');
   ok(playing, 'The joined recording plays');
-  ok(await p.$$eval('#ideaList li', (a) => a.length).catch(() => 0) >= 0 && await p.evaluate(async () => (await SCCore.store.all('ideas')).length) === 3, 'Three ideas now: the two originals and the joined one');
+  ok(await p.evaluate(async () => (await SCCore.store.all('ideas')).length) === 3, 'Three ideas now: the two originals and the joined one');
+  // a beat to sing to (v0.9.0): lights while recording, never a sound; kept with the recording and used for the bars
+  await p.click('#nav [data-tab="capture"]'); await p.waitForFunction(() => SCCore.view === 'home');
+  await p.selectOption('#recBeat', '100');
+  ok(!(await p.$eval('#recBeatsWrap', (x) => x.hidden)), 'Choosing a beat offers the number of beats in a bar');
+  await p.selectOption('#recBeats', '3');
+  await p.click('#btnRecord');
+  const lit = new Set();
+  for (let i = 0; i < 16; i++) { await p.waitForTimeout(150); lit.add(await p.evaluate(() => [...document.querySelectorAll('#recBeatLights .met-light')].findIndex((x) => x.classList.contains('lit')))); }
+  const beatInfo = await p.evaluate(() => ({ shown: !document.querySelector('#recBeatBox').hidden, n: document.querySelectorAll('#recBeatLights .met-light').length, text: document.querySelector('#recBeatInfo').textContent }));
+  await p.click('#btnStop'); await ready(p);
+  ok(beatInfo.shown && beatInfo.n === 3 && lit.has(0) && lit.has(1) && lit.has(2) && /100 beats per minute, 3 a bar: sing along to the lights \(nothing is heard or recorded from them\)/.test(beatInfo.text),
+    `While recording, three lights keep the beat (lit in turn: ${[...lit].filter((x) => x >= 0).sort().join(',')})`);
+  const kept = await p.evaluate(() => ({ beat: JSON.stringify(SongCatcher.cur.idea.beat), bpm: document.querySelector('#chBpm').value, beats: document.querySelector('#chBeats').value, info: document.querySelector('#chInfo').textContent }));
+  ok(kept.beat === '{"bpm":100,"beats":3}' && kept.bpm === '100' && kept.beats === '3' && /100 beats per minute, the beat you sang to, with bars of 3 counted from the start of the recording/.test(kept.info),
+    'The recording keeps its beat, and the chords use it: 100 BPM, bars of 3 from the start of the recording');
+  await p.reload();
+  await p.waitForFunction(() => window.SCCore && SCCore.view === 'home' && SCCore.db, null, { timeout: 15000 });
+  ok(await p.$eval('#recBeat', (x) => x.value) === '100' && await p.$eval('#recBeats', (x) => x.value) === '3', 'The chosen beat is remembered on the device');
+  await p.selectOption('#recBeat', '0');
+  ok(await p.$eval('#recBeatsWrap', (x) => x.hidden), 'Choosing None puts it away');
   ok(errors.length === 0, 'No script errors' + (errors.length ? ': ' + errors.join(' | ') : ''));
   await browser.close();
   server.close();

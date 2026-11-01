@@ -125,6 +125,10 @@ select { max-width: 100%; }
 .meter div { height: 100%; width: 0; background: var(--accent); transition: width .08s; }
 .rec-note { font-size: 2.6rem; font-weight: 800; color: var(--rec); margin-top: 10px; min-height: 1.2em; font-variant-numeric: tabular-nums; }
 .rec-note.held { opacity: .55; }
+.beat-opt { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; margin: 8px 2px 0; color: var(--muted); }
+.beat-opt select { font-size: .9rem; }
+.rec-beat { display: flex; flex-direction: column; align-items: center; gap: 4px; margin: 6px 0; }
+.rec-beat .met-lights { justify-content: center; margin: 4px 0; }
 .rec-trace { display: block; width: 100%; max-width: 560px; height: 130px; margin: 6px auto 4px; border-radius: 12px; background: var(--roll-bg); border: 1px solid var(--line); }
 /* editor */
 .title { font-size: 1.25rem; font-weight: 700; border: 1px solid transparent; border-radius: 8px; padding: 4px 6px; background: transparent; flex: 1; min-width: 200px; }

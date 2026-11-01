@@ -46,6 +46,13 @@
     </label>
   </section>
 
+  <div class="beat-opt">
+    <label class="inline small">A beat to sing to
+      <select id="recBeat" aria-label="A beat to sing to while recording"><option value="0">None</option><option value="60">60 BPM</option><option value="70">70 BPM</option><option value="80">80 BPM</option><option value="90">90 BPM</option><option value="100">100 BPM</option><option value="110">110 BPM</option><option value="120">120 BPM</option><option value="130">130 BPM</option><option value="140">140 BPM</option><option value="160">160 BPM</option></select>
+    </label>
+    <label class="inline small" id="recBeatsWrap" hidden><select id="recBeats" aria-label="Beats in a bar"><option value="4">4 beats a bar</option><option value="3">3 beats a bar</option><option value="6">6 beats a bar</option><option value="2">2 beats a bar</option></select></label>
+  </div>
+
   <section id="welcome" class="card welcome" hidden aria-labelledby="welcomeTitle">
     <h2 id="welcomeTitle">Welcome to Song Catcher</h2>
     <p class="muted">Hum it, see it, play it, keep it: a song's whole life in one place, on your own device.</p>
@@ -105,6 +112,7 @@
     <div class="rec-light" aria-hidden="true"></div>
     <div class="rec-label">RECORDING</div>
     <div id="recTime" class="rec-time">0:00</div>
+    <div id="recBeatBox" class="rec-beat" hidden><div id="recBeatLights" class="met-lights"></div><span id="recBeatInfo" class="muted small"></span></div>
     <div class="meter"><div id="recLevel"></div></div>
     <div id="recNote" class="rec-note" aria-hidden="true">–</div>
     <canvas id="recTrace" class="rec-trace" aria-hidden="true"></canvas>
@@ -210,7 +218,7 @@
         <label class="inline">Bars of <select id="chBeats" aria-label="Beats per bar"><option value="4">4 beats</option><option value="3">3 beats</option><option value="2">2 beats</option><option value="6">6 beats</option></select></label>
         <label class="inline">Chords <select id="chPer" aria-label="Chords per bar"><option value="bar">one chord a bar</option><option value="half">two chords a bar</option></select></label>
         <label class="inline">Tempo (BPM) <input id="chBpm" inputmode="numeric" size="4" aria-label="Tempo in beats per minute"></label>
-        <label class="inline">Choose from <select id="chStyle" aria-label="Which chords"><option value="simple">Simple chords</option><option value="full">Every chord in the key</option></select></label>
+        <label class="inline">Choose from <select id="chStyle" aria-label="Which chords"><option value="simple">Simple chords</option><option value="folk">Folk (with the flat seven)</option><option value="blues">Blues (seventh chords)</option><option value="full">Every chord in the key</option></select></label>
       </div>
     </div>
     <p id="chInfo" class="muted small"></p>

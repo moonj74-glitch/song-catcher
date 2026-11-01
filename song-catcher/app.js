@@ -180,7 +180,7 @@
     const session = uid('rec');
     // Prove this device can save before recording anything. If it cannot, release the microphone at once.
     try {
-      await store.put('sessions', { id: session, startedAt, sampleRate: c.sampleRate, title: defaultTitle(startedAt) });
+      await store.put('sessions', Object.assign({ id: session, startedAt, sampleRate: c.sampleRate, title: defaultTitle(startedAt) }, recBeat() ? { beat: recBeat() } : {}));
     } catch (e) {
       try { stream.getTracks().forEach((t) => t.stop()); } catch (x) {}
       notice('Song Catcher could not start recording because it cannot save to this device right now (' + errName(e) + '). The microphone was turned off and nothing was recorded. Free up space, or record in your phone’s voice memo app and import the file.', true);
@@ -190,7 +190,7 @@
       active: true, stream, startedAt, sr: c.sampleRate, session, parts: [], partLen: 0, idx: 0,
       captured: 0, saved: 0, held: [], memory: [], failed: false, failError: '',
       zeroRun: 0, lastData: performance.now(), writing: Promise.resolve(), level: 0, src: null, node: null, sink: null, wake: null,
-      gaps: 0, interruptTimer: null, tail: new Float32Array(4096), trace: [], live: 0,
+      gaps: 0, interruptTimer: null, tail: new Float32Array(4096), trace: [], live: 0, beat: recBeat(), firstAt: null, beatRaf: 0,
     });
     try {
       const src = c.createMediaStreamSource(stream);
@@ -227,6 +227,26 @@
     Rec.live = setInterval(livePitch, 100);
     window.addEventListener('beforeunload', warnUnload);
     show('rec');
+    showRecBeat();
+  }
+  /* A beat to sing to: lights only, never a sound, so nothing of it reaches the microphone. Beat 1 is
+     the recording's first moment; the beat is kept with the recording, and the chords, bars and sheet
+     music then count bars from it. */
+  function recBeat() { const bpm = +$('#recBeat').value || 0; return bpm ? { bpm, beats: +$('#recBeats').value || 4 } : null; }
+  function showRecBeat() {
+    const b = Rec.beat, box = $('#recBeatBox');
+    box.hidden = !b;
+    if (!b) return;
+    const lights = $('#recBeatLights'); lights.innerHTML = '';
+    for (let i = 0; i < b.beats; i++) { const d = document.createElement('span'); d.className = 'met-light' + (i === 0 ? ' accent' : ''); lights.appendChild(d); }
+    $('#recBeatInfo').textContent = `${b.bpm} beats per minute, ${b.beats} a bar: sing along to the lights (nothing is heard or recorded from them).`;
+    const P = 60000 / b.bpm;
+    const tick = () => {
+      if (!Rec.active) return;
+      if (Rec.firstAt != null) { const n = Math.floor((performance.now() - Rec.firstAt) / P) % b.beats; lights.querySelectorAll('.met-light').forEach((x, k) => x.classList.toggle('lit', k === n)); }
+      Rec.beatRaf = requestAnimationFrame(tick);
+    };
+    Rec.beatRaf = requestAnimationFrame(tick);
   }
   /* The live pitch line on the recording screen: about ten readings a second of the last moment of
      sound (at half the sample rate, light enough for a phone), drawn as a line over the last six
@@ -278,6 +298,7 @@
   function onRecData(f) {
     if (!Rec.active) return;
     Rec.lastData = performance.now();
+    if (Rec.firstAt == null) Rec.firstAt = Rec.lastData - (f.length / Rec.sr) * 1000; // when the recording's first sound came in: beat 1
     Rec.parts.push(f); Rec.partLen += f.length;
     let s = 0, z = true; for (let i = 0; i < f.length; i += 4) { s += f[i] * f[i]; if (f[i] !== 0) z = false; }
     Rec.zeroRun = z ? (Rec.zeroRun || 0) + f.length : 0;
@@ -331,7 +352,7 @@
     Rec.active = false;
     const session = Rec.session, startedAt = Rec.startedAt;
     const stopBtn = $('#btnStop'); stopBtn.disabled = true; stopBtn.textContent = 'Saving…';
-    clearInterval(Rec.timer); clearInterval(Rec.live);
+    clearInterval(Rec.timer); clearInterval(Rec.live); cancelAnimationFrame(Rec.beatRaf);
     window.removeEventListener('beforeunload', warnUnload);
     // Release the microphone first, whatever else happens.
     try { if (Rec.src) Rec.src.disconnect(); } catch (e) {}
@@ -491,6 +512,7 @@
     const wav = SC.encodeWav(pcm, sess.sampleRate);
     const title = sess.title || defaultTitle(sess.startedAt);
     const idea = newIdea({ title, createdAt: sess.startedAt, source: 'recording', audioName: safeName(title) + '.wav', audioMime: 'audio/wav', audioSize: wav.byteLength, audioCrc: SC.crc32(new Uint8Array(wav)), duration: n / sess.sampleRate });
+    if (validBeat(sess.beat)) idea.beat = { bpm: sess.beat.bpm, beats: sess.beat.beats };
     await txn(['ideas', 'audio', 'chunks', 'sessions'], (t) => {
       t.objectStore('audio').put({ buf: wav, mime: 'audio/wav', name: idea.audioName }, idea.id);
       t.objectStore('ideas').put(idea);
@@ -879,6 +901,7 @@
     if (inc.octaveMode == null) inc.octaveMode = 'auto';
     if (!OCTAVE_MODES.includes(String(inc.octaveMode))) return bad('its guitar octave setting is damaged');
     inc.octaveMode = String(inc.octaveMode);
+    if (inc.beat != null && !validBeat(inc.beat)) return bad('its recording beat is damaged');
     if (inc.guitar != null && (typeof inc.guitar !== 'object' || (inc.guitar.tuning != null && !isTuning(inc.guitar.tuning)) ||
       (inc.guitar.capo != null && !(Number.isInteger(inc.guitar.capo) && inc.guitar.capo >= 0 && inc.guitar.capo <= 11)))) return bad('its guitar tuning or capo setting is damaged');
     SC.ensureSpans(inc.notes); // copies made by version 0.1.0 have no spans; give them the same ones a migrated library gets
@@ -1422,6 +1445,7 @@
     return Object.assign(SC.guitarSetup(t.strings, gi.capo), { id, label: id === 'standard' ? 'Standard tuning (E A D G B E)' : t.label, flats: id === 'halfDown' });
   }
   const isPlain = (g) => g.id === 'standard' && !g.capo;
+  function validBeat(b) { return !!b && typeof b === 'object' && Number.isInteger(b.bpm) && b.bpm >= 30 && b.bpm <= 260 && [2, 3, 4, 6].includes(b.beats); }
   function isTuning(x) { return typeof x === 'string' && Object.prototype.hasOwnProperty.call(window.SongLib.TUNINGS, x); }
   function octaveShift() {
     const ms = cur.idea.notes.map((n) => n.midi), g = guitar();
@@ -1851,7 +1875,10 @@
   let chordOpts = { id: null }, chordMemo = { sig: '', r: null };
   // the choices start afresh for each idea; chords chosen by tapping are dropped when the notes change (the bars move)
   function ensureChordOpts() {
-    if (chordOpts.id !== cur.idea.id) chordOpts = { id: cur.idea.id, key: 'auto', beats: 4, per: 'bar', bpm: '', style: 'simple', picks: {}, notesSig: '' };
+    if (chordOpts.id !== cur.idea.id) {
+      const b = validBeat(cur.idea.beat) ? cur.idea.beat : null; // recorded to a beat: its tempo and bar length, bars from its first beat
+      chordOpts = { id: cur.idea.id, key: 'auto', beats: b ? b.beats : 4, per: 'bar', bpm: b ? String(b.bpm) : '', style: 'simple', picks: {}, notesSig: '' };
+    }
     const ns = cur.idea.notes.map((n) => n.start + ':' + n.end + ':' + n.midi).join(',');
     if (chordOpts.notesSig !== ns) { chordOpts.notesSig = ns; chordOpts.picks = {}; }
     return ns;
@@ -1859,7 +1886,7 @@
   function chordResult() {
     const ns = ensureChordOpts();
     const o = chordOpts, sig = [cur.idea.id, o.key, o.beats, o.per, o.bpm, o.style, ns].join('|');
-    if (chordMemo.sig !== sig) chordMemo = { sig, r: window.SongLib.suggestChords(cur.idea.notes, { key: o.key === 'auto' ? '' : o.key, beatsPerBar: +o.beats, per: o.per, bpm: +o.bpm || 0, style: o.style }) };
+    if (chordMemo.sig !== sig) chordMemo = { sig, r: window.SongLib.suggestChords(cur.idea.notes, { key: o.key === 'auto' ? '' : o.key, beatsPerBar: +o.beats, per: o.per, bpm: +o.bpm || 0, style: o.style, origin: sungBeat() ? 0 : null }) };
     const r = chordMemo.r;
     const segments = r.segments.map((sg, i) => {
       const p = o.picks[i], c = p && r.chords.find((x) => x.name === p);
@@ -1867,6 +1894,8 @@
     });
     return Object.assign({}, r, { segments });
   }
+  // the beat this idea was recorded to, while the chord card still uses its tempo and bar length
+  function sungBeat() { const b = validBeat(cur.idea.beat) ? cur.idea.beat : null; return b && +chordOpts.bpm === b.bpm && +chordOpts.beats === b.beats ? b : null; }
   function chordText(r) {
     return window.SongLib.chordChartText(r.segments, chordOpts.per === 'half' ? 2 : 1);
   }
@@ -1891,7 +1920,7 @@
     const ends = SC.pitchClass(notes[notes.length - 1].midi);
     $('#chInfo').textContent = `Key ${r.key.endsWith('m') ? r.key.slice(0, -1) + ' minor' : r.key + ' major'}` +
       (r.keyUncertain ? ` (a guess: ${r.keyCandidates.reason || 'several keys fit'}${r.keyByEnding ? `; chosen because the melody ends on ${ends}` : ''})` : '') + '. ' +
-      (r.bpm ? `About ${r.bpm} beats per minute${r.bpmUncertain ? ` (a guess${r.tempoReason ? ': ' + r.tempoReason : ''})` : ''}, bars of ${chordOpts.beats} beats from the first note. ` : 'No steady beat found, so a chord every 2 seconds. ') +
+      (sungBeat() ? `${r.bpm} beats per minute, the beat you sang to, with bars of ${chordOpts.beats} counted from the start of the recording. ` : r.bpm ? `About ${r.bpm} beats per minute${r.bpmUncertain ? ` (a guess${r.tempoReason ? ': ' + r.tempoReason : ''})` : ''}, bars of ${chordOpts.beats} beats from the first note. ` : 'No steady beat found, so a chord every 2 seconds. ') +
       'Tap a chord to try the next suggestion. These are suggestions, worked out again each time; to keep them, add them to the song.';
     r.segments.forEach((sg, i) => {
       const bar = chordOpts.per === 'half' ? `${Math.floor(i / 2) + 1}${i % 2 ? '½' : ''}` : String(i + 1);
@@ -2261,7 +2290,7 @@
     if (!cur.idea.notes.length) { notice('There are no notes to export yet.'); return; }
     ensureChordOpts();
     const r = cur.idea.notes.length >= 4 ? chordResult() : null;
-    const x = window.SongLib.musicXML(cur.idea.notes, { title: cur.idea.title, bpm: (r && r.bpm) || 100, beatsPerBar: +(chordOpts.beats || 4), key: r ? r.key : '', chords: r ? r.segments : [] });
+    const x = window.SongLib.musicXML(cur.idea.notes, { title: cur.idea.title, bpm: (r && r.bpm) || 100, beatsPerBar: +(chordOpts.beats || 4), key: r ? r.key : '', chords: r ? r.segments : [], origin: sungBeat() ? 0 : null });
     deliver(new Blob([x.xml], { type: 'application/vnd.recordare.musicxml+xml' }), safeName(cur.idea.title) + '.musicxml',
       `Sheet music for MuseScore, Finale, Sibelius or Dorico: ${x.measures} bar${x.measures === 1 ? '' : 's'} at ${x.bpm} BPM. The notes are as you corrected them; the rhythm is rounded to sixteenth notes, so check it (set the tempo and bar length under “Chords that could go with it”).`);
   }
@@ -2361,6 +2390,8 @@
     };
     $('#gTuning').onchange = setGuitar; $('#gCapo').onchange = setGuitar;
     $('#ideaSearch').oninput = filterIdeas;
+    const beatChanged = async () => { $('#recBeatsWrap').hidden = !+$('#recBeat').value; try { await store.put('settings', { key: 'recBeat', value: { bpm: +$('#recBeat').value, beats: +$('#recBeats').value } }); } catch (e) {} };
+    $('#recBeat').onchange = beatChanged; $('#recBeats').onchange = beatChanged;
     $('#btnJoin').onclick = () => joinIdeas();
     $('#showBars').onchange = () => drawRoll();
     $('#welcomeDone').onclick = async () => { core.showWelcome = false; try { await store.put('settings', { key: 'welcomeSeen', value: Date.now() }); } catch (e) {} await renderHome(); };
@@ -2474,6 +2505,11 @@
       return;
     }
     try { await migrate(); } catch (e) {}
+    try { // the beat to sing to, as last chosen on this device
+      const rb = await store.get('settings', 'recBeat');
+      if (rb && rb.value && validBeat({ bpm: rb.value.bpm, beats: rb.value.beats })) { $('#recBeat').value = String(rb.value.bpm); $('#recBeats').value = String(rb.value.beats); }
+      $('#recBeatsWrap').hidden = !+$('#recBeat').value;
+    } catch (e) {}
     await renderHome();
     show('home');
     for (const f of core.onReady) { try { await f(); } catch (e) { console.error(e); } } // e.g. return to a performance in progress
