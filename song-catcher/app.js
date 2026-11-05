@@ -1,7 +1,7 @@
 /* Song Catcher — Stage 1 prototype app. No build step, no dependencies. */
 (() => {
   'use strict';
-  const VERSION = '0.6.5';
+  const VERSION = '0.6.6';
   const $ = (s) => document.querySelector(s);
   /* What the other parts of the app (library.js, perform.js) can use and hook into. */
   const core = {
@@ -1595,6 +1595,7 @@
       note += tr.others.length
         ? `Choosing “${lbl(tr.others[0]).replace(/^./, (c) => c.toUpperCase())}” under Guitar plays would place ${many ? 'them' : 'it'} (other notes may then fall out of range). `
         : `No octave setting places ${many ? 'them all' : 'it'}: standard tuning within 15 frets cannot reach ${many ? 'them' : 'it'} even two octaves away. `;
+      note += `If ${many ? 'one of these notes sounds' : 'this note sounds'} an octave away from what you sang, select it and use ▲ Octave or ▼ Octave to correct it. `;
     }
     note += 'Fingerings are suggestions that keep your hand moving as little as possible.';
     $('#tabNote').textContent = notes.length ? note : '';

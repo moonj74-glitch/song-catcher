@@ -54,6 +54,26 @@
   };
 
   /* ---------- pitch measurement (YIN) ---------- */
+  /* YIN takes the first dip under its threshold. When a vowel makes the 2nd or 3rd harmonic louder
+     than the fundamental (common in higher voices, and with phone microphones that weaken low
+     frequencies), that first dip is a harmonic's period, so the note reads an octave, or an octave
+     and a fifth, too high. Such errors also widen a melody's range until one octave setting cannot
+     place every note on the guitar, which shows as "?" in the tab. A true pitch is just as periodic
+     at twice its period, so we move to 2x or 3x the period only when that dip is much deeper and
+     the first dip was not already close to perfect. */
+  SC.octaveCheck = function (d, found, tauMax) {
+    if (!(d[found] > 0.03)) return found;
+    let best = found;
+    for (const mult of [2, 3]) {
+      const c = found * mult, w = Math.max(2, Math.round(c * 0.03));
+      if (c + w > tauMax) break;
+      let mi = c - w;
+      for (let t = c - w; t <= c + w; t++) if (d[t] < d[mi]) mi = t;
+      if (d[mi] < d[found] * 0.5 && d[mi] < d[best]) best = mi;
+    }
+    return best;
+  };
+
   function yinFrame(buf, off, N, tauMin, tauMax, d, thresh) {
     const W = N - tauMax;
     d[0] = 1;
@@ -75,6 +95,7 @@
       let mn = Infinity;
       for (let t = tauMin; t <= tauMax; t++) if (d[t] < mn) { mn = d[t]; found = t; }
     }
+    found = SC.octaveCheck(d, found, tauMax);
     let tau = found;
     if (found > 1 && found < tauMax) {
       const a = d[found - 1], b = d[found], c = d[found + 1];
