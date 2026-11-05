@@ -1,7 +1,7 @@
 /* Song Catcher — Stage 1 prototype app. No build step, no dependencies. */
 (() => {
   'use strict';
-  const VERSION = '0.6.5';
+  const VERSION = '0.6.6';
   const $ = (s) => document.querySelector(s);
   /* What the other parts of the app (library.js, perform.js) can use and hook into. */
   const core = {
@@ -1400,7 +1400,8 @@
   function tabData() {
     const k = octaveShift();
     const notes = cur.idea.notes;
-    return { k, frets: SC.fingerTab(notes.map((n) => n.midi + 12 * k)) };
+    const plan = SC.tabPlan(notes.map((n) => n.midi), k);
+    return { k, frets: plan.frets, moved: plan.moved };
   }
 
   /* ================= rendering ================= */
@@ -1576,7 +1577,7 @@
       notes.map((n) => n.id + ':' + n.start + ':' + n.end + ':' + n.midi).join(',')].join('|');
     if (key === tabKey && tabState && $('#tab').firstChild) { renderTabFocus(); return; }
     tabKey = key;
-    const { k, frets } = tabData();
+    const { k, frets, moved } = tabData();
     const auto = SC.chooseOctaveShift(notes.map((n) => n.midi));
     const sel = $('#octave');
     const lbl = (v) => v === 0 ? 'as sung' : `${Math.abs(v)} octave${Math.abs(v) > 1 ? 's' : ''} ${v > 0 ? 'higher' : 'lower'}`;
@@ -1584,17 +1585,25 @@
     const oa = document.createElement('option'); oa.value = 'auto'; oa.textContent = `Automatic (${lbl(auto)})`; sel.appendChild(oa);
     for (const v of [0, 1, -1, 2, -2]) { const o = document.createElement('option'); o.value = String(v); o.textContent = lbl(v).replace(/^./, (c) => c.toUpperCase()); sel.appendChild(o); }
     sel.value = cur.idea.octaveMode;
-    const out = frets.filter((p) => !p).length;
     let note = 'Standard tuning (E A D G B E), no capo. ';
     note += k === 0 ? 'The guitar plays the notes at the pitch you sang them. ' : `The guitar plays ${lbl(k)} than you sang, to fit the guitar’s range. `;
-    if (out) {
-      // Why a note shows as ?, which notes, and what the user could do: nothing is changed for them.
-      const tr = SC.tabRange(notes.map((n) => n.midi), k), many = tr.out.length > 1;
-      const names = [...new Set(tr.out.map((i) => SC.midiName(notes[i].midi)))];
-      note += `${tr.out.length} note${many ? 's' : ''} (${names.slice(0, 8).join(', ')}${names.length > 8 ? ', …' : ''}) ${many ? 'are' : 'is'} shown as ?: at this octave setting (${lbl(k)}) the tab reaches sung notes from ${SC.midiName(tr.low)} to ${SC.midiName(tr.high)}, from the open low E string to the 15th fret of the high E string. ${many ? 'These notes are' : 'This note is'} kept exactly as found: ${many ? 'they play' : 'it plays'}, ${many ? 'export' : 'exports'} to MIDI and ${many ? 'stay' : 'stays'} in the note grid. `;
-      note += tr.others.length
-        ? `Choosing “${lbl(tr.others[0]).replace(/^./, (c) => c.toUpperCase())}” under Guitar plays would place ${many ? 'them' : 'it'} (other notes may then fall out of range). `
-        : `No octave setting places ${many ? 'them all' : 'it'}: standard tuning within 15 frets cannot reach ${many ? 'them' : 'it'} even two octaves away. `;
+    const movedIdx = [], lost = [];
+    frets.forEach((p, i) => { if (!p) lost.push(i); else if (moved[i]) movedIdx.push(i); });
+    if (movedIdx.length || lost.length) {
+      // Which notes the guitar cannot reach at this setting, what the tab does with them, and what
+      // the person could do. Nothing is changed for them: the recorded pitches stay as found.
+      const midis = notes.map((n) => n.midi), tr = SC.tabRange(midis, k);
+      const names = (idx) => { const u = [...new Set(idx.map((i) => SC.midiName(notes[i].midi)))]; return u.slice(0, 8).join(', ') + (u.length > 8 ? ', …' : ''); };
+      const one = (idx, a, b) => (idx.length > 1 ? b : a);
+      note += `At this octave setting the guitar reaches sung notes from ${SC.midiName(tr.low)} to ${SC.midiName(tr.high)} (open low E string to the 15th fret of the high E string). `;
+      if (movedIdx.length) {
+        note += `${movedIdx.length} note${one(movedIdx, '', 's')} (${names(movedIdx)}) ${one(movedIdx, 'is', 'are')} outside that range, so the tab shows ${one(movedIdx, 'it', 'them')} an octave or two away, marked ↑ (played higher) or ↓ (played lower). `;
+      }
+      if (lost.length) note += `${names(lost)} cannot be placed even two octaves away, so ${one(lost, 'it is', 'they are')} shown as ?. `;
+      note += `The recorded pitch${one(movedIdx.concat(lost), '', 'es')} ${one(movedIdx.concat(lost), 'is', 'are')} not changed: playback, the note grid and MIDI export keep ${one(movedIdx.concat(lost), 'it', 'them')} as found. `;
+      const stray = SC.strayNotes(notes).filter((i) => movedIdx.includes(i) || lost.includes(i));
+      if (stray.length) note += `${names(stray)} ${one(stray, 'is', 'are')} far from the rest of your melody and may be a stray sound (speech, a cough or a background hum). If ${one(stray, 'it is', 'they are')} not part of the song, select ${one(stray, 'it', 'them')} in the note grid and delete. `;
+      if (tr.others.length) note += `Choosing “${lbl(tr.others[0]).replace(/^./, (c) => c.toUpperCase())}” under Guitar plays would place every note without moving any. `;
     }
     note += 'Fingerings are suggestions that keep your hand moving as little as possible.';
     $('#tabNote').textContent = notes.length ? note : '';
@@ -1618,7 +1627,14 @@
     notes.forEach((n, i) => {
       const x = xs[i], p = frets[i];
       s += `<text x="${x}" y="17" font-size="10" text-anchor="middle" fill="${muted}">${SC.midiName(n.midi)}</text>`;
-      if (p) {
+      if (p && moved[i]) {
+        // Played an octave (or two) away from the sung pitch: dashed box, accent colour, arrow.
+        const y = top + (5 - p.s) * gap;
+        s += `<rect x="${x - 11}" y="${y - 8}" width="22" height="16" rx="3" fill="${card}" stroke="${accent}" stroke-dasharray="3 2"/>`;
+        s += `<text x="${x - 2}" y="${y + 4}" font-size="13" font-weight="700" text-anchor="middle" fill="${accent}" font-family="ui-monospace,monospace">${p.f}</text>`;
+        s += `<text x="${x + 8}" y="${y - 1}" font-size="9" font-weight="700" text-anchor="middle" fill="${accent}">${moved[i] > 0 ? '↑' : '↓'}</text>`;
+        s += `<title>${SC.midiName(n.midi)} played ${Math.abs(moved[i]) / 12} octave${Math.abs(moved[i]) > 12 ? 's' : ''} ${moved[i] > 0 ? 'higher' : 'lower'}: out of the guitar’s range at this setting</title>`;
+      } else if (p) {
         const y = top + (5 - p.s) * gap;
         s += `<rect x="${x - 9}" y="${y - 8}" width="18" height="16" fill="${card}"/>`;
         s += `<text x="${x}" y="${y + 4}" font-size="13" font-weight="700" text-anchor="middle" fill="${ink}" font-family="ui-monospace,monospace">${p.f}</text>`;
@@ -1981,8 +1997,8 @@
   }
   function exportTab() {
     if (!cur.idea.notes.length) { notice('There are no notes to export yet.'); return; }
-    const { k, frets } = tabData();
-    const txt = cur.idea.title + '\n' + SC.textTab(cur.idea.notes, frets, k);
+    const { k, frets, moved } = tabData();
+    const txt = cur.idea.title + '\n' + SC.textTab(cur.idea.notes, frets, k, moved);
     deliver(new Blob([txt], { type: 'text/plain' }), safeName(cur.idea.title) + ' - tab.txt');
   }
   async function deleteIdea() {

@@ -672,7 +672,56 @@
     const fits = (m, sh) => m + 12 * sh >= lo && m + 12 * sh <= hi;
     const out = [];
     midis.forEach((m, i) => { if (!fits(m, k)) out.push(i); });
-    return { out, low: lo - 12 * k, high: hi - 12 * k, others: out.length ? [0, 1, -1, 2, -2].filter((sh) => sh !== k && out.every((i) => fits(midis[i], sh))) : [] };
+    // Other settings are suggested only when they place EVERY note: a setting that reaches the
+    // out-of-range notes but pushes the rest of the melody out would not help.
+    return { out, low: lo - 12 * k, high: hi - 12 * k, others: out.length ? [0, 1, -1, 2, -2].filter((sh) => sh !== k && midis.every((m) => fits(m, sh))) : [] };
+  };
+
+  /* A playable tab for the whole melody at octave setting k. A note the guitar cannot reach at that
+     setting (often a stray sound far from the tune, such as speech, a cough or a low hum) is shown an
+     octave or two away, the one nearest its neighbours, so the hand can still play through the line.
+     Only the tab moves: the recorded pitch is not changed. Returns { frets, moved }: moved[i] is the
+     extra shift in semitones the tab used for note i (0, +-12 or +-24); frets[i] is null only when
+     even two octaves cannot place it. */
+  SC.tabPlan = function (midis, k, tuning, maxFret) {
+    tuning = tuning || SC.STANDARD_TUNING; maxFret = maxFret == null ? SC.MAX_FRET : maxFret;
+    const lo = Math.min.apply(null, tuning), hi = Math.max.apply(null, tuning) + maxFret;
+    const sounding = midis.map((m) => m + 12 * (k || 0));
+    const fits = (m) => Number.isFinite(m) && m >= lo && m <= hi;
+    const placed = sounding.map(fits);
+    const moved = sounding.map(() => 0);
+    sounding.forEach((m, i) => {
+      if (placed[i] || !Number.isFinite(m)) return;
+      let a = i - 1; while (a >= 0 && !placed[a]) a--;
+      let b = i + 1; while (b < sounding.length && !placed[b]) b++;
+      const near = [];
+      if (a >= 0) near.push(sounding[a]);
+      if (b < sounding.length) near.push(sounding[b]);
+      const target = near.length ? near.reduce((t, x) => t + x, 0) / near.length : (lo + hi) / 2;
+      let best = null;
+      for (const d of [12, -12, 24, -24]) if (fits(m + d) && (best === null || Math.abs(m + d - target) < Math.abs(m + best - target))) best = d;
+      if (best !== null) moved[i] = best;
+    });
+    return { frets: SC.fingerTab(sounding.map((m, i) => m + moved[i]), tuning, maxFret), moved };
+  };
+
+  /* Notes that may be stray sounds rather than part of the tune: much more than an octave from
+     where most of the melody sits, and also short, at the very start or end, or detected with low
+     confidence. Used only to suggest checking them; nothing is removed, and notes the person
+     corrected are never flagged. */
+  SC.strayNotes = function (notes) {
+    if (!notes || notes.length < 4) return [];
+    const ms = notes.map((n) => n.midi).slice().sort((x, y) => x - y);
+    const med = ms[ms.length >> 1];
+    const out = [];
+    notes.forEach((n, i) => {
+      if (n.edited || Math.abs(n.midi - med) <= 14) return;
+      const short = n.end - n.start < 0.3;
+      const edge = i === 0 || i === notes.length - 1;
+      const unsure = n.conf != null && n.conf < 0.5;
+      if (short || edge || unsure) out.push(i);
+    });
+    return out;
   };
   SC.chooseOctaveShift = function (midis, tuning, maxFret) {
     tuning = tuning || SC.STANDARD_TUNING; maxFret = maxFret == null ? SC.MAX_FRET : maxFret;
@@ -727,21 +776,26 @@
     return res;
   };
 
-  SC.textTab = function (notes, frets, octaveShift) {
+  SC.textTab = function (notes, frets, octaveShift, moved) {
     const rows = ['e', 'B', 'G', 'D', 'A', 'E'].map((l) => l + '|');
     let names = '  ';
+    let anyMoved = false;
     notes.forEach((nt, i) => {
       const p = frets[i];
-      const w = Math.max(3, SC.midiName(nt.midi).length + 1);
+      const mv = p && moved && moved[i] ? moved[i] : 0;
+      if (mv) anyMoved = true;
+      const fret = p ? (mv ? '(' + p.f + ')' : String(p.f)) : '?';
+      const w = Math.max(3, SC.midiName(nt.midi).length + 1, fret.length + 1);
       names += SC.midiName(nt.midi).padEnd(w, ' ');
       for (let r = 0; r < 6; r++) {
         const s = 5 - r;
-        const cell = !p ? (r === 0 ? '?' : '-') : (p.s === s ? String(p.f) : '-');
+        const cell = !p ? (r === 0 ? '?' : '-') : (p.s === s ? fret : '-');
         rows[r] += cell.padEnd(w, '-');
       }
     });
     const shiftNote = octaveShift ? `(Guitar plays ${Math.abs(octaveShift)} octave${Math.abs(octaveShift) > 1 ? 's' : ''} ${octaveShift > 0 ? 'higher' : 'lower'} than sung.)\n` : '';
-    return 'Standard tuning (E A D G B E)\n' + shiftNote + '\nSung notes:\n' + names.trimEnd() + '\n\n' + rows.map((r) => r + '|').join('\n') + '\n';
+    const legend = anyMoved ? '\n(n) = a note out of the guitar\'s range at this setting, played an octave higher or lower than the rest. Its recorded pitch is unchanged.\n' : '';
+    return 'Standard tuning (E A D G B E)\n' + shiftNote + '\nSung notes:\n' + names.trimEnd() + '\n\n' + rows.map((r) => r + '|').join('\n') + '\n' + legend;
   };
 
   /* ---------- files ---------- */
