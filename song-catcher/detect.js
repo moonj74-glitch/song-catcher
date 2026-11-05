@@ -54,13 +54,14 @@
   };
 
   /* ---------- pitch measurement (YIN) ---------- */
-  function yinFrame(buf, off, N, tauMin, tauMax, d, thresh) {
+  function yinFrame(buf, off, N, tauMin, tauMax, d, thresh, raw) {
     const W = N - tauMax;
     d[0] = 1;
     let running = 0;
     for (let tau = 1; tau <= tauMax; tau++) {
       let s = 0;
       for (let j = 0; j < W; j++) { const v = buf[off + j] - buf[off + j + tau]; s += v * v; }
+      if (raw) raw[tau] = s;
       running += s;
       d[tau] = running > 0 ? (s * tau) / running : 1;
     }
@@ -74,6 +75,26 @@
     if (found < 0) {
       let mn = Infinity;
       for (let t = tauMin; t <= tauMax; t++) if (d[t] < mn) { mn = d[t]; found = t; }
+    } else if (raw && found > 1 && d[found] > 0.06) {
+      // Octave check. The first dip under the threshold is usually the pitch, but when a sung
+      // note's 2nd or 3rd harmonic lands on a strong vowel resonance (an "ah" on A4, an "ee" on
+      // A3, an "oo" on E3), a shallow dip at half or a third of the true period can pass while the
+      // true period is almost perfectly periodic. That read the note an octave (or an octave and a
+      // fifth) too high. So when a whole multiple of the period differs far less (in the raw
+      // difference, which is not biased toward long periods), that multiple is the pitch.
+      // Depths are compared between whole samples (parabolic minimum): at short periods the
+      // nearest whole sample can sit closer to a multiple than to the period itself.
+      // Only a genuinely shallow first dip qualifies (measured between samples: sung misreads
+      // measured 0.07 to 0.14; correct notes, whistles included, stayed at or under 0.045).
+      const depth = (q) => { const a = raw[q - 1], b = raw[q], c = raw[q + 1], den = a - 2 * b + c; return den > 0 ? Math.max(0, b - ((a - c) * (a - c)) / (8 * den)) : b; };
+      const here = depth(found);
+      if (raw[found] > 0 && (d[found] * here) / raw[found] > 0.06) for (const mult of [2, 3]) {
+        const c = found * mult;
+        if (c + mult + 2 > tauMax) break;
+        let best = -1, bv = Infinity;
+        for (let q = c - mult - 1; q <= c + mult + 1; q++) if (raw[q] < bv) { bv = raw[q]; best = q; }
+        if (best > c - mult - 1 && best < c + mult + 1 && depth(best) < 0.4 * here && d[best] < thresh) { found = best; break; }
+      }
     }
     let tau = found;
     if (found > 1 && found < tauMax) {
@@ -156,11 +177,11 @@
     }
     const ref = (function () { const s = Array.from(rms).sort((a, b) => a - b); return s.length ? s[Math.floor(s.length * 0.95)] : 0; })();
     const gate = Math.max(0.0015, ref * (opts.gate || 0.07));
-    const d = new Float32Array(tauMax + 1);
+    const d = new Float32Array(tauMax + 2), rawD = new Float32Array(tauMax + 2);
     for (let i = 0; i < nFrames; i++) {
       if(opts.shouldCancel && opts.shouldCancel()) throw new Error('Analysis cancelled');
       if (rms[i] >= gate) {
-        const r = yinFrame(x, i * hop, N, tauMin, tauMax, d, 0.15);
+        const r = yinFrame(x, i * hop, N, tauMin, tauMax, d, 0.15, rawD);
         ap[i] = r.ap;
         if (r.ap < (opts.voicing || 0.3) && r.tau > 0) {
           const f = sr / r.tau;
@@ -451,8 +472,23 @@
       }
       out.push(nt);
     }
+    // 9. sounds far below the singer: a creaky fall-off at the end of a phrase (vocal fry), a bump
+    //    to the microphone or a breath can read as a short, very low "note" two octaves or more
+    //    under everything sung around it. They are not part of the melody, and no single guitar
+    //    octave setting can reach them together with it (they showed as ? in the tab). So a short
+    //    piece at least two octaves below the recording's main range is left out. The main range
+    //    is the time-weighted median of the notes; at least four notes are needed to judge it.
+    //    Notes the person has checked are kept on re-analysis whatever this step does.
+    let kept = out;
+    if (out.length >= 4) {
+      const byPitch = out.map((nt) => [nt.midi, nt.end - nt.start]).sort((x, y) => x[0] - y[0]);
+      const total = byPitch.reduce((acc, x) => acc + x[1], 0);
+      let acc = 0, reg = byPitch[byPitch.length - 1][0];
+      for (const [m, dur] of byPitch) { acc += dur; if (acc >= total / 2) { reg = m; break; } }
+      kept = out.filter((nt) => !(nt.end - nt.start < 0.5 && nt.midi <= reg - 24));
+    }
     return {
-      notes: out.map((nt) => ({
+      notes: kept.map((nt) => ({
         start: +nt.start.toFixed(3), end: +nt.end.toFixed(3), midi: nt.midi,
         cents: nt.cents, conf: +nt.conf.toFixed(2), edited: false,
       })),
@@ -727,21 +763,51 @@
     return res;
   };
 
+  /* A note the tab cannot reach at the chosen octave setting is moved by whole octaves into the
+     guitar's range (E2 to G5 in standard tuning with 15 frets), so it still gets a fingering. Its
+     pitch in the melody is not changed; `folds` says how far the guitar part moves it (+12 is one
+     octave up). Detection reads 60 Hz to G#7, and the range spans more than an octave, so every
+     detected note can be placed. */
+  SC.foldIntoRange = function (midis, tuning, maxFret) {
+    tuning = tuning || SC.STANDARD_TUNING; maxFret = maxFret == null ? SC.MAX_FRET : maxFret;
+    const lo = Math.min.apply(null, tuning), hi = Math.max.apply(null, tuning) + maxFret;
+    const folds = midis.map((m) => {
+      if (!Number.isFinite(m)) return 0;
+      let f = 0;
+      while (m + f < lo && f < 96) f += 12;
+      while (m + f > hi && f > -96) f -= 12;
+      return f;
+    });
+    return { midis: midis.map((m, i) => m + folds[i]), folds };
+  };
+  /* fingerTab for a whole melody, with out-of-range notes placed an octave (or two) away.
+     Each position carries `fold` (in semitones) when the guitar plays it away from the melody. */
+  SC.fingerTabFolded = function (midis, tuning, maxFret) {
+    const fr = SC.foldIntoRange(midis, tuning, maxFret);
+    return SC.fingerTab(fr.midis, tuning, maxFret).map((p, i) => (p && fr.folds[i] ? { s: p.s, f: p.f, fold: fr.folds[i] } : p));
+  };
+  SC.foldMark = function (fold) { return !fold ? '' : (fold > 0 ? '^' : 'v').repeat(Math.round(Math.abs(fold) / 12)); };
+
   SC.textTab = function (notes, frets, octaveShift) {
     const rows = ['e', 'B', 'G', 'D', 'A', 'E'].map((l) => l + '|');
     let names = '  ';
+    let folded = false;
     notes.forEach((nt, i) => {
       const p = frets[i];
-      const w = Math.max(3, SC.midiName(nt.midi).length + 1);
+      const mark = p ? SC.foldMark(p.fold) : '';
+      if (mark) folded = true;
+      const label = p ? String(p.f) + mark : '?';
+      const w = Math.max(3, SC.midiName(nt.midi).length + 1, label.length + 1);
       names += SC.midiName(nt.midi).padEnd(w, ' ');
       for (let r = 0; r < 6; r++) {
         const s = 5 - r;
-        const cell = !p ? (r === 0 ? '?' : '-') : (p.s === s ? String(p.f) : '-');
+        const cell = !p ? (r === 0 ? '?' : '-') : (p.s === s ? label : '-');
         rows[r] += cell.padEnd(w, '-');
       }
     });
     const shiftNote = octaveShift ? `(Guitar plays ${Math.abs(octaveShift)} octave${Math.abs(octaveShift) > 1 ? 's' : ''} ${octaveShift > 0 ? 'higher' : 'lower'} than sung.)\n` : '';
-    return 'Standard tuning (E A D G B E)\n' + shiftNote + '\nSung notes:\n' + names.trimEnd() + '\n\n' + rows.map((r) => r + '|').join('\n') + '\n';
+    const foldNote = folded ? '(^ after a fret: out of the guitar\'s range at this setting, so played an octave higher; v: an octave lower; ^^ or vv: two octaves.)\n' : '';
+    return 'Standard tuning (E A D G B E)\n' + shiftNote + foldNote + '\nSung notes:\n' + names.trimEnd() + '\n\n' + rows.map((r) => r + '|').join('\n') + '\n';
   };
 
   /* ---------- files ---------- */

@@ -1,7 +1,7 @@
 /* Song Catcher — Stage 1 prototype app. No build step, no dependencies. */
 (() => {
   'use strict';
-  const VERSION = '0.6.5';
+  const VERSION = '0.6.6';
   const $ = (s) => document.querySelector(s);
   /* What the other parts of the app (library.js, perform.js) can use and hook into. */
   const core = {
@@ -1400,7 +1400,8 @@
   function tabData() {
     const k = octaveShift();
     const notes = cur.idea.notes;
-    return { k, frets: SC.fingerTab(notes.map((n) => n.midi + 12 * k)) };
+    // Notes the tab cannot reach at this octave setting are placed an octave away (marked), not left blank.
+    return { k, frets: SC.fingerTabFolded(notes.map((n) => n.midi + 12 * k)) };
   }
 
   /* ================= rendering ================= */
@@ -1584,17 +1585,18 @@
     const oa = document.createElement('option'); oa.value = 'auto'; oa.textContent = `Automatic (${lbl(auto)})`; sel.appendChild(oa);
     for (const v of [0, 1, -1, 2, -2]) { const o = document.createElement('option'); o.value = String(v); o.textContent = lbl(v).replace(/^./, (c) => c.toUpperCase()); sel.appendChild(o); }
     sel.value = cur.idea.octaveMode;
-    const out = frets.filter((p) => !p).length;
+    const out = frets.filter((p) => !p || p.fold).length;
     let note = 'Standard tuning (E A D G B E), no capo. ';
     note += k === 0 ? 'The guitar plays the notes at the pitch you sang them. ' : `The guitar plays ${lbl(k)} than you sang, to fit the guitar’s range. `;
     if (out) {
       // Why a note shows as ?, which notes, and what the user could do: nothing is changed for them.
       const tr = SC.tabRange(notes.map((n) => n.midi), k), many = tr.out.length > 1;
       const names = [...new Set(tr.out.map((i) => SC.midiName(notes[i].midi)))];
-      note += `${tr.out.length} note${many ? 's' : ''} (${names.slice(0, 8).join(', ')}${names.length > 8 ? ', …' : ''}) ${many ? 'are' : 'is'} shown as ?: at this octave setting (${lbl(k)}) the tab reaches sung notes from ${SC.midiName(tr.low)} to ${SC.midiName(tr.high)}, from the open low E string to the 15th fret of the high E string. ${many ? 'These notes are' : 'This note is'} kept exactly as found: ${many ? 'they play' : 'it plays'}, ${many ? 'export' : 'exports'} to MIDI and ${many ? 'stay' : 'stays'} in the note grid. `;
+      note += `${tr.out.length} note${many ? 's' : ''} (${names.slice(0, 8).join(', ')}${names.length > 8 ? ', …' : ''}) ${many ? 'are' : 'is'} out of the guitar’s reach at this octave setting (${lbl(k)}): the tab reaches sung notes from ${SC.midiName(tr.low)} to ${SC.midiName(tr.high)}, from the open low E string to the 15th fret of the high E string. So the tab plays ${many ? 'them' : 'it'} an octave away instead, marked ↑ (an octave higher) or ↓ (an octave lower). ${many ? 'These notes are' : 'This note is'} otherwise kept exactly as found: ${many ? 'they play' : 'it plays'}, ${many ? 'export' : 'exports'} to MIDI and ${many ? 'stay' : 'stays'} in the note grid at the pitch heard. `;
       note += tr.others.length
-        ? `Choosing “${lbl(tr.others[0]).replace(/^./, (c) => c.toUpperCase())}” under Guitar plays would place ${many ? 'them' : 'it'} (other notes may then fall out of range). `
-        : `No octave setting places ${many ? 'them all' : 'it'}: standard tuning within 15 frets cannot reach ${many ? 'them' : 'it'} even two octaves away. `;
+        ? `Choosing “${lbl(tr.others[0]).replace(/^./, (c) => c.toUpperCase())}” under Guitar plays would reach ${many ? 'them' : 'it'} without moving (other notes may then move instead). `
+        : `No single octave setting reaches the whole melody: it spans more than the guitar’s range within 15 frets. `;
+      note += `A lone note far below or above the rest is often not singing at all — a breath, a creaky fall-off at the end of a phrase, or a bump to the microphone. If you didn’t sing it, select it in the note grid and delete it. `;
     }
     note += 'Fingerings are suggestions that keep your hand moving as little as possible.';
     $('#tabNote').textContent = notes.length ? note : '';
@@ -1622,6 +1624,10 @@
         const y = top + (5 - p.s) * gap;
         s += `<rect x="${x - 9}" y="${y - 8}" width="18" height="16" fill="${card}"/>`;
         s += `<text x="${x}" y="${y + 4}" font-size="13" font-weight="700" text-anchor="middle" fill="${ink}" font-family="ui-monospace,monospace">${p.f}</text>`;
+        if (p.fold) {
+          const arrows = (p.fold > 0 ? '↑' : '↓').repeat(Math.round(Math.abs(p.fold) / 12));
+          s += `<text x="${x + 10}" y="${y - 3}" font-size="10" font-weight="700" fill="${css('--rec')}" data-fold="${p.fold}"><title>Out of the guitar’s range at this setting: played ${Math.abs(p.fold) / 12} octave${Math.abs(p.fold) > 12 ? 's' : ''} ${p.fold > 0 ? 'higher' : 'lower'}</title>${arrows}</text>`;
+        }
       } else {
         s += `<text x="${x}" y="${top + 4}" font-size="13" font-weight="700" text-anchor="middle" fill="${css('--rec')}">?</text>`;
       }
