@@ -36,6 +36,15 @@ let count = 0; const check = (n, ok, extra) => { assert.ok(ok, n + (extra ? ' ::
     const tab = await dl('#xTab'), midi = await dl('#xMidi');
     check('The exported text tab has six string rows and no ?', /e\|/.test(tab.data.toString()) && !/\?/.test(tab.data.toString()), tab.name);
     check('The exported MIDI file is a valid MIDI header', midi.data.slice(0, 4).toString() === 'MThd');
+    // 100 and 120 Hz hum sits inside the guitar's range, so only the hum filter can remove it
+    for (const hum of [100, 120]) {
+      await page.goto(url + '#'); await page.waitForTimeout(300);
+      await page.setInputFiles('#fileAudio', { name: 'hum' + hum + '.wav', mimeType: 'audio/wav', buffer: wavOf(female, hum) });
+      await page.waitForFunction(() => /Notes: /.test(document.querySelector('#noteText').textContent), null, { timeout: 30000 });
+      await page.waitForTimeout(800);
+      const nt = await page.textContent('#noteText'), tn = await page.textContent('#tabNote');
+      check('The recording with ' + hum + ' Hz hum is read as exactly the nine sung notes and an octave lower', nt.trim() === 'Notes: C5 D5 E5 G5 A5 G5 E5 D5 C5' && /1 octave lower/.test(tn), nt + ' | ' + tn);
+    }
     // a melody wider than the guitar: marked octave-away positions with an explanation, not ?
     await page.goto(url + '#'); await page.waitForTimeout(300);
     await page.setInputFiles('#fileAudio', { name: 'wide.wav', mimeType: 'audio/wav', buffer: wavOf([43, 55, 67, 79, 91], 0) });

@@ -32,6 +32,32 @@ const tab = (midis) => { const k = SC.chooseOctaveShift(midis); return { k, fret
   await asyncCheck('Hum in long gaps between phrases adds no notes', async () => {
     const r = await SC.analyze(build(female, { hum: 60, humAmp: 0.04, gap: 0.6 }), sr, {}); assert.deepEqual(r.notes.map((n) => n.midi), female);
   });
+  // 100 and 120 Hz (twice the mains frequency) fall inside the guitar's range, so they cannot
+  // be cut off by the pitch floor: they must be recognised as steady, quiet hum instead.
+  for (const [label, mel] of [['male', male], ['middle', mid], ['female', female]]) {
+    for (const [f, amp] of [[100, 0.04], [120, 0.04], [100, 0.03], [120, 0.03], [150, 0.03], [180, 0.03]]) {
+      await asyncCheck(label + ' melody with ' + f + ' Hz hum at ' + amp + ' gives the same notes and the same octave setting', async () => {
+        const r = await SC.analyze(build(mel, { hum: f, humAmp: amp }), sr, {}); const got = r.notes.map((n) => n.midi);
+        assert.deepEqual(got, mel); assert.equal(SC.chooseOctaveShift(got), SC.chooseOctaveShift(mel));
+      });
+    }
+  }
+  // The filter must not eat quiet singing. A soft note that swells and fades, one that is not at a
+  // mains pitch, and one only a little quieter than the rest all stay.
+  await asyncCheck('Soft singing is not mistaken for hum (swelling note, off-mains pitch, mains pitch only slightly quieter)', async () => {
+    const mel = [69, 71, 72, 74, 76, 74, 72, 71, 69], x = build(mel, { gap: 0.3 });
+    const scale = (i0, i1, g, shape) => { for (let i = Math.floor(i0 * sr); i < Math.floor(i1 * sr); i++) x[i] *= shape ? g * (0.6 + 0.4 * Math.sin(Math.PI * (i / sr - i0) / (i1 - i0))) : g; };
+    // note 3 (index 2) starts at 0.15 + 2 * 0.7 and lasts 0.4 s: make it 0.15 times as loud and swelling
+    scale(0.15 + 2 * 0.7, 0.15 + 2 * 0.7 + 0.4, 0.15, true);
+    // note 5 (index 4): 0.2 times as loud and flat (the quietest flat one, but not at a mains pitch: E5 = 659 Hz)
+    scale(0.15 + 4 * 0.7, 0.15 + 4 * 0.7 + 0.4, 0.2, false);
+    const got = (await SC.analyze(x, sr, {})).notes.map((n) => n.midi); assert.deepEqual(got, mel);
+  });
+  await asyncCheck('A flat sung note on a mains pitch (D3 = 147 Hz, near 150) at half loudness is kept: only notes far quieter than the song count as hum', async () => {
+    const mel = [50, 52, 53, 55, 57, 55, 53, 52, 50], x = build(mel, { gap: 0.3 });
+    for (const i of [0, 8]) for (let k = Math.floor((0.15 + 0.7 * i) * sr); k < Math.floor((0.15 + 0.7 * i + 0.4) * sr); k++) x[k] *= 0.5;
+    const r = await SC.analyze(x, sr, {}); assert.deepEqual(r.notes.map((n) => n.midi), mel);
+  });
   await asyncCheck('Weak-fundamental tones keep their octave', async () => {
     const r = await SC.analyze(build(mid, { harm: [0.25, 1, 0.5, 0.3, 0.15] }), sr, {}); assert.deepEqual(r.notes.map((n) => n.midi), mid);
   });

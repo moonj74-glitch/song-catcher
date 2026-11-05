@@ -178,10 +178,47 @@
   /* ---------- turning pitch readings into notes ---------- */
   SC.segment = function (meas, opts) {
     opts = opts || {};
-    const { m, rms, ap, t } = meas;
+    const { rms, ap, t } = meas;
+    const m = Float32Array.from(meas.m); // a copy: the hum filter below blanks frames
     const n = m.length;
     const minDur = opts.minDur || 0.07;
     const hop = meas.hop;
+    // 0. Steady mains hum. Electrical hum is a quiet, perfectly steady tone at 50 or 60 Hz and
+    //    its multiples. The lowest two are below the pitch floor, but 100/120 Hz (and 150, 180,
+    //    ...) land inside the guitar's range, where they show up as extra "notes" in every pause
+    //    and tip the automatic octave choice. A voiced stretch is blanked only if ALL of these
+    //    hold: it is at least 6 frames long, every frame is under 0.3 of the loudness of
+    //    singing (the 85th percentile of voiced frames), its pitch stays within 0.3 semitone,
+    //    its loudness is flat (a sung note swells and fades), and it sits within 0.4 semitone
+    //    of a multiple of 50 or 60 Hz. Soft singing fails the pitch, flatness or mains tests,
+    //    so it is kept. It is done on frames, before notes are made, so hum a fraction of a
+    //    semitone from a sung note cannot merge into that note.
+    {
+      const voiced = [];
+      for (let i = 0; i < n; i++) if (!isNaN(m[i])) voiced.push(rms[i]);
+      if (voiced.length >= 12) {
+        voiced.sort((x, y) => x - y);
+        const quiet = 0.3 * voiced[Math.floor(voiced.length * 0.85)];
+        const mains = [];
+        for (let k = 2; k <= 8; k++) mains.push(69 + 12 * Math.log2(50 * k / 440), 69 + 12 * Math.log2(60 * k / 440));
+        const mainsNear = (p) => mains.some((q) => Math.abs(p - q) < 0.4);
+        let i = 0;
+        while (i < n) {
+          if (isNaN(m[i]) || rms[i] >= quiet || !mainsNear(m[i])) { i++; continue; }
+          let j = i, lo = m[i], hi = m[i];
+          while (j + 1 < n && !isNaN(m[j + 1]) && rms[j + 1] < quiet && Math.max(hi, m[j + 1]) - Math.min(lo, m[j + 1]) < 0.3) {
+            j++; lo = Math.min(lo, m[j]); hi = Math.max(hi, m[j]);
+          }
+          if (j - i + 1 >= 6 && mainsNear((lo + hi) / 2)) {
+            // flat loudness, judged on the middle of the stretch so a note starting or ending
+            // beside it (one louder frame at an edge) does not hide the hum
+            const r = Array.prototype.slice.call(rms, i, j + 1).sort((x, y) => x - y);
+            if (r[Math.floor(r.length * 0.9)] <= 1.6 * Math.max(r[Math.floor(r.length * 0.1)], 1e-9)) for (let k = i; k <= j; k++) m[k] = NaN;
+          }
+          i = j + 1;
+        }
+      }
+    }
     // 1. median-filter pitch inside voiced stretches to remove octave blips
     const mf = new Float32Array(n).fill(NaN);
     for (let i = 0; i < n; i++) {
