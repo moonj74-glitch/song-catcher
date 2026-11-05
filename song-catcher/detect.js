@@ -46,6 +46,76 @@
     return out;
   };
 
+  /* ---------- electrical hum ----------
+     A steady hum from the mains (a charger, a cheap USB microphone, an amplifier) sits at 50 or
+     60 Hz and its overtones. Left in, the pitch reader took it for a low note in every pause
+     (60 Hz is B1, below the guitar's low E), so the whole tab moved up an octave and, under a high
+     voice or a whistle, notes showed as ?; louder hum also pulled sung notes an octave down.
+     A hum holds one exact frequency for the whole recording, which a voice never does, so it is
+     found second by second: the energy exactly at each mains overtone against the energy 3 Hz
+     to either side. A hum is confirmed only by an overtone standing out above both sides in most
+     seconds; its other overtones then need to stand out above the quieter side only, in most
+     seconds or clearly in a quarter of them (the pauses), because a sung note can sit just beside
+     one and hide it while it lasts (D3, 147 Hz, beside 150 Hz). Returns { base, harmonics }
+     or null. Nothing else in the recording is judged. */
+  SC.findHum = function (x, sr) {
+    const B = Math.round(sr), blocks = Math.floor(x.length / B);
+    if (blocks < 2) return null;
+    const step = Math.max(1, Math.floor(blocks / 60)); // at most about 60 seconds are examined
+    const win = new Float32Array(B), buf = new Float32Array(B);
+    for (let i = 0; i < B; i++) win[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (B - 1));
+    const power = (f) => { // Goertzel: the energy at one frequency
+      const c = 2 * Math.cos((2 * Math.PI * f) / sr);
+      let s1 = 0, s2 = 0;
+      for (let i = 0; i < B; i++) { const s0 = buf[i] + c * s1 - s2; s2 = s1; s1 = s0; }
+      return s1 * s1 + s2 * s2 - c * s1 * s2;
+    };
+    const cands = [];
+    for (const base of [50, 60]) for (let h = 1; h <= 6; h++) cands.push({ base, f: base * h, both: [], quiet: [] });
+    for (let b = 0; b < blocks; b += step) {
+      for (let i = 0; i < B; i++) buf[i] = x[b * B + i] * win[i];
+      for (const c of cands) {
+        const p = power(c.f), lo = power(c.f - 3), hi = power(c.f + 3);
+        c.both.push(p / (Math.max(lo, hi) + 1e-12)); c.quiet.push(p / (Math.min(lo, hi) + 1e-12));
+      }
+    }
+    let best = null;
+    for (const base of [50, 60]) {
+      const mine = cands.filter((c) => c.base === base);
+      if (!mine.some((c) => median(c.both) > 8)) continue;
+      const loud = (r) => { const q = r.slice().sort((a, b) => a - b); return q[Math.floor(q.length * 0.75)]; };
+      const harmonics = mine.filter((c) => median(c.quiet) > 8 || loud(c.quiet) > 20).map((c) => c.f);
+      if (!best || harmonics.length > best.harmonics.length) best = { base, harmonics };
+    }
+    return best;
+  };
+  /* Removes the hum found above with a narrow notch (3 Hz wide) at each of its overtones. A sung
+     note keeps its pitch: a voice is never held on one exact frequency, and the notes and overtones
+     beside a notch pass untouched. A notch starting cold lets the hum through for the first
+     tenth of a second, which was read as a note, so each notch first runs over a second of the
+     hum alone, continued backwards from its strength and timing in the opening half second.
+     Works on x in place. */
+  SC.removeHum = function (x, sr, freqs) {
+    const L = Math.min(x.length, Math.round(0.5 * sr)), P = Math.round(sr);
+    for (const f of freqs) {
+      const w0 = (2 * Math.PI * f) / sr, alpha = Math.sin(w0) / (2 * (f / 3)), cw = Math.cos(w0), a0 = 1 + alpha;
+      const b0 = 1 / a0, b1 = (-2 * cw) / a0, b2 = 1 / a0, a1 = (-2 * cw) / a0, a2 = (1 - alpha) / a0;
+      let c = 0, s = 0; // the hum's cosine and sine parts over the opening
+      for (let i = 0; i < L; i++) { c += x[i] * Math.cos(w0 * i); s += x[i] * Math.sin(w0 * i); }
+      c = L ? (2 * c) / L : 0; s = L ? (2 * s) / L : 0;
+      let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+      for (let i = -P; i < 0; i++) {
+        const v = c * Math.cos(w0 * i) + s * Math.sin(w0 * i), y = b0 * v + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+        x2 = x1; x1 = v; y2 = y1; y1 = y;
+      }
+      for (let i = 0, n = x.length; i < n; i++) {
+        const v = x[i], y = b0 * v + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+        x2 = x1; x1 = v; y2 = y1; y1 = y; x[i] = y;
+      }
+    }
+    return x;
+  };
+
   SC.mixToMono = function (channels) {
     if (channels.length === 1) return channels[0];
     const n = channels[0].length, out = new Float32Array(n);
@@ -525,6 +595,8 @@
     if(!Number.isFinite(sr) || sr<8000 || sr>96000 || samples.length>60000000 || samples.length/sr>1800) throw new Error('Recording exceeds the supported analysis length');
     if(opts.shouldCancel && opts.shouldCancel()) throw new Error('Analysis cancelled');
     const x = SC.resample(samples, sr, SC.ANALYSIS_RATE);
+    const hum = SC.findHum(x, SC.ANALYSIS_RATE);
+    if (hum) SC.removeHum(x, SC.ANALYSIS_RATE, hum.harmonics); // x is this analysis's own copy
     const sens = opts.sensitivity == null ? 0.5 : opts.sensitivity; // 0..1
     const meas = await SC.measure(x, SC.ANALYSIS_RATE, { voicing: 0.18 + sens * 0.24, gate: 0.11 - sens * 0.08, shouldCancel:opts.shouldCancel }, onProgress);
     const seg = SC.segment(meas, {});
@@ -535,7 +607,7 @@
     return {
       notes: seg.notes, tuningCents: seg.tuningCents, driftCents: seg.driftCents,
       line: { t0: meas.t.length ? +meas.t[0].toFixed(4) : 0, hop: meas.hop, m: line },
-      duration: samples.length / sr,
+      duration: samples.length / sr, hum: hum ? hum.base : 0,
     };
   };
 
@@ -664,15 +736,22 @@
      15 frets), and one octave setting applies to the whole melody. So at setting k it shows sung
      notes from low - 12k to high - 12k; detection reads whistles up to about G#7, one semitone
      above the highest note any setting (two octaves down) can place. Returns the indexes of the
-     notes out of range, that sung range, and the other settings that would place all of them.
-     Nothing is changed: the notes keep their pitch; the setting stays the user's choice. */
+     notes out of range, that sung range, the other settings that would place all of them, and
+     which of them lie far from the rest of the melody (more than an octave and a minor third from
+     its middle note, when only a few do): often a sound that was not sung, such as a beep, a bird
+     or a squeak. Nothing is changed: the notes keep their pitch; the setting stays the user's. */
   SC.tabRange = function (midis, k, tuning, maxFret) {
     tuning = tuning || SC.STANDARD_TUNING; maxFret = maxFret == null ? SC.MAX_FRET : maxFret;
     const lo = Math.min.apply(null, tuning), hi = Math.max.apply(null, tuning) + maxFret;
     const fits = (m, sh) => m + 12 * sh >= lo && m + 12 * sh <= hi;
     const out = [];
     midis.forEach((m, i) => { if (!fits(m, k)) out.push(i); });
-    return { out, low: lo - 12 * k, high: hi - 12 * k, others: out.length ? [0, 1, -1, 2, -2].filter((sh) => sh !== k && out.every((i) => fits(midis[i], sh))) : [] };
+    const middle = median(midis), far = out.filter((i) => Math.abs(midis[i] - middle) > 15);
+    return {
+      out, low: lo - 12 * k, high: hi - 12 * k,
+      others: out.length ? [0, 1, -1, 2, -2].filter((sh) => sh !== k && out.every((i) => fits(midis[i], sh))) : [],
+      stray: far.length <= Math.max(1, Math.floor(midis.length * 0.2)) ? far : [],
+    };
   };
   SC.chooseOctaveShift = function (midis, tuning, maxFret) {
     tuning = tuning || SC.STANDARD_TUNING; maxFret = maxFret == null ? SC.MAX_FRET : maxFret;
@@ -741,7 +820,8 @@
       }
     });
     const shiftNote = octaveShift ? `(Guitar plays ${Math.abs(octaveShift)} octave${Math.abs(octaveShift) > 1 ? 's' : ''} ${octaveShift > 0 ? 'higher' : 'lower'} than sung.)\n` : '';
-    return 'Standard tuning (E A D G B E)\n' + shiftNote + '\nSung notes:\n' + names.trimEnd() + '\n\n' + rows.map((r) => r + '|').join('\n') + '\n';
+    const outNote = frets.some((p) => !p) ? '\n? = a note this octave setting cannot reach in standard tuning within 15 frets.\n' : '';
+    return 'Standard tuning (E A D G B E)\n' + shiftNote + '\nSung notes:\n' + names.trimEnd() + '\n\n' + rows.map((r) => r + '|').join('\n') + '\n' + outNote;
   };
 
   /* ---------- files ---------- */

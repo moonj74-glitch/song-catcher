@@ -1,7 +1,7 @@
 /* Song Catcher — Stage 1 prototype app. No build step, no dependencies. */
 (() => {
   'use strict';
-  const VERSION = '0.6.5';
+  const VERSION = '0.6.6';
   const $ = (s) => document.querySelector(s);
   /* What the other parts of the app (library.js, perform.js) can use and hook into. */
   const core = {
@@ -1595,6 +1595,12 @@
       note += tr.others.length
         ? `Choosing “${lbl(tr.others[0]).replace(/^./, (c) => c.toUpperCase())}” under Guitar plays would place ${many ? 'them' : 'it'} (other notes may then fall out of range). `
         : `No octave setting places ${many ? 'them all' : 'it'}: standard tuning within 15 frets cannot reach ${many ? 'them' : 'it'} even two octaves away. `;
+      if (tr.stray.length) {
+        // a note far from the rest of the melody is often a sound nobody sang
+        const one = tr.stray.length === 1, far = [...new Set(tr.stray.map((i) => SC.midiName(notes[i].midi)))];
+        note += `${far.slice(0, 8).join(', ')}${far.length > 8 ? ', …' : ''} ${one ? 'is' : 'are'} far from the rest of your melody. If you did not sing ${one ? 'it' : 'them'} (a beep, a bird or a squeak can be caught as a note), tap the ? in the tab to choose ${one ? 'it' : 'each one'} and press Delete; “Detect again” keeps ${one ? 'it' : 'them'} deleted. `;
+      }
+      note += `To move just one note you sang into another octave, choose it and use ▲ Octave or ▼ Octave (that changes the note itself, for playback and MIDI too). `;
     }
     note += 'Fingerings are suggestions that keep your hand moving as little as possible.';
     $('#tabNote').textContent = notes.length ? note : '';
