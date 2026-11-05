@@ -1,7 +1,7 @@
 /* Song Catcher — Stage 1 prototype app. No build step, no dependencies. */
 (() => {
   'use strict';
-  const VERSION = '0.6.5';
+  const VERSION = '0.6.6';
   const $ = (s) => document.querySelector(s);
   /* What the other parts of the app (library.js, perform.js) can use and hook into. */
   const core = {
@@ -1342,6 +1342,7 @@
       idea.line = r.line; idea.tuningCents = r.tuningCents; idea.driftCents = r.driftCents || 0; idea.duration = r.duration;
       idea.analyzedAt = Date.now(); idea.analysisError = '';
       cur.sel = null;
+      if (r.background) notice(`Ignored ${r.background} steady background sound${r.background > 1 ? 's' : ''} (like electrical hum, a fridge or a fan) that ${r.background > 1 ? 'were' : 'was'} much quieter than your singing and far below or above it. Your recording is unchanged.`);
     } catch (e) {
       if (!current()) return;
       idea.analysisError = e && e.message === 'missing' ? 'missing' : e && /limit|supported analysis/.test(e.message) ? 'limit' : 'decode';
@@ -1392,10 +1393,13 @@
   }
 
   /* ================= derived guitar data ================= */
+  // The automatic setting favours the setting that places the most of the melody's time.
+  function autoShift() {
+    const ns = cur.idea.notes;
+    return SC.chooseOctaveShift(ns.map((n) => n.midi), null, null, ns.map((n) => Math.max(0, n.end - n.start)));
+  }
   function octaveShift() {
-    const ms = cur.idea.notes.map((n) => n.midi);
-    const auto = SC.chooseOctaveShift(ms);
-    return cur.idea.octaveMode === 'auto' ? auto : +cur.idea.octaveMode;
+    return cur.idea.octaveMode === 'auto' ? autoShift() : +cur.idea.octaveMode;
   }
   function tabData() {
     const k = octaveShift();
@@ -1577,7 +1581,7 @@
     if (key === tabKey && tabState && $('#tab').firstChild) { renderTabFocus(); return; }
     tabKey = key;
     const { k, frets } = tabData();
-    const auto = SC.chooseOctaveShift(notes.map((n) => n.midi));
+    const auto = autoShift();
     const sel = $('#octave');
     const lbl = (v) => v === 0 ? 'as sung' : `${Math.abs(v)} octave${Math.abs(v) > 1 ? 's' : ''} ${v > 0 ? 'higher' : 'lower'}`;
     sel.innerHTML = '';
@@ -1592,6 +1596,9 @@
       const tr = SC.tabRange(notes.map((n) => n.midi), k), many = tr.out.length > 1;
       const names = [...new Set(tr.out.map((i) => SC.midiName(notes[i].midi)))];
       note += `${tr.out.length} note${many ? 's' : ''} (${names.slice(0, 8).join(', ')}${names.length > 8 ? ', …' : ''}) ${many ? 'are' : 'is'} shown as ?: at this octave setting (${lbl(k)}) the tab reaches sung notes from ${SC.midiName(tr.low)} to ${SC.midiName(tr.high)}, from the open low E string to the 15th fret of the high E string. ${many ? 'These notes are' : 'This note is'} kept exactly as found: ${many ? 'they play' : 'it plays'}, ${many ? 'export' : 'exports'} to MIDI and ${many ? 'stay' : 'stays'} in the note grid. `;
+      // Very low readings between sung notes are nearly always a steady background sound.
+      const lowOnes = tr.out.filter((i) => notes[i].midi <= 36);
+      if (lowOnes.length) note += `Very low notes such as ${SC.midiName(notes[lowOnes[0]].midi)} are usually a steady background sound picked up between sung notes (electrical hum, a fridge or a fan), not singing: delete them in the note grid, or record somewhere quieter. `;
       note += tr.others.length
         ? `Choosing “${lbl(tr.others[0]).replace(/^./, (c) => c.toUpperCase())}” under Guitar plays would place ${many ? 'them' : 'it'} (other notes may then fall out of range). `
         : `No octave setting places ${many ? 'them all' : 'it'}: standard tuning within 15 frets cannot reach ${many ? 'them' : 'it'} even two octaves away. `;

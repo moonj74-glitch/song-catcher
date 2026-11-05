@@ -405,6 +405,35 @@
         notes.splice(i, 1); changed = true; break;
       }
     }
+    // 6b. a steady background tone is not singing. Recording keeps the browser's noise
+    //     suppression off (it would bend the sung pitch), so electrical hum, a fridge or a fan
+    //     can read as a pitch in every pause, often A#1 to B1 (50 to 60 Hz). Those pieces then
+    //     sit three octaves or more below a high voice or a whistle, so no single guitar octave
+    //     can show them and the melody together, and the tab fills with "?". A background tone
+    //     holds its pitch like a machine (no vibrato, drift or jitter), is much quieter than
+    //     the singing and sits an octave or more away from it. Only pieces that are all three
+    //     are dropped, and only when at least three louder notes show where the melody is.
+    const loudOf = (nt) => { const v = []; for (let k = nt.a; k <= nt.b; k++) if (!isNaN(m[k])) v.push(rms[k]); return median(v); };
+    const spreadOf = (nt) => {
+      const v = []; for (let k = nt.a; k <= nt.b; k++) if (!isNaN(m[k])) v.push(m[k]);
+      if (v.length < 4) return Infinity;
+      v.sort((x, y) => x - y);
+      return v[Math.floor(v.length * 0.9)] - v[Math.floor(v.length * 0.1)];
+    };
+    let background = 0;
+    if (notes.length >= 4) {
+      const lv = notes.map(loudOf);
+      const sorted = lv.filter((x) => isFinite(x)).sort((x, y) => x - y);
+      const ref = sorted.length ? sorted[Math.floor(sorted.length * 0.9)] : 0;
+      const quiet = lv.map((x) => isFinite(x) && x < 0.3 * ref);
+      const sung = notes.filter((nt, i) => !quiet[i]);
+      if (sung.length >= 3) {
+        const centre = median(sung.map((nt) => nt.raw));
+        const keep = notes.filter((nt, i) => !(quiet[i] && spreadOf(nt) < 0.1 && Math.abs(nt.raw - centre) >= 12));
+        background = notes.length - keep.length;
+        notes = keep;
+      }
+    }
     // 7. tuning: how far the singer is from concert pitch. Unaccompanied singers often drift
     //    slowly sharp or flat, so each note is judged against the singer's tuning around that
     //    moment (notes within a few seconds), not one figure for the whole recording.
@@ -457,6 +486,7 @@
         cents: nt.cents, conf: +nt.conf.toFixed(2), edited: false,
       })),
       tuningCents: Math.round(tuning * 100),
+      background,
       driftCents: local.length ? Math.round((Math.max.apply(null, local) - Math.min.apply(null, local)) * 100) : 0,
     };
   };
@@ -533,7 +563,7 @@
     const line = [];
     for (let i = 0; i < meas.m.length; i++) line.push(isNaN(meas.m[i]) ? null : Math.round(meas.m[i] * 100) / 100);
     return {
-      notes: seg.notes, tuningCents: seg.tuningCents, driftCents: seg.driftCents,
+      notes: seg.notes, tuningCents: seg.tuningCents, driftCents: seg.driftCents, background: seg.background || 0,
       line: { t0: meas.t.length ? +meas.t[0].toFixed(4) : 0, hop: meas.hop, m: line },
       duration: samples.length / sr,
     };
@@ -674,17 +704,24 @@
     midis.forEach((m, i) => { if (!fits(m, k)) out.push(i); });
     return { out, low: lo - 12 * k, high: hi - 12 * k, others: out.length ? [0, 1, -1, 2, -2].filter((sh) => sh !== k && out.every((i) => fits(midis[i], sh))) : [] };
   };
-  SC.chooseOctaveShift = function (midis, tuning, maxFret) {
+  /* weights (optional, one per note, e.g. note lengths): when no setting places every note, the
+     setting that places the most of the melody's time wins, so a few short stray readings cannot
+     push the real melody off the tab. When some setting places every note, the choice is exactly
+     the same as without weights. */
+  SC.chooseOctaveShift = function (midis, tuning, maxFret, weights) {
     tuning = tuning || SC.STANDARD_TUNING; maxFret = maxFret == null ? SC.MAX_FRET : maxFret;
     if (!midis.length) return 0;
+    const w = weights && weights.length === midis.length ? weights.map((x) => (isFinite(x) && x > 0 ? x : 0)) : null;
+    const total = w ? w.reduce((a, b) => a + b, 0) : 0;
     let best = 0, bestScore = -Infinity;
     for (const k of [0, 1, -1, 2, -2]) {
-      let inRange = 0, fretSum = 0;
-      for (const m of midis) {
+      let inRange = 0, fretSum = 0, wIn = 0;
+      midis.forEach((m, i) => {
         const ps = SC.positions(m + 12 * k, tuning, maxFret);
-        if (ps.length) { inRange++; fretSum += Math.min.apply(null, ps.map((p) => p.f)); }
-      }
-      const score = inRange * 10 - (inRange ? (fretSum / inRange) * 0.3 : 0) - Math.abs(k);
+        if (ps.length) { inRange++; fretSum += Math.min.apply(null, ps.map((p) => p.f)); if (w) wIn += w[i]; }
+      });
+      const placed = inRange === midis.length || !w || total <= 0 ? inRange : (wIn / total) * midis.length;
+      const score = placed * 10 - (inRange ? (fretSum / inRange) * 0.3 : 0) - Math.abs(k);
       if (score > bestScore) { bestScore = score; best = k; }
     }
     return best;
