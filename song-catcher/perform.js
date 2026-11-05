@@ -6,7 +6,12 @@
   const C = window.SCCore, L = window.SongLib, T = window.SCTuner;
   const $ = (s) => document.querySelector(s);
   const el = C.lib.el, modal = C.lib.modal;
-  const sets = { all: () => C.store.all('setlists'), get: (id) => C.store.get('setlists', id), put: (s) => C.store.put('setlists', s), del: (id) => C.store.del('setlists', id) };
+  const safeSet = (s) => {
+    if(!s) return s;
+    if(!L.validSnapshot(s.snapshot)) { C.notice('A saved performance copy is damaged. Its setlist can still be opened, removed, or prepared again.',true); return Object.assign({},s,{snapshot:null}); }
+    return s;
+  };
+  const sets = { all: async () => (await C.store.all('setlists')).map(safeSet), get: async (id) => safeSet(await C.store.get('setlists', id)), put: (s) => C.store.put('setlists', s), del: (id) => C.store.del('setlists', id) };
   const songsById = async () => Object.fromEntries((await C.store.all('songs')).map((s) => [s.id, L.normalizeSong(s)]));
 
   /* ================= setlists ================= */
@@ -247,7 +252,7 @@
       const f = await C.store.get('files', id);
       if (gen !== renderGen) return;
       if (!f) { box.appendChild(el('p', { class: 'muted' }, 'An attachment for this song is missing from this device.')); continue; }
-      const u = URL.createObjectURL(new Blob([f.buf], { type: f.mime || 'application/octet-stream' })); urls.push(u);
+      const u = URL.createObjectURL(new Blob([f.buf], { type: L.previewType(f) })); urls.push(u);
       const kind = C.lib.fileKind(f);
       if (kind === 'image') box.appendChild(el('img', { src: u, alt: f.name, class: 'stage-image' }));
       else if (kind === 'pdf') {
@@ -255,9 +260,9 @@
         // The buttons always work: a full-screen view, or (on phones) Files or Books via the share sheet.
         const share = C.shareAction(new Blob([f.buf], { type: 'application/pdf' }), f.name);
         box.appendChild(el('div', { class: 'stage-pdf' },
-          el('object', { data: u, type: 'application/pdf', 'aria-label': f.name }, el('p', { class: 'muted' }, 'This browser cannot show the PDF here.')),
+          el('iframe', { src:u, title:f.name, sandbox:'', class:'att-pdf' }),
           el('div', { class: 'stage-pdf-tools' },
-            el('button', { class: 'stage-btn', onclick: () => window.open(u, '_blank') }, 'Open ' + f.name + ' full screen'),
+            el('button', { class: 'stage-btn', onclick: () => C.download(new Blob([f.buf],{type:'application/pdf'}),f.name) }, 'Download ' + f.name),
             share ? el('button', { class: 'stage-btn', onclick: share.fn }, 'Open in Files or Books') : '')));
       }
       else if (kind === 'text') box.appendChild(el('pre', { class: 'ch-pre' }, new TextDecoder().decode(f.buf)));

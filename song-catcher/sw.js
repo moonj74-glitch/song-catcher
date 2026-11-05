@@ -2,13 +2,13 @@
    app opens at once even with no signal or a weak one. A new version is fetched in the background
    and used the next time Song Catcher opens. Recordings are never stored here; they live in the
    browser's own storage. */
-const CACHE = 'song-catcher-0.9.2';
+const CACHE = 'song-catcher-0.9.3';
 const FILES = ['./', 'index.html', 'style.css', 'detect.js', 'songs.js', 'tuner.js', 'app.js', 'library.js', 'perform.js', 'manifest.webmanifest', 'icon.svg', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', (e) => {
-  e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
+  e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k.startsWith('song-catcher-') && k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
 });
 self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET' || new URL(e.request.url).origin !== location.origin) return;
