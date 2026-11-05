@@ -674,24 +674,84 @@
     midis.forEach((m, i) => { if (!fits(m, k)) out.push(i); });
     return { out, low: lo - 12 * k, high: hi - 12 * k, others: out.length ? [0, 1, -1, 2, -2].filter((sh) => sh !== k && out.every((i) => fits(midis[i], sh))) : [] };
   };
-  SC.chooseOctaveShift = function (midis, tuning, maxFret) {
+  /* weights (optional): how much each note counts, normally its length in seconds, so a long
+     held note matters more than a blip; a weight of 0 leaves a note out of the choice. */
+  SC.chooseOctaveShift = function (midis, tuning, maxFret, weights) {
     tuning = tuning || SC.STANDARD_TUNING; maxFret = maxFret == null ? SC.MAX_FRET : maxFret;
-    if (!midis.length) return 0;
+    const w = midis.map((m, i) => (weights ? Math.max(0, +weights[i] || 0) : 1));
+    const total = w.reduce((a, b) => a + b, 0), counted = w.filter((x) => x > 0).length;
+    if (!midis.length || !(total > 0)) return 0;
     let best = 0, bestScore = -Infinity;
     for (const k of [0, 1, -1, 2, -2]) {
       let inRange = 0, fretSum = 0;
-      for (const m of midis) {
+      midis.forEach((m, i) => {
+        if (!w[i]) return;
         const ps = SC.positions(m + 12 * k, tuning, maxFret);
-        if (ps.length) { inRange++; fretSum += Math.min.apply(null, ps.map((p) => p.f)); }
-      }
-      const score = inRange * 10 - (inRange ? (fretSum / inRange) * 0.3 : 0) - Math.abs(k);
+        if (ps.length) { inRange += w[i]; fretSum += w[i] * Math.min.apply(null, ps.map((p) => p.f)); }
+      });
+      // the share of the melody placed counts most (each note's share of 10 points per note, as
+      // before), then low frets, then no shift
+      const score = (inRange / total) * counted * 10 - (inRange ? (fretSum / inRange) * 0.3 : 0) - Math.abs(k);
       if (score > bestScore) { bestScore = score; best = k; }
     }
     return best;
   };
 
-  /* Chooses a playable string/fret for each note, keeping hand movement small. */
+  /* Notes that are probably not part of the melody: other sounds a phone microphone picks up
+     (talking before the song, a bump of the phone, a squeak) come out as short notes far below or
+     above everything that was sung. A note counts as stray when it lasts under 0.6 s and lies more
+     than an octave outside the range that holds the middle 80% of the melody (by time). Notes the
+     person corrected by hand never count. Nothing is changed or deleted; the app only explains
+     these notes and leaves them out of the automatic octave choice. Returns their indexes. */
+  SC.strayNotes = function (notes) {
+    const ok = notes.filter((n) => n && Number.isFinite(n.midi) && n.end > n.start);
+    if (ok.length < 4) return [];
+    const byPitch = ok.map((n) => ({ m: n.midi, d: n.end - n.start })).sort((a, b) => a.m - b.m);
+    const total = byPitch.reduce((a, b) => a + b.d, 0);
+    const pct = (q) => { let acc = 0; for (const p of byPitch) { acc += p.d; if (acc >= q * total) return p.m; } return byPitch[byPitch.length - 1].m; };
+    const lo = pct(0.1), hi = pct(0.9);
+    const out = [];
+    notes.forEach((n, i) => {
+      if (!n || n.edited || !Number.isFinite(n.midi) || !(n.end - n.start < 0.6)) return;
+      if (n.midi < lo - 12 || n.midi > hi + 12) out.push(i);
+    });
+    // never call most of a recording stray
+    return out.length * 2 <= notes.length ? out : [];
+  };
+  /* The automatic octave setting for a list of notes: by how long each note lasts, leaving out stray sounds. */
+  SC.autoOctaveShift = function (notes, tuning, maxFret) {
+    const stray = new Set(SC.strayNotes(notes));
+    return SC.chooseOctaveShift(notes.map((n) => n.midi), tuning, maxFret, notes.map((n, i) => (stray.has(i) ? 0 : Math.max(0.05, (n.end - n.start) || 0))));
+  };
+
+  /* Chooses a playable string/fret for each note, keeping hand movement small.
+     A note the guitar cannot reach at this octave (below the open low string or above the 15th
+     fret of the high string) gets the nearest playable octave instead, marked with `fold`
+     (+1 = played an octave higher than the note, -1 = an octave lower), so the tab always shows
+     something to play. Notes the guitar can reach are chosen exactly as before. */
   SC.fingerTab = function (midis, tuning, maxFret) {
+    tuning = tuning || SC.STANDARD_TUNING; maxFret = maxFret == null ? SC.MAX_FRET : maxFret;
+    const res = SC.fingerTabExact(midis, tuning, maxFret);
+    const lo = Math.min.apply(null, tuning), hi = Math.max.apply(null, tuning) + maxFret;
+    let prev = null;
+    res.forEach((p, i) => {
+      if (p) { prev = p; return; }
+      const m = midis[i];
+      if (!Number.isFinite(m)) return;
+      let fold = 0;
+      while (m + 12 * fold < lo && fold < 4) fold++;
+      while (m + 12 * fold > hi && fold > -4) fold--;
+      const ps = SC.positions(m + 12 * fold, tuning, maxFret);
+      if (!ps.length) return;
+      // nearest to the previous fingering (or the lowest fret), like the rest of the tab
+      const cost = (b) => (prev ? Math.abs(b.f - prev.f) + 0.3 * Math.abs(b.s - prev.s) : b.f);
+      const near = ps.reduce((a, b) => (cost(b) < cost(a) ? b : a));
+      res[i] = { s: near.s, f: near.f, fold };
+    });
+    return res;
+  };
+  /* Exact fingering only: null for a note the guitar cannot reach at this octave. */
+  SC.fingerTabExact = function (midis, tuning, maxFret) {
     tuning = tuning || SC.STANDARD_TUNING; maxFret = maxFret == null ? SC.MAX_FRET : maxFret;
     const opts = midis.map((m) => SC.positions(m, tuning, maxFret));
     const res = new Array(midis.length).fill(null);
@@ -732,16 +792,19 @@
     let names = '  ';
     notes.forEach((nt, i) => {
       const p = frets[i];
-      const w = Math.max(3, SC.midiName(nt.midi).length + 1);
+      const fret = p ? (p.fold ? '(' + p.f + ')' : String(p.f)) : '?';
+      const w = Math.max(3, SC.midiName(nt.midi).length + 1, fret.length + 1);
       names += SC.midiName(nt.midi).padEnd(w, ' ');
       for (let r = 0; r < 6; r++) {
         const s = 5 - r;
-        const cell = !p ? (r === 0 ? '?' : '-') : (p.s === s ? String(p.f) : '-');
+        const cell = !p ? (r === 0 ? '?' : '-') : (p.s === s ? fret : '-');
         rows[r] += cell.padEnd(w, '-');
       }
     });
     const shiftNote = octaveShift ? `(Guitar plays ${Math.abs(octaveShift)} octave${Math.abs(octaveShift) > 1 ? 's' : ''} ${octaveShift > 0 ? 'higher' : 'lower'} than sung.)\n` : '';
-    return 'Standard tuning (E A D G B E)\n' + shiftNote + '\nSung notes:\n' + names.trimEnd() + '\n\n' + rows.map((r) => r + '|').join('\n') + '\n';
+    const up = frets.some((p) => p && p.fold > 0), down = frets.some((p) => p && p.fold < 0), nf = frets.filter((p) => p && p.fold).length;
+    const foldNote = nf ? `(Frets in brackets: ${nf === 1 ? 'a note' : nf + ' notes'} the guitar cannot reach at this setting, played an octave ${up && down ? 'higher or lower' : up ? 'higher' : 'lower'} instead.)\n` : '';
+    return 'Standard tuning (E A D G B E)\n' + shiftNote + foldNote + '\nSung notes:\n' + names.trimEnd() + '\n\n' + rows.map((r) => r + '|').join('\n') + '\n';
   };
 
   /* ---------- files ---------- */

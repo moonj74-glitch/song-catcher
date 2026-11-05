@@ -1,7 +1,7 @@
 /* Song Catcher — Stage 1 prototype app. No build step, no dependencies. */
 (() => {
   'use strict';
-  const VERSION = '0.6.5';
+  const VERSION = '0.6.6';
   const $ = (s) => document.querySelector(s);
   /* What the other parts of the app (library.js, perform.js) can use and hook into. */
   const core = {
@@ -1393,8 +1393,7 @@
 
   /* ================= derived guitar data ================= */
   function octaveShift() {
-    const ms = cur.idea.notes.map((n) => n.midi);
-    const auto = SC.chooseOctaveShift(ms);
+    const auto = SC.autoOctaveShift(cur.idea.notes);
     return cur.idea.octaveMode === 'auto' ? auto : +cur.idea.octaveMode;
   }
   function tabData() {
@@ -1577,24 +1576,29 @@
     if (key === tabKey && tabState && $('#tab').firstChild) { renderTabFocus(); return; }
     tabKey = key;
     const { k, frets } = tabData();
-    const auto = SC.chooseOctaveShift(notes.map((n) => n.midi));
+    const auto = SC.autoOctaveShift(notes);
     const sel = $('#octave');
     const lbl = (v) => v === 0 ? 'as sung' : `${Math.abs(v)} octave${Math.abs(v) > 1 ? 's' : ''} ${v > 0 ? 'higher' : 'lower'}`;
     sel.innerHTML = '';
     const oa = document.createElement('option'); oa.value = 'auto'; oa.textContent = `Automatic (${lbl(auto)})`; sel.appendChild(oa);
     for (const v of [0, 1, -1, 2, -2]) { const o = document.createElement('option'); o.value = String(v); o.textContent = lbl(v).replace(/^./, (c) => c.toUpperCase()); sel.appendChild(o); }
     sel.value = cur.idea.octaveMode;
-    const out = frets.filter((p) => !p).length;
+    const folded = frets.map((p, i) => (p && p.fold ? i : -1)).filter((i) => i >= 0);
+    const stray = SC.strayNotes(notes);
+    const nameList = (idx) => { const names = [...new Set(idx.map((i) => SC.midiName(notes[i].midi)))]; return names.slice(0, 8).join(', ') + (names.length > 8 ? ', …' : ''); };
     let note = 'Standard tuning (E A D G B E), no capo. ';
     note += k === 0 ? 'The guitar plays the notes at the pitch you sang them. ' : `The guitar plays ${lbl(k)} than you sang, to fit the guitar’s range. `;
-    if (out) {
-      // Why a note shows as ?, which notes, and what the user could do: nothing is changed for them.
-      const tr = SC.tabRange(notes.map((n) => n.midi), k), many = tr.out.length > 1;
-      const names = [...new Set(tr.out.map((i) => SC.midiName(notes[i].midi)))];
-      note += `${tr.out.length} note${many ? 's' : ''} (${names.slice(0, 8).join(', ')}${names.length > 8 ? ', …' : ''}) ${many ? 'are' : 'is'} shown as ?: at this octave setting (${lbl(k)}) the tab reaches sung notes from ${SC.midiName(tr.low)} to ${SC.midiName(tr.high)}, from the open low E string to the 15th fret of the high E string. ${many ? 'These notes are' : 'This note is'} kept exactly as found: ${many ? 'they play' : 'it plays'}, ${many ? 'export' : 'exports'} to MIDI and ${many ? 'stay' : 'stays'} in the note grid. `;
-      note += tr.others.length
-        ? `Choosing “${lbl(tr.others[0]).replace(/^./, (c) => c.toUpperCase())}” under Guitar plays would place ${many ? 'them' : 'it'} (other notes may then fall out of range). `
-        : `No octave setting places ${many ? 'them all' : 'it'}: standard tuning within 15 frets cannot reach ${many ? 'them' : 'it'} even two octaves away. `;
+    if (stray.length) {
+      // Short notes far from the rest of the melody are usually other sounds the microphone caught.
+      const many = stray.length > 1;
+      note += `${stray.length} short note${many ? 's' : ''} (${nameList(stray)}) ${many ? 'are' : 'is'} far below or above the rest of your melody, so ${many ? 'they are' : 'it is'} probably not part of the song: talking, a bump of the phone or a squeak can show up as notes. ${many ? 'They are' : 'It is'} kept, and the automatic octave setting ignores ${many ? 'them' : 'it'}. If ${many ? 'they are' : 'it is'} not part of the song, select ${many ? 'each one' : 'it'} in the note grid and delete ${many ? 'them' : 'it'}. `;
+    }
+    if (folded.length) {
+      // Notes the guitar cannot reach at this setting: shown an octave higher or lower, in brackets, so there is always a fret to play.
+      const tr = SC.tabRange(notes.map((n) => n.midi), k), many = folded.length > 1;
+      const up = folded.some((i) => frets[i].fold > 0), down = folded.some((i) => frets[i].fold < 0);
+      note += `Frets in brackets (${nameList(folded)}): ${many ? 'these notes are' : 'this note is'} outside what the guitar reaches at this octave setting (${lbl(k)}: sung notes from ${SC.midiName(tr.low)} to ${SC.midiName(tr.high)}, the open low E string to the 15th fret of the high E string), so the tab shows ${many ? 'them' : 'it'} an octave ${up && down ? 'higher or lower' : up ? 'higher' : 'lower'}, where ${many ? 'they' : 'it'} can be played. ${many ? 'The notes themselves are' : 'The note itself is'} unchanged: ${many ? 'they play, export' : 'it plays, exports'} to MIDI and ${many ? 'stay' : 'stays'} in the note grid as sung. `;
+      if (tr.others.length) note += `Choosing “${lbl(tr.others[0]).replace(/^./, (c) => c.toUpperCase())}” under Guitar plays would place ${many ? 'them' : 'it'} without brackets (other notes may then need brackets). `;
     }
     note += 'Fingerings are suggestions that keep your hand moving as little as possible.';
     $('#tabNote').textContent = notes.length ? note : '';
@@ -1619,9 +1623,10 @@
       const x = xs[i], p = frets[i];
       s += `<text x="${x}" y="17" font-size="10" text-anchor="middle" fill="${muted}">${SC.midiName(n.midi)}</text>`;
       if (p) {
-        const y = top + (5 - p.s) * gap;
-        s += `<rect x="${x - 9}" y="${y - 8}" width="18" height="16" fill="${card}"/>`;
-        s += `<text x="${x}" y="${y + 4}" font-size="13" font-weight="700" text-anchor="middle" fill="${ink}" font-family="ui-monospace,monospace">${p.f}</text>`;
+        const y = top + (5 - p.s) * gap, label = p.fold ? '(' + p.f + ')' : String(p.f), bw = Math.max(18, label.length * 8 + 4);
+        s += `<rect x="${x - bw / 2}" y="${y - 8}" width="${bw}" height="16" fill="${card}"/>`;
+        s += `<text x="${x}" y="${y + 4}" font-size="${p.fold ? 12 : 13}" font-weight="700" text-anchor="middle" fill="${p.fold ? muted : ink}" font-family="ui-monospace,monospace">${label}</text>`;
+        if (p.fold) s += `<title>Played an octave ${p.fold > 0 ? 'higher' : 'lower'} than ${SC.midiName(n.midi)}: the guitar cannot reach it at this octave setting</title>`;
       } else {
         s += `<text x="${x}" y="${top + 4}" font-size="13" font-weight="700" text-anchor="middle" fill="${css('--rec')}">?</text>`;
       }
