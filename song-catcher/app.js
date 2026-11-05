@@ -1,7 +1,7 @@
 /* Song Catcher — Stage 1 prototype app. No build step, no dependencies. */
 (() => {
   'use strict';
-  const VERSION = '0.6.5';
+  const VERSION = '0.6.6';
   const $ = (s) => document.querySelector(s);
   /* What the other parts of the app (library.js, perform.js) can use and hook into. */
   const core = {
@@ -1592,9 +1592,18 @@
       const tr = SC.tabRange(notes.map((n) => n.midi), k), many = tr.out.length > 1;
       const names = [...new Set(tr.out.map((i) => SC.midiName(notes[i].midi)))];
       note += `${tr.out.length} note${many ? 's' : ''} (${names.slice(0, 8).join(', ')}${names.length > 8 ? ', …' : ''}) ${many ? 'are' : 'is'} shown as ?: at this octave setting (${lbl(k)}) the tab reaches sung notes from ${SC.midiName(tr.low)} to ${SC.midiName(tr.high)}, from the open low E string to the 15th fret of the high E string. ${many ? 'These notes are' : 'This note is'} kept exactly as found: ${many ? 'they play' : 'it plays'}, ${many ? 'export' : 'exports'} to MIDI and ${many ? 'stay' : 'stays'} in the note grid. `;
-      note += tr.others.length
-        ? `Choosing “${lbl(tr.others[0]).replace(/^./, (c) => c.toUpperCase())}” under Guitar plays would place ${many ? 'them' : 'it'} (other notes may then fall out of range). `
-        : `No octave setting places ${many ? 'them all' : 'it'}: standard tuning within 15 frets cannot reach ${many ? 'them' : 'it'} even two octaves away. `;
+      if (tr.better.length) {
+        const b = tr.better[0];
+        note += `Choosing “${lbl(b.k).replace(/^./, (c) => c.toUpperCase())}” under Guitar plays ${b.out ? `leaves ${b.out} note${b.out > 1 ? 's' : ''} out instead of ${tr.out.length}` : 'places every note'}. `;
+      } else {
+        note += tr.others.length
+          ? `No other octave setting shows more notes: the melody spans more than the guitar reaches at one setting. `
+          : `No octave setting places ${many ? 'them all' : 'it'}: standard tuning within 15 frets cannot reach ${many ? 'them' : 'it'} even two octaves away. `;
+      }
+      if (tr.stray.length) {
+        const sn = [...new Set(tr.stray.map((i) => SC.midiName(notes[i].midi)))];
+        note += `${sn.slice(0, 6).join(', ')}${sn.length > 6 ? ', …' : ''} ${tr.stray.length > 1 ? 'are' : 'is'} more than an octave away from the rest of the melody: if ${tr.stray.length > 1 ? 'they are' : 'it is'} not something you sang (a cough, a breath, background noise), select ${tr.stray.length > 1 ? 'them' : 'it'} in the note grid and delete ${tr.stray.length > 1 ? 'them' : 'it'}. `;
+      }
     }
     note += 'Fingerings are suggestions that keep your hand moving as little as possible.';
     $('#tabNote').textContent = notes.length ? note : '';

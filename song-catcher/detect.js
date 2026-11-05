@@ -169,7 +169,48 @@
       }
       if (i % 150 === 149) { if (onProgress) onProgress(i / nFrames); await tick(); }
     }
-    return { t, m, rms, ap, hop: hop / sr, frameLen: N / sr, gate };
+    // A steady background tone (mains hum, an appliance) is perfectly periodic, so in the pauses
+    // it reads as very confident "notes", usually far from the melody (60 Hz hum is B1, below the
+    // guitar). Readings at its pitch that are not clearly louder than it are dropped.
+    const background = SC.steadyTone(m, rms, ref, hop / sr);
+    if (background) {
+      for (let i = 0; i < nFrames; i++) {
+        if (!isNaN(m[i]) && Math.abs(m[i] - background.midi) < 0.3 && rms[i] < 3 * background.rms) { m[i] = NaN; background.frames++; }
+      }
+    }
+    return { t, m, rms, ap, hop: hop / sr, frameLen: N / sr, gate, background };
+  };
+
+  /* A steady background tone among the quiet readings, or null. A voice always moves a little
+     (vibrato, drift, jitter: well over 4 cents) and swells and fades; hum and appliance tones hold
+     one pitch at one loudness from the first moment of the recording to the last. To count as
+     background the tone must be quiet (under 35% of the loud level), held within 4 cents for at
+     least a quarter of a second in all, keep its loudness within 20%, and either sit on a mains
+     frequency (50 or 60 Hz or a low harmonic) or be heard in at least three separate stretches,
+     one of them in the first or last tenth of the recording (before or after the singing). */
+  const MAINS = [50, 60, 100, 120, 150, 180, 200, 240];
+  SC.steadyTone = function (m, rms, ref, hopSec) {
+    const quiet = [];
+    for (let i = 0; i < m.length; i++) if (!isNaN(m[i]) && rms[i] < 0.35 * ref) quiet.push(i);
+    if (!quiet.length) return null;
+    const bins = new Map();
+    for (const i of quiet) { const b = Math.round(m[i] * 10); bins.set(b, (bins.get(b) || 0) + 1); }
+    let best = 0, bestN = 0;
+    for (const [b, c] of bins) { const n = c + (bins.get(b - 1) || 0) + (bins.get(b + 1) || 0); if (n > bestN) { bestN = n; best = b; } }
+    const at = quiet.filter((i) => Math.abs(m[i] - best / 10) < 0.15);
+    if (at.length * hopSec < 0.25) return null;
+    const midi = median(at.map((i) => m[i]));
+    if (median(at.map((i) => Math.abs(m[i] - midi))) > 0.04) return null;
+    const loud = at.map((i) => rms[i]).sort((a, b) => a - b);
+    const q = (p) => loud[Math.floor(p * (loud.length - 1))];
+    if (q(0.9) > 1.2 * q(0.1)) return null;     // swells and fades: a voice, not a background
+    let stretches = 0;
+    for (let j = 0; j < at.length; j++) if (j === 0 || at[j] - at[j - 1] > 5) stretches++;
+    const edge = at[0] < 0.1 * m.length || at[at.length - 1] > 0.9 * m.length;
+    const hz = 440 * Math.pow(2, (midi - 69) / 12);
+    const mains = MAINS.some((f) => Math.abs(hz / f - 1) < 0.015);
+    if (!mains && !(stretches >= 3 && edge)) return null;
+    return { midi, hz: Math.round(hz * 10) / 10, rms: median(at.map((i) => rms[i])), mains, frames: 0 };
   };
 
   /* ---------- turning pitch readings into notes ---------- */
@@ -536,6 +577,8 @@
       notes: seg.notes, tuningCents: seg.tuningCents, driftCents: seg.driftCents,
       line: { t0: meas.t.length ? +meas.t[0].toFixed(4) : 0, hop: meas.hop, m: line },
       duration: samples.length / sr,
+      // A steady background tone that was ignored (e.g. 60 Hz mains hum), for the person: { hz, mains }.
+      background: meas.background && meas.background.frames ? { hz: meas.background.hz, mains: meas.background.mains } : null,
     };
   };
 
@@ -664,15 +707,23 @@
      15 frets), and one octave setting applies to the whole melody. So at setting k it shows sung
      notes from low - 12k to high - 12k; detection reads whistles up to about G#7, one semitone
      above the highest note any setting (two octaves down) can place. Returns the indexes of the
-     notes out of range, that sung range, and the other settings that would place all of them.
-     Nothing is changed: the notes keep their pitch; the setting stays the user's choice. */
+     notes out of range, that sung range, the other settings that would place all of them, the
+     settings that would leave fewer notes out in total (best first, as { k, out }), and the
+     out-of-range notes more than an octave from every note that does fit (likely not sung:
+     a cough, a breath, a noise). Nothing is changed: the notes keep their pitch; the setting
+     stays the user's choice. */
   SC.tabRange = function (midis, k, tuning, maxFret) {
     tuning = tuning || SC.STANDARD_TUNING; maxFret = maxFret == null ? SC.MAX_FRET : maxFret;
     const lo = Math.min.apply(null, tuning), hi = Math.max.apply(null, tuning) + maxFret;
     const fits = (m, sh) => m + 12 * sh >= lo && m + 12 * sh <= hi;
     const out = [];
     midis.forEach((m, i) => { if (!fits(m, k)) out.push(i); });
-    return { out, low: lo - 12 * k, high: hi - 12 * k, others: out.length ? [0, 1, -1, 2, -2].filter((sh) => sh !== k && out.every((i) => fits(midis[i], sh))) : [] };
+    const outAt = (sh) => midis.filter((m) => !fits(m, sh)).length;
+    const better = out.length ? [0, 1, -1, 2, -2].filter((sh) => sh !== k).map((sh) => ({ k: sh, out: outAt(sh) }))
+      .filter((o) => o.out < out.length).sort((a, b) => a.out - b.out || Math.abs(a.k) - Math.abs(b.k)) : [];
+    const placed = midis.filter((m) => fits(m, k));
+    const stray = placed.length ? out.filter((i) => placed.every((m) => Math.abs(m - midis[i]) > 12)) : [];
+    return { out, low: lo - 12 * k, high: hi - 12 * k, others: out.length ? [0, 1, -1, 2, -2].filter((sh) => sh !== k && out.every((i) => fits(midis[i], sh))) : [], better, stray };
   };
   SC.chooseOctaveShift = function (midis, tuning, maxFret) {
     tuning = tuning || SC.STANDARD_TUNING; maxFret = maxFret == null ? SC.MAX_FRET : maxFret;
