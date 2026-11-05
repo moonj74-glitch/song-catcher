@@ -690,6 +690,32 @@
     return best;
   };
 
+  /* The guitar part for a melody at octave setting k. The guitar's range (open low E to the 15th
+     fret of the high E, 39 half steps) holds most melodies at one setting, but not every note
+     always fits: a short creak or breath read below the low E, a melody that spans the range in
+     the wrong place, a very high whistle. Such a note is moved by the fewest octaves that let the
+     guitar play it (so its letter name stays the same) and marked: frets[i].oct is +1 when the
+     guitar plays it one octave higher than the setting, -1 one lower, and so on. A note stays
+     null only if no octave places it at all (possible only with an unusual tuning).
+     The notes themselves are never changed. */
+  SC.guitarTab = function (midis, k, tuning, maxFret) {
+    tuning = tuning || SC.STANDARD_TUNING; maxFret = maxFret == null ? SC.MAX_FRET : maxFret;
+    k = k || 0;
+    const lo = Math.min.apply(null, tuning), hi = Math.max.apply(null, tuning) + maxFret;
+    const moved = new Array(midis.length).fill(0);
+    const play = midis.map((m, i) => {
+      const p = m + 12 * k;
+      if (SC.positions(p, tuning, maxFret).length) return p;
+      // nearest octave inside the range, toward it; the playable span is wider than an octave
+      const by = p < lo ? Math.ceil((lo - p) / 12) : -Math.ceil((p - hi) / 12);
+      if (!SC.positions(p + 12 * by, tuning, maxFret).length) return p;
+      moved[i] = by;
+      return p + 12 * by;
+    });
+    const frets = SC.fingerTab(play, tuning, maxFret).map((p, i) => (p && moved[i] ? Object.assign({}, p, { oct: moved[i] }) : p));
+    return frets;
+  };
+
   /* Chooses a playable string/fret for each note, keeping hand movement small. */
   SC.fingerTab = function (midis, tuning, maxFret) {
     tuning = tuning || SC.STANDARD_TUNING; maxFret = maxFret == null ? SC.MAX_FRET : maxFret;
@@ -729,7 +755,7 @@
 
   SC.textTab = function (notes, frets, octaveShift) {
     const rows = ['e', 'B', 'G', 'D', 'A', 'E'].map((l) => l + '|');
-    let names = '  ';
+    let names = '  ', marks = '  ', moved = 0, missing = 0;
     notes.forEach((nt, i) => {
       const p = frets[i];
       const w = Math.max(3, SC.midiName(nt.midi).length + 1);
@@ -739,9 +765,17 @@
         const cell = !p ? (r === 0 ? '?' : '-') : (p.s === s ? String(p.f) : '-');
         rows[r] += cell.padEnd(w, '-');
       }
+      // under a note the guitar plays in another octave than the rest: ^ higher, v lower (one per octave)
+      const o = p && p.oct ? p.oct : 0;
+      if (o) moved++;
+      if (!p) missing++;
+      marks += (o > 0 ? '^'.repeat(o) : o < 0 ? 'v'.repeat(-o) : '').padEnd(w, ' ');
     });
     const shiftNote = octaveShift ? `(Guitar plays ${Math.abs(octaveShift)} octave${Math.abs(octaveShift) > 1 ? 's' : ''} ${octaveShift > 0 ? 'higher' : 'lower'} than sung.)\n` : '';
-    return 'Standard tuning (E A D G B E)\n' + shiftNote + '\nSung notes:\n' + names.trimEnd() + '\n\n' + rows.map((r) => r + '|').join('\n') + '\n';
+    let key = '';
+    if (moved) key += '\n^ under a note: the guitar plays it an octave higher than this setting (v: an octave lower),\nbecause the guitar cannot reach it as sung here. The sung notes above are unchanged.\n';
+    if (missing) key += '\n? : no octave on this guitar reaches this note.\n';
+    return 'Standard tuning (E A D G B E)\n' + shiftNote + '\nSung notes:\n' + names.trimEnd() + '\n\n' + rows.map((r) => r + '|').join('\n') + '\n' + (moved ? marks.trimEnd() + '\n' : '') + key;
   };
 
   /* ---------- files ---------- */

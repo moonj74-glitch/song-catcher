@@ -1,7 +1,7 @@
 /* Song Catcher — Stage 1 prototype app. No build step, no dependencies. */
 (() => {
   'use strict';
-  const VERSION = '0.6.5';
+  const VERSION = '0.6.6';
   const $ = (s) => document.querySelector(s);
   /* What the other parts of the app (library.js, perform.js) can use and hook into. */
   const core = {
@@ -1400,7 +1400,9 @@
   function tabData() {
     const k = octaveShift();
     const notes = cur.idea.notes;
-    return { k, frets: SC.fingerTab(notes.map((n) => n.midi + 12 * k)) };
+    // Notes the guitar cannot reach at this setting are placed an octave (or two) away and marked
+    // (frets[i].oct); the notes themselves are never changed.
+    return { k, frets: SC.guitarTab(notes.map((n) => n.midi), k) };
   }
 
   /* ================= rendering ================= */
@@ -1584,18 +1586,9 @@
     const oa = document.createElement('option'); oa.value = 'auto'; oa.textContent = `Automatic (${lbl(auto)})`; sel.appendChild(oa);
     for (const v of [0, 1, -1, 2, -2]) { const o = document.createElement('option'); o.value = String(v); o.textContent = lbl(v).replace(/^./, (c) => c.toUpperCase()); sel.appendChild(o); }
     sel.value = cur.idea.octaveMode;
-    const out = frets.filter((p) => !p).length;
     let note = 'Standard tuning (E A D G B E), no capo. ';
     note += k === 0 ? 'The guitar plays the notes at the pitch you sang them. ' : `The guitar plays ${lbl(k)} than you sang, to fit the guitar’s range. `;
-    if (out) {
-      // Why a note shows as ?, which notes, and what the user could do: nothing is changed for them.
-      const tr = SC.tabRange(notes.map((n) => n.midi), k), many = tr.out.length > 1;
-      const names = [...new Set(tr.out.map((i) => SC.midiName(notes[i].midi)))];
-      note += `${tr.out.length} note${many ? 's' : ''} (${names.slice(0, 8).join(', ')}${names.length > 8 ? ', …' : ''}) ${many ? 'are' : 'is'} shown as ?: at this octave setting (${lbl(k)}) the tab reaches sung notes from ${SC.midiName(tr.low)} to ${SC.midiName(tr.high)}, from the open low E string to the 15th fret of the high E string. ${many ? 'These notes are' : 'This note is'} kept exactly as found: ${many ? 'they play' : 'it plays'}, ${many ? 'export' : 'exports'} to MIDI and ${many ? 'stay' : 'stays'} in the note grid. `;
-      note += tr.others.length
-        ? `Choosing “${lbl(tr.others[0]).replace(/^./, (c) => c.toUpperCase())}” under Guitar plays would place ${many ? 'them' : 'it'} (other notes may then fall out of range). `
-        : `No octave setting places ${many ? 'them all' : 'it'}: standard tuning within 15 frets cannot reach ${many ? 'them' : 'it'} even two octaves away. `;
-    }
+    note += tabRangeNote(notes, frets, k, lbl);
     note += 'Fingerings are suggestions that keep your hand moving as little as possible.';
     $('#tabNote').textContent = notes.length ? note : '';
     const svg = $('#tab');
@@ -1618,14 +1611,21 @@
     notes.forEach((n, i) => {
       const x = xs[i], p = frets[i];
       s += `<text x="${x}" y="17" font-size="10" text-anchor="middle" fill="${muted}">${SC.midiName(n.midi)}</text>`;
+      let tip = '';
       if (p) {
         const y = top + (5 - p.s) * gap;
         s += `<rect x="${x - 9}" y="${y - 8}" width="18" height="16" fill="${card}"/>`;
-        s += `<text x="${x}" y="${y + 4}" font-size="13" font-weight="700" text-anchor="middle" fill="${ink}" font-family="ui-monospace,monospace">${p.f}</text>`;
+        s += `<text x="${x}" y="${y + 4}" font-size="13" font-weight="700" text-anchor="middle" fill="${p.oct ? css('--rec') : ink}" font-family="ui-monospace,monospace">${p.f}</text>`;
+        if (p.oct) {
+          // an arrow per octave under the strings: the guitar plays this one higher (↑) or lower (↓)
+          s += `<text x="${x}" y="${top + gap * 5 + 18}" font-size="12" font-weight="700" text-anchor="middle" fill="${css('--rec')}">${(p.oct > 0 ? '↑' : '↓').repeat(Math.abs(p.oct))}</text>`;
+          tip = `${SC.midiName(n.midi)} is out of the guitar’s reach at this setting: play it ${Math.abs(p.oct) > 1 ? Math.abs(p.oct) + ' octaves' : 'an octave'} ${p.oct > 0 ? 'higher' : 'lower'} (fret ${p.f} on the ${SC.STRING_LABELS[p.s]} string).`;
+        }
       } else {
         s += `<text x="${x}" y="${top + 4}" font-size="13" font-weight="700" text-anchor="middle" fill="${css('--rec')}">?</text>`;
+        tip = `No octave on this guitar reaches ${SC.midiName(n.midi)}.`;
       }
-      s += `<rect data-i="${i}" x="${x - 14}" y="0" width="28" height="${h}" fill="transparent" style="cursor:pointer"/>`;
+      s += `<rect data-i="${i}" x="${x - 14}" y="0" width="28" height="${h}" fill="transparent" style="cursor:pointer">${tip ? `<title>${tip}</title>` : ''}</rect>`;
     });
     s += `<line x1="${left}" y1="${top}" x2="${left}" y2="${top + gap * 5}" stroke="${line}" stroke-width="2"/>`;
     svg.setAttribute('width', w); svg.setAttribute('height', h); svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
@@ -1634,6 +1634,27 @@
     renderFret(frets);
     $('#noteText').textContent = notes.length ? 'Notes: ' + notes.map((n) => SC.midiName(n.midi)).join(' ') : '';
     renderTabFocus();
+  }
+  /* Plain guidance for notes the guitar cannot reach at this octave setting: which ones, why, how
+     the tab shows them, and what the person could do. Nothing is changed for them. */
+  function tabRangeNote(notes, frets, k, lbl) {
+    const tr = SC.tabRange(notes.map((n) => n.midi), k);
+    if (!tr.out.length) return '';
+    const many = tr.out.length > 1;
+    const when = (i) => { const t = Math.max(0, notes[i].start); return `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`; };
+    const list = tr.out.slice(0, 6).map((i) => `${SC.midiName(notes[i].midi)} at ${when(i)}`).join(', ') + (tr.out.length > 6 ? ', …' : '');
+    const below = tr.out.filter((i) => notes[i].midi < tr.low).length, above = tr.out.length - below;
+    const where = below && above ? 'below or above' : below ? 'below' : 'above';
+    const placed = tr.out.filter((i) => frets[i]).length, unplaced = tr.out.length - placed;
+    let s = `${tr.out.length} note${many ? 's' : ''} (${list}) ${many ? 'are' : 'is'} ${where} what the guitar can reach at this setting (${lbl(k)}): sung notes from ${SC.midiName(tr.low)} to ${SC.midiName(tr.high)}, from the open low E string to the 15th fret of the high E string. `;
+    if (placed) s += `${unplaced ? 'Those the guitar can reach in another octave are' : many ? 'They are' : 'It is'} shown in red with an arrow: ↑ means play it an octave higher than the rest of the tab, ↓ an octave lower (the same letter name, so the tune still fits). `;
+    if (unplaced) s += `${unplaced === tr.out.length ? (many ? 'They show' : 'It shows') : 'The rest show'} as ?: no octave on this guitar reaches ${unplaced > 1 ? 'them' : 'it'}. `;
+    s += `The notes themselves are kept exactly as found: they play, export to MIDI and stay in the note grid. `;
+    s += tr.others.length
+      ? `Choosing “${lbl(tr.others[0]).replace(/^./, (c) => c.toUpperCase())}” under Guitar plays would place ${many ? 'them' : 'it'} as sung (other notes may then move out of range). `
+      : '';
+    if (below) s += `A short, low note at the start or end of a phrase is often a creak, breath or background noise rather than a sung note: tap it in the tab to select it, listen, and delete it if it does not belong. `;
+    return s;
   }
   function renderTabFocus() {
     const notes = cur.idea.notes, { xs } = tabState;
