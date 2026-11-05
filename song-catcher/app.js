@@ -1,7 +1,7 @@
 /* Song Catcher — Stage 1 prototype app. No build step, no dependencies. */
 (() => {
   'use strict';
-  const VERSION = '0.6.5';
+  const VERSION = '0.6.6';
   const $ = (s) => document.querySelector(s);
   /* What the other parts of the app (library.js, perform.js) can use and hook into. */
   const core = {
@@ -1340,6 +1340,7 @@
       if (mode === 'keep') idea.notes = SC.mergeKeepingEdits(r.notes, idea.notes, idea.cleared);
       else { idea.notes = r.notes; idea.cleared = []; }
       idea.line = r.line; idea.tuningCents = r.tuningCents; idea.driftCents = r.driftCents || 0; idea.duration = r.duration;
+      editor.leftOut = r.leftOut || 0; // shown once, for this detection only (not saved)
       idea.analyzedAt = Date.now(); idea.analysisError = '';
       cur.sel = null;
     } catch (e) {
@@ -1561,6 +1562,7 @@
     let s = i.analyzedAt ? `${i.notes.length} notes. ` : '';
     if (i.analyzedAt) s += Math.abs(t) < 8 ? 'Your singing was close to standard pitch. ' : `Your singing was about ${Math.abs(t)} cents ${t > 0 ? 'sharp' : 'flat'} overall; notes are adjusted for that. `;
     if (i.analyzedAt && i.driftCents >= 25) s += `Your pitch drifted by about ${i.driftCents} cents over the recording (normal when singing without accompaniment); the notes follow the drift, so the melody stays in the key you started in. `;
+    if (cur.leftOut) s += `Left out ${cur.leftOut} quiet sound${cur.leftOut > 1 ? 's' : ''} that sounded like background hum, a breath or a bump rather than singing; if one was a real note, add it with + Add note. `;
     s += 'Lighter notes are ones the app was less sure about. Detecting again keeps every note you checked exactly where you left it, and never brings back a note you deleted.';
     $('#anaInfo').textContent = s;
   }
@@ -1592,6 +1594,9 @@
       const tr = SC.tabRange(notes.map((n) => n.midi), k), many = tr.out.length > 1;
       const names = [...new Set(tr.out.map((i) => SC.midiName(notes[i].midi)))];
       note += `${tr.out.length} note${many ? 's' : ''} (${names.slice(0, 8).join(', ')}${names.length > 8 ? ', …' : ''}) ${many ? 'are' : 'is'} shown as ?: at this octave setting (${lbl(k)}) the tab reaches sung notes from ${SC.midiName(tr.low)} to ${SC.midiName(tr.high)}, from the open low E string to the 15th fret of the high E string. ${many ? 'These notes are' : 'This note is'} kept exactly as found: ${many ? 'they play' : 'it plays'}, ${many ? 'export' : 'exports'} to MIDI and ${many ? 'stay' : 'stays'} in the note grid. `;
+      // A note an octave or more from the rest of the melody is usually a stray sound, not singing.
+      const ms = notes.map((n) => n.midi), mid = SC.median(ms), far = tr.out.filter((i) => Math.abs(ms[i] - mid) >= 12);
+      if (far.length) note += `${far.length === tr.out.length ? (many ? 'They sit' : 'It sits') : `${far.length} of them sit${far.length > 1 ? '' : 's'}`} an octave or more away from the rest of the melody, which usually means a stray sound (background hum, a breath or a bump) rather than a sung note: tap ${far.length > 1 ? 'one' : 'it'} in the notes above to hear ${far.length > 1 ? 'it' : 'it'}, and delete ${far.length > 1 ? 'any that are' : 'it if it is'} not part of the tune. `;
       note += tr.others.length
         ? `Choosing “${lbl(tr.others[0]).replace(/^./, (c) => c.toUpperCase())}” under Guitar plays would place ${many ? 'them' : 'it'} (other notes may then fall out of range). `
         : `No octave setting places ${many ? 'them all' : 'it'}: standard tuning within 15 frets cannot reach ${many ? 'them' : 'it'} even two octaves away. `;

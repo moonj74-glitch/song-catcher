@@ -172,6 +172,32 @@
     return { t, m, rms, ap, hop: hop / sr, frameLen: N / sr, gate };
   };
 
+  /* A steady background drone: a pitch that fills most of the quiet, pitched moments of the
+     recording, holds steadier than a voice (within a tenth of a semitone), and is there early, in the
+     middle and late (so it is the room, not a soft note someone sang). Returns { midi, level } or null. */
+  SC.findDrone = function (meas) {
+    const { m, rms } = meas, n = m.length;
+    const lv = Array.from(rms).filter(Number.isFinite).sort((a, b) => a - b), ref = lv.length ? lv[Math.floor(lv.length * 0.95)] : 0;
+    if (!(ref > 0)) return null;
+    const quiet = [];
+    for (let i = 0; i < n; i++) if (!isNaN(m[i]) && rms[i] < 0.3 * ref) quiet.push(i);
+    if (quiet.length * meas.hop < 0.4) return null;
+    const bins = new Map(); // the most common pitch among them, to a fifth of a semitone
+    for (const i of quiet) { const b = Math.round(m[i] * 5); bins.set(b, (bins.get(b) || 0) + 1); }
+    let best = 0, top = -1; for (const [b, c] of bins) if (c > top) { top = c; best = b; }
+    const centre = median(quiet.filter((i) => Math.abs(m[i] - best / 5) <= 1).map((i) => m[i]));
+    const on = quiet.filter((i) => Math.abs(m[i] - centre) <= 0.6); // (a two-part hum's readings flicker about ±0.4)
+    if (on.length < 0.6 * quiet.length || on.length * meas.hop < 0.4) return null;
+    if (![0, 1, 2].every((p) => on.some((i) => i >= (p * n) / 3 && i < ((p + 1) * n) / 3))) return null; // early, in the middle and late
+    // A machine holds its pitch far steadier than a voice does. Readings of a hum with two parts
+    // (50 Hz and 100 Hz) flicker from one frame to the next, so steadiness is judged on a short
+    // average (five readings), which keeps a voice's slower wander and vibrato.
+    const isOn = new Set(on), avg = on.map((i) => { let s = 0, c = 0; for (let k = i - 2; k <= i + 2; k++) if (isOn.has(k)) { s += m[k]; c++; } return s / c; });
+    const mean = avg.reduce((s, v) => s + v, 0) / avg.length, sd = Math.sqrt(avg.reduce((s, v) => s + (v - mean) * (v - mean), 0) / avg.length);
+    if (sd > 0.1) return null;
+    return { midi: mean, level: median(on.map((i) => rms[i])) };
+  };
+
   /* ---------- turning pitch readings into notes ---------- */
   SC.segment = function (meas, opts) {
     opts = opts || {};
@@ -405,6 +431,28 @@
         notes.splice(i, 1); changed = true; break;
       }
     }
+    // 6b. a steady background drone (mains hum, a fan, a fridge) is not part of the melody. It shows
+    //     up as notes in the quiet stretches (before, between and after the singing), always on the
+    //     same pitch, and could only be placed on the guitar tab by moving the whole melody an
+    //     octave or by showing it as ?. Notes on the drone's pitch (or its first harmonics) that are
+    //     no louder than the drone itself are dropped; a sung note on that pitch is louder and stays.
+    const level = (nt) => { const lv = []; for (let k = nt.a; k <= nt.b; k++) if (!isNaN(m[k])) lv.push(rms[k]); return lv.length ? median(lv) : 0; };
+    notes.forEach((nt) => { nt.level = level(nt); });
+    const before = notes.length, drone = SC.findDrone(meas);
+    if (drone) {
+      const near = (p) => [0, 12, 19.02, 24].some((h) => Math.abs(p - (drone.midi + h)) <= 0.6);
+      notes = notes.filter((nt) => !near(nt.raw) || nt.level > 2.5 * drone.level);
+    }
+    // 6c. stray sounds: a note far quieter than the singing (under a fifth as loud) and an octave or
+    //     more away from the middle of the melody is a bump, a breath or a hum heard before or after
+    //     the singing, not a sung note. Left in, it would push the guitar tab an octave or show as ?.
+    //     How many were left out is reported, so the person can add a note back if one was real.
+    const loud = notes.filter((nt) => nt.level >= 0.35 * Math.max(...notes.map((x) => x.level), 0));
+    if (loud.length >= 3) {
+      const typical = median(loud.map((nt) => nt.level)), mid = median(loud.map((nt) => nt.raw));
+      notes = notes.filter((nt) => !(nt.level < 0.2 * typical && Math.abs(nt.raw - mid) >= 12));
+    }
+    const leftOut = before - notes.length;
     // 7. tuning: how far the singer is from concert pitch. Unaccompanied singers often drift
     //    slowly sharp or flat, so each note is judged against the singer's tuning around that
     //    moment (notes within a few seconds), not one figure for the whole recording.
@@ -456,7 +504,7 @@
         start: +nt.start.toFixed(3), end: +nt.end.toFixed(3), midi: nt.midi,
         cents: nt.cents, conf: +nt.conf.toFixed(2), edited: false,
       })),
-      tuningCents: Math.round(tuning * 100),
+      tuningCents: Math.round(tuning * 100), leftOut,
       driftCents: local.length ? Math.round((Math.max.apply(null, local) - Math.min.apply(null, local)) * 100) : 0,
     };
   };
@@ -533,7 +581,7 @@
     const line = [];
     for (let i = 0; i < meas.m.length; i++) line.push(isNaN(meas.m[i]) ? null : Math.round(meas.m[i] * 100) / 100);
     return {
-      notes: seg.notes, tuningCents: seg.tuningCents, driftCents: seg.driftCents,
+      notes: seg.notes, tuningCents: seg.tuningCents, driftCents: seg.driftCents, leftOut: seg.leftOut || 0,
       line: { t0: meas.t.length ? +meas.t[0].toFixed(4) : 0, hop: meas.hop, m: line },
       duration: samples.length / sr,
     };
