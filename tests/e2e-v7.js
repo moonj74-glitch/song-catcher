@@ -264,7 +264,7 @@ const showNote = (page, i) => page.evaluate((i) => {
   ok(checks.some((c) => /^ok .*1 attachment shown on stage is on this device and intact/.test(c)) && checks.some((c) => /^info .*may show only its first page.*“full screen” button opens the whole PDF/.test(c)), 'Prepare: the PDF is checked byte for byte, with a note about iPhone and the full-screen button');
   await p.click('#sStart');
   await p.waitForFunction(() => SCCore.view === 'stage');
-  ok(await p.isVisible('#stChart .stage-pdf object') && await p.isVisible('#stChart button:has-text("full screen")') && await p.isVisible('#stChart button:has-text("Open in Files or Books")'), 'Stage: the PDF, a full-screen button and an “Open in Files or Books” button');
+  ok(await p.isVisible('#stChart .stage-pdf iframe[sandbox]') && await p.isVisible('#stChart button:has-text("full screen")') && await p.isVisible('#stChart button:has-text("Open in Files or Books")'), 'Stage: the PDF, a full-screen button and an “Open in Files or Books” button');
   // (This test browser has no PDF viewer, so what the new window shows cannot be seen here; check
   // instead that it is given the PDF stored on the device, byte for byte.)
   await p.evaluate(() => { window.__opened = []; const o = window.open; window.open = (u, ...a) => { window.__opened.push(u); return o.call(window, u, ...a); }; });

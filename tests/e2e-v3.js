@@ -184,7 +184,7 @@ async function waitNotice(page, re) { await page.waitForFunction((s) => new RegE
   await page.reload(); await page.waitForSelector('#home:not([hidden])');
   const mig = await idb(page, async (d) => await new Promise((res) => { const q = d.transaction('ideas').objectStore('ideas').get('idea_legacy'); q.onsuccess = () => res(q.result); }));
   ok(mig.notes.every((n) => SC.validSpan(n.span)), 'Migration gives every old note a protected span before any editing');
-  ok(mig.audioCrc != null && mig.keySchema === 3 && !('lastExportedAt' in mig), 'Migration adds the check value and new fingerprint, and converts the old export record');
+  ok(mig.audioCrc != null && mig.keySchema === 4 && /^[0-9a-f]{64}$/.test(mig.audioSha256 || '') && !('lastExportedAt' in mig), 'Migration adds the check value and the SHA-256 fingerprint (key schema 4, since the security review), and converts the old export record');
   ok((await badges(page)).includes('Download requested'), 'Old export record shows as "Download requested", not checked (' + (await badges(page)).join(', ') + ')');
   await page.click('#ideaList li button');
   await page.waitForSelector('#edit:not([hidden])');
@@ -227,7 +227,7 @@ async function waitNotice(page, re) { await page.waitForFunction((s) => new RegE
   const ra = await notes(page);
   ok(!ra.some((n) => !n[3] && Math.min(n[1], trimmed.end) - Math.max(n[0], rb4[4][1]) > 1e-6), 'Detect again does not refill the part trimmed in 0.1.0 after restoring the old copy');
   ok(/read back a saved file/.test(await page.textContent('#exportState')), 'The restored old copy matches the file it came from');
-  // a version 0.2.0 checked mark carries over to the new fingerprint
+  // a version 0.2.0 checked mark (a weak CRC fingerprint) is not carried over since the security review: the copy must be checked again
   await goHome(page);
   await idb(page, (d) => new Promise((r) => {
     const s = d.transaction('ideas', 'readwrite').objectStore('ideas');
@@ -239,7 +239,7 @@ async function waitNotice(page, re) { await page.waitForFunction((s) => new RegE
     };
   }));
   await page.reload(); await page.waitForSelector('#home:not([hidden])');
-  ok((await badges(page)).includes('Copy checked'), 'A "Copy checked" mark made by version 0.2.0 carries over after upgrading');
+  ok(!(await badges(page)).includes('Copy checked'), 'A "Copy checked" mark made by version 0.2.0 is cleared after upgrading, so the copy is checked again against the stronger fingerprint (' + (await badges(page)).join(', ') + ')');
   ok(page.errors.length === 0, 'No script errors' + (page.errors.length ? ': ' + page.errors.join(' | ') : ''));
   await context.close();
 

@@ -47,6 +47,7 @@ const server = http.createServer((q, r) => {
   await p.click('#nav [data-tab="songs"]'); await p.waitForFunction(() => SCCore.view === 'songs');
   ok(await p.$eval('#songEmpty', (x) => !x.hidden && !!x.querySelector('.empty-art svg')), 'An empty song list shows a picture and how to begin');
   await p.click('#nav [data-tab="perform"]'); await p.waitForFunction(() => SCCore.view === 'perform');
+  await p.waitForFunction(() => !document.querySelector('#setEmpty').hidden, null, { timeout: 5000 }).catch(() => {}); // the list is drawn just after the screen opens
   ok(await p.$eval('#setEmpty', (x) => !x.hidden && !!x.querySelector('.empty-art svg') && /Prepare for the show/.test(x.textContent)), 'No setlists yet: a picture and what a setlist is for');
   await p.click('#nav [data-tab="capture"]'); await p.waitForFunction(() => SCCore.view === 'home');
 

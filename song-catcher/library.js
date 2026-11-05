@@ -544,13 +544,16 @@
     viewUrl = URL.createObjectURL(new Blob([f.buf], { type: L.previewType(f) }));
     let body;
     if (kind === 'image') body = el('img', { src: viewUrl, alt: f.name, class: 'att-image' });
-    else if (kind === 'pdf') body = el('div', {}, el('iframe', { src: viewUrl, title: f.name, class: 'att-pdf', sandbox:'' }), el('p', { class: 'muted small' }, 'If this browser cannot preview the PDF, download it or use Share or Save to Files.'));
+    else if (kind === 'pdf') body = el('div', {}, el('iframe', { src: viewUrl, title: f.name, class: 'att-pdf', sandbox:'' }), el('p', { class: 'muted small' }, 'If the PDF does not show here, or only its first page shows (as on iPhone), use Open' + (C.shareAction(new Blob(), 'x.pdf') ? ' or “Share or Save to Files” to read it in Files or Books.' : ' or Download.')));
     else if (kind === 'text') body = el('pre', { class: 'raw' }, new TextDecoder().decode(f.buf));
     else body = el('p', {}, 'Song Catcher keeps this attachment unchanged. Download it to open it in an appropriate application.');
     // Open and Share run inside the tap itself: phones refuse new windows and the share sheet otherwise.
     const blob = new Blob([f.buf], { type: L.previewType(f) });
     const share = C.shareAction(blob, f.name);
-    const r = await modal(f.name, body, [{ label: 'Download', value: 'download' }]
+    // Open (a new tab) only for a real PDF or picture, checked by its first bytes and typed as exactly that (since the
+    // security review a file is never opened as anything that could run scripts).
+    const r = await modal(f.name, body, (kind === 'pdf' || kind === 'image' ? [{ label: 'Open', value: () => { window.open(viewUrl, '_blank'); return 'open'; } }] : [])
+      .concat([{ label: 'Download', value: 'download' }])
       .concat(share ? [{ label: share.label, value: () => { share.fn(); return 'share'; } }] : [])
       .concat([{ label: 'Close', value: null, primary: true }]));
     if (r === 'download') C.download(blob, f.name);

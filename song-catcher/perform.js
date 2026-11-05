@@ -262,7 +262,9 @@
         box.appendChild(el('div', { class: 'stage-pdf' },
           el('iframe', { src:u, title:f.name, sandbox:'', class:'att-pdf' }),
           el('div', { class: 'stage-pdf-tools' },
-            el('button', { class: 'stage-btn', onclick: () => C.download(new Blob([f.buf],{type:'application/pdf'}),f.name) }, 'Download ' + f.name),
+            // full screen: the PDF stored on this device (checked to be a PDF by its first bytes), typed as a PDF
+            el('button', { class: 'stage-btn', onclick: () => window.open(u, '_blank') }, 'Open ' + f.name + ' full screen'),
+            share ? '' : el('button', { class: 'stage-btn', onclick: () => C.download(new Blob([f.buf],{type:'application/pdf'}),f.name) }, 'Download ' + f.name),
             share ? el('button', { class: 'stage-btn', onclick: share.fn }, 'Open in Files or Books') : '')));
       }
       else if (kind === 'text') box.appendChild(el('pre', { class: 'ch-pre' }, new TextDecoder().decode(f.buf)));

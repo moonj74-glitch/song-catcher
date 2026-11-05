@@ -178,7 +178,7 @@ async function grab(page, click) {
   ok(/does not recognise/.test(t) && (await count()) === 0, 'File with no version is refused');
   d = clone(); { const a = d.items[0].audio.data; const i = 4000; d.items[0].audio.data = a.slice(0, i) + (a[i] === 'A' ? 'B' : 'A') + a.slice(i + 1); }
   t = await tryFile('corrupt.json', d);
-  ok(/damaged/.test(t) && (await count()) === 0, 'Recording with a changed byte is refused (check value): "' + t + '"');
+  ok(/damaged|no longer matches its saved fingerprint/.test(t) && (await count()) === 0, 'Recording with a changed byte is refused (check value or, since the security review, its SHA-256 fingerprint): "' + t + '"');
   d = clone(); d.items[0].audio.data = d.items[0].audio.data.slice(0, 20000); delete d.items[0].audio.crc;
   t = await tryFile('truncated.json', d);
   ok(/incomplete/.test(t) && (await count()) === 0, 'Cut-off recording is refused');

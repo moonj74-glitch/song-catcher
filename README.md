@@ -4,7 +4,7 @@ Hum it. See it. Play it. Keep it.
 
 Sing, hum or whistle a melody into your phone or computer, or import a voice memo. Song Catcher finds the notes, lets you fix them, and shows where to play them on guitar. It also keeps your songs together: lyrics and chords, versions, arrangements (key, capo, tuning, harmonica), recordings, attachments and history; setlists frozen for a show; a full-screen performance mode; and a guitar tuner. Everything runs in your browser, and your recordings and lyrics stay on your device.
 
-**Version:** 0.9.2 (release candidate: capture, song library, performance mode and tuner; not yet tested on a real iPhone)
+**Version:** 0.9.3 (release candidate: capture, song library, performance mode and tuner; not yet tested on a real iPhone)
 
 ## Put it online (Netlify)
 
@@ -17,6 +17,15 @@ To try it on a PC without Netlify, open `song-catcher/index.html` in Chrome or E
 ## For Claude Code
 
 Read `CLAUDE.md` first. It has the current status, the rules the code must keep, how to run the tests, and how to deliver a new version.
+
+## Changes in v0.9.3
+
+One source again. The GitHub repository (`moonj74-glitch/song-catcher`) held the deployed 0.6.3 app plus a security review by Codex (labelled 0.6.5 there, a different 0.6.5 from the guitar-tab release). This version joins that work with 0.9.2, so nothing from either line is lost.
+
+- **From the security review:** recordings are fingerprinted with SHA-256; backups, song copies, song lists and attachments are size-checked before they are read; restoring refuses unsafe or duplicated fields and damaged show copies; a backup can never replace an existing attachment that merely has the same identity; attachment previews are sandboxed and a file is only shown as a picture or a PDF when its own bytes say it is one; a take stops at 128 MB so its backup stays restorable, and a recording too long for a backup offers its audio and notes as separate downloads.
+- **What you will notice:** an old "Copy checked" mark is cleared once after updating (it used a weaker fingerprint); run "Check a saved file" on your latest backup to mark it checked again.
+- **Kept from the guitar-tab and later releases:** the 24-fret tab and fingering, "Fit melody to guitar", fingering choices, and everything since. The full-screen button for a PDF chart on stage is kept, now only for files that really are PDFs.
+- **The question marks on the guitar tab** seen in the GitHub version come from its 15-fret limit (0.6.3): a wide melody, or a whistle in a sung tune, had notes no single octave setting could reach within 15 frets. 0.6.4 and later reach 24 frets and always place as many notes as possible.
 
 ## Changes in v0.9.2
 
