@@ -75,6 +75,26 @@
       let mn = Infinity;
       for (let t = tauMin; t <= tauMax; t++) if (d[t] < mn) { mn = d[t]; found = t; }
     }
+    // In breathy or noisy singing no dip is clearly deepest: the dips at two, three or more times
+    // the true period are about as deep as the true one, and which of them is deepest is close to
+    // chance. Taking it reads the note one or more octaves (or an octave and a fifth) too low,
+    // which scatters a melody across far more range than was sung, and then the guitar tab cannot
+    // place every note (shown as ?). High notes have the same trouble for another reason: their
+    // period is only ten or so samples, so a period that falls between two samples looks shallower
+    // than twice the period, which lands nearer a whole sample. So take the first dip that is
+    // nearly as deep as the chosen one, or clear of the threshold, judging each dip at its
+    // estimated bottom between samples. Clean, steady notes are not affected: their first dip is
+    // already the deepest by far.
+    {
+      const depth = (t) => {
+        const a = d[t - 1], b = d[t], c = d[t + 1], den = a - 2 * b + c;
+        return t > 1 && t < tauMax && den > 0 ? Math.max(0, b - ((a - c) * (a - c)) / (8 * den)) : b;
+      };
+      const lim = Math.max(depth(found) * 1.15 + 0.01, thresh);
+      for (let t = Math.max(tauMin, 2); t < found; t++) {
+        if (d[t] <= d[t - 1] && d[t] <= d[t + 1] && depth(t) <= lim) { found = t; break; }
+      }
+    }
     let tau = found;
     if (found > 1 && found < tauMax) {
       const a = d[found - 1], b = d[found], c = d[found + 1];

@@ -76,7 +76,7 @@ async function download(page, click) {
     await page.goto(url);
     await check('The app opens without errors and shows the capture screen', async () => {
       await page.waitForSelector('#btnRecord', { state: 'visible' });
-      assert.match(await page.textContent('#ver'), /0\.6\.6/);
+      assert(String(await page.textContent('#ver')).includes(require('../package.json').version)); // the version shown is the package version
       assert.deepStrictEqual(errors, []);
     });
 

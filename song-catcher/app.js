@@ -1,7 +1,7 @@
 /* Song Catcher — Stage 1 prototype app. No build step, no dependencies. */
 (() => {
   'use strict';
-  const VERSION = '0.6.6';
+  const VERSION = '0.6.7';
   const $ = (s) => document.querySelector(s);
   /* What the other parts of the app (library.js, perform.js) can use and hook into. */
   const core = {
@@ -1602,7 +1602,10 @@
       }
       if (tr.stray.length) {
         const sn = [...new Set(tr.stray.map((i) => SC.midiName(notes[i].midi)))];
-        note += `${sn.slice(0, 6).join(', ')}${sn.length > 6 ? ', …' : ''} ${tr.stray.length > 1 ? 'are' : 'is'} more than an octave away from the rest of the melody: if ${tr.stray.length > 1 ? 'they are' : 'it is'} not something you sang (a cough, a breath, background noise), select ${tr.stray.length > 1 ? 'them' : 'it'} in the note grid and delete ${tr.stray.length > 1 ? 'them' : 'it'}. `;
+        const pl = tr.stray.length > 1;
+        note += `${sn.slice(0, 6).join(', ')}${sn.length > 6 ? ', …' : ''} ${pl ? 'are' : 'is'} more than an octave away from the rest of the melody. `;
+        // Two usual causes in a real recording, each with its own fix; nothing is changed for the person.
+        note += `If you sang ${pl ? 'them' : 'it'}, ${pl ? 'they were' : 'it was'} probably caught in the wrong octave: select ${pl ? 'each one' : 'it'} in the note grid and use ▲ Octave or ▼ Octave. If ${pl ? 'they are' : 'it is'} not something you sang (a cough, a breath, background noise), select ${pl ? 'them' : 'it'} and delete ${pl ? 'them' : 'it'}. `;
       }
     }
     note += 'Fingerings are suggestions that keep your hand moving as little as possible.';
