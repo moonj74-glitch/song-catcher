@@ -135,7 +135,10 @@
     opts = opts || {};
     const N = opts.frame || 1024;
     const hop = opts.hop || 256;
-    const minF = opts.minF || 60, maxF = opts.maxF || 3400; // up to a high whistle (G#7)
+    // The floor is C2 (65 Hz), below the lowest note a bass voice sings and below the guitar's low E (82 Hz).
+    // It was 60 Hz, which is exactly mains hum: a steady 60 Hz buzz between phrases was read as a run of B1 notes
+    // that no guitar string reaches, and pulled the automatic octave setting away from the real melody.
+    const minF = opts.minF || 65, maxF = opts.maxF || 3400; // up to a high whistle (G#7)
     const tauMin = Math.max(2, Math.floor(sr / maxF));
     const tauMax = Math.min(N - 64, Math.ceil(sr / minF));
     const nFrames = Math.max(0, Math.floor((x.length - N) / hop) + 1);
@@ -690,6 +693,26 @@
     return best;
   };
 
+  /* Where a note the tab cannot place at the chosen octave setting could be played instead: the nearest octave
+     that the strings reach (fewest octaves away, then lowest fret). Returned with .fold = the number of octaves
+     the guitar position is away from the note (+ higher, - lower), so the tab can mark it. A note is never
+     moved silently: the note itself keeps its pitch. */
+  SC.foldPosition = function (midi, tuning, maxFret) {
+    tuning = tuning || SC.STANDARD_TUNING; maxFret = maxFret == null ? SC.MAX_FRET : maxFret;
+    for (let d = 1; d <= 8; d++) {
+      for (const sh of [-d, d]) {
+        const ps = SC.positions(midi + 12 * sh, tuning, maxFret);
+        if (ps.length) { const p = ps.reduce((a, b) => (b.f < a.f ? b : a)); return { s: p.s, f: p.f, fold: sh }; }
+      }
+    }
+    return null;
+  };
+  /* fingerTab, with every note it could not place given its nearest-octave position (marked by .fold). */
+  SC.fingerTabFolded = function (midis, tuning, maxFret) {
+    const base = SC.fingerTab(midis, tuning, maxFret);
+    return base.map((p, i) => p ? Object.assign({ fold: 0 }, p) : SC.foldPosition(midis[i], tuning, maxFret));
+  };
+
   /* Chooses a playable string/fret for each note, keeping hand movement small. */
   SC.fingerTab = function (midis, tuning, maxFret) {
     tuning = tuning || SC.STANDARD_TUNING; maxFret = maxFret == null ? SC.MAX_FRET : maxFret;
@@ -732,16 +755,17 @@
     let names = '  ';
     notes.forEach((nt, i) => {
       const p = frets[i];
-      const w = Math.max(3, SC.midiName(nt.midi).length + 1);
+      const w = Math.max(4, SC.midiName(nt.midi).length + 1);
       names += SC.midiName(nt.midi).padEnd(w, ' ');
       for (let r = 0; r < 6; r++) {
         const s = 5 - r;
-        const cell = !p ? (r === 0 ? '?' : '-') : (p.s === s ? String(p.f) : '-');
+        const cell = !p ? (r === 0 ? '?' : '-') : (p.s === s ? String(p.f) + (p.fold ? (p.fold > 0 ? '^' : 'v') : '') : '-');
         rows[r] += cell.padEnd(w, '-');
       }
     });
     const shiftNote = octaveShift ? `(Guitar plays ${Math.abs(octaveShift)} octave${Math.abs(octaveShift) > 1 ? 's' : ''} ${octaveShift > 0 ? 'higher' : 'lower'} than sung.)\n` : '';
-    return 'Standard tuning (E A D G B E)\n' + shiftNote + '\nSung notes:\n' + names.trimEnd() + '\n\n' + rows.map((r) => r + '|').join('\n') + '\n';
+    const foldNote = frets.some((p) => p && p.fold) ? '(^ or v after a fret: that note is out of the guitar\'s range at this octave setting, so the position shown is an octave higher (^) or lower (v).)\n' : '';
+    return 'Standard tuning (E A D G B E)\n' + shiftNote + foldNote + '\nSung notes:\n' + names.trimEnd() + '\n\n' + rows.map((r) => r + '|').join('\n') + '\n';
   };
 
   /* ---------- files ---------- */
