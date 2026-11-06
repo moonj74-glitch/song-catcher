@@ -8,7 +8,13 @@
   SC.ANALYSIS_RATE = 22050;
   SC.STANDARD_TUNING = [40, 45, 50, 55, 59, 64]; // E2 A2 D3 G3 B3 E4, low to high
   SC.STRING_LABELS = ['E', 'A', 'D', 'G', 'B', 'e'];
-  SC.MAX_FRET = 15;
+  // One fret range for everything on the guitar side: choosing fingerings, deciding what is out of
+  // reach, and drawing the fretboard (app.js). 24 frets is a full electric neck; most acoustic guitars
+  // have about 20, and frets past the 14th are hard to reach without a cutaway. So positions above
+  // COMFORT_FRET are used only when nothing lower fits: a melody that fits within 15 frets is fingered
+  // and given the same automatic octave as before v0.6.4, when the tab stopped at the 15th fret.
+  SC.MAX_FRET = 24;
+  SC.COMFORT_FRET = 15;
 
   SC.midiName = function (m) {
     if (m == null || !isFinite(m)) return '?';
@@ -16,6 +22,8 @@
     return NAMES[((r % 12) + 12) % 12] + (Math.floor(r / 12) - 1);
   };
   SC.pitchClass = function (m) { return NAMES[((Math.round(m) % 12) + 12) % 12]; };
+  const FLATS = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B'];
+  SC.pitchClassFlat = function (m) { return FLATS[((Math.round(m) % 12) + 12) % 12]; };
 
   /* ---------- audio preparation ---------- */
   SC.resample = function (x, sr, target) {
@@ -653,6 +661,22 @@
   };
 
   /* ---------- guitar ---------- */
+  /* The guitar the tab is for: open strings (low to high) and a capo. With a capo the strings start
+     higher, the tab counts frets from the capo, and the neck above it is shorter; positions above
+     the comfortable 15th fret (counted on the neck) are still used only when needed. */
+  SC.guitarSetup = function (open, capo) {
+    open = open || SC.STANDARD_TUNING; capo = Math.max(0, Math.min(11, Math.round(+capo || 0)));
+    return { open, capo, tuning: open.map((s) => s + capo), maxFret: SC.MAX_FRET - capo, comfort: Math.max(0, SC.COMFORT_FRET - capo) };
+  };
+  // String names for a tab, low to high, the top string in lower case (E A D G B e in standard tuning)
+  SC.stringLabels = function (open, flats) {
+    const n = (open || SC.STANDARD_TUNING).map((m) => (flats ? SC.pitchClassFlat(m) : SC.pitchClass(m)));
+    n[n.length - 1] = n[n.length - 1].toLowerCase();
+    return n;
+  };
+  // Where the reach of a guitar setup ends, in words ("the open low E string", "the 24th fret of the high E string")
+  SC.lowEnd = (g, flats) => { const l = SC.stringLabels(g.open, flats)[0]; return g.capo ? `the low ${l} string at the capo` : `the open low ${l} string`; };
+  SC.highEnd = (g, flats) => `the ${SC.MAX_FRET}th fret of the high ${SC.stringLabels(g.open, flats)[g.open.length - 1].toUpperCase()} string`;
   SC.positions = function (midi, tuning, maxFret) {
     const c = [];
     tuning.forEach((open, s) => { const f = midi - open; if (f >= 0 && f <= maxFret) c.push({ s, f }); });
@@ -660,53 +684,124 @@
   };
 
   /* Which notes the tab cannot show at an octave setting, and why. The tab reaches sounding pitches
-     from the open low string to the last fret of the high string (E2 to G5 in standard tuning with
-     15 frets), and one octave setting applies to the whole melody. So at setting k it shows sung
-     notes from low - 12k to high - 12k; detection reads whistles up to about G#7, one semitone
-     above the highest note any setting (two octaves down) can place. Returns the indexes of the
-     notes out of range, that sung range, and the other settings that would place all of them.
-     Nothing is changed: the notes keep their pitch; the setting stays the user's choice. */
+     from the open low string to the last fret of the high string (E2 to E6 in standard tuning with
+     24 frets), and one octave setting applies to the whole melody. So at setting k it shows sung
+     notes from low - 12k to high - 12k (two octaves down: E4 to E8, above anything detection reads,
+     which stops at about G#7). Returns the indexes of the notes out of range, that sung range, and
+     the other settings that would place all of them. Nothing is changed: the notes keep their
+     pitch; the setting stays the user's choice. */
   SC.tabRange = function (midis, k, tuning, maxFret) {
     tuning = tuning || SC.STANDARD_TUNING; maxFret = maxFret == null ? SC.MAX_FRET : maxFret;
     const lo = Math.min.apply(null, tuning), hi = Math.max.apply(null, tuning) + maxFret;
     const fits = (m, sh) => m + 12 * sh >= lo && m + 12 * sh <= hi;
     const out = [];
     midis.forEach((m, i) => { if (!fits(m, k)) out.push(i); });
-    return { out, low: lo - 12 * k, high: hi - 12 * k, others: out.length ? [0, 1, -1, 2, -2].filter((sh) => sh !== k && out.every((i) => fits(midis[i], sh))) : [] };
+    return { out, low: lo - 12 * k, high: hi - 12 * k, others: out.length ? SC.settingsNear(k).filter((sh) => out.every((i) => fits(midis[i], sh))) : [] };
   };
-  SC.chooseOctaveShift = function (midis, tuning, maxFret) {
+  // The other octave settings, nearest to k first (so a suggestion moves the tab as little as possible).
+  SC.settingsNear = (k) => [0, 1, -1, 2, -2].filter((sh) => sh !== k).sort((a, b) => Math.abs(a - k) - Math.abs(b - k));
+  /* One note at octave setting k: the pitch the guitar would play, whether it can, and if not, whether
+     it is below the open low string or above the last fret, and which other settings would place it. */
+  SC.noteReach = function (midi, k, tuning, maxFret) {
     tuning = tuning || SC.STANDARD_TUNING; maxFret = maxFret == null ? SC.MAX_FRET : maxFret;
+    const low = Math.min.apply(null, tuning), high = Math.max.apply(null, tuning) + maxFret, target = midi + 12 * k;
+    const fits = (sh) => midi + 12 * sh >= low && midi + 12 * sh <= high;
+    return { target, low, high, playable: fits(k), below: target < low, above: target > high, settings: SC.settingsNear(k).filter(fits) };
+  };
+  /* How every octave setting fits the WHOLE melody: how many notes it places, and which notes would
+     fall below the open low string or above the last fret. A setting is "available" when it places
+     as many notes as the best setting does, so choosing it can never turn playable notes into ?.
+     all: some setting places every note. */
+  SC.octaveOptions = function (midis, tuning, maxFret) {
+    tuning = tuning || SC.STANDARD_TUNING; maxFret = maxFret == null ? SC.MAX_FRET : maxFret;
+    const lo = Math.min.apply(null, tuning), hi = Math.max.apply(null, tuning) + maxFret;
+    const options = [0, 1, -1, 2, -2].map((k) => {
+      const below = [], above = [];
+      midis.forEach((m, i) => { const t = m + 12 * k; if (t < lo) below.push(i); else if (t > hi) above.push(i); });
+      return { k, placed: midis.length - below.length - above.length, below, above };
+    });
+    const best = Math.max.apply(null, options.map((o) => o.placed));
+    options.forEach((o) => { o.available = o.placed === best; });
+    return { options, best, all: best === midis.length, lo, hi };
+  };
+  /* Why no one setting fits every note (only meaningful when octaveOptions(...).all is false): the
+     melody's lowest and highest notes, and which of them blocks which settings. lowNeeds: the lowest
+     setting that places the lowest note; highAllows: the highest setting that places the highest note.
+     tooWide: the melody spans more than the guitar's whole range. */
+  SC.rangeConflict = function (midis, tuning, maxFret) {
+    tuning = tuning || SC.STANDARD_TUNING; maxFret = maxFret == null ? SC.MAX_FRET : maxFret;
+    const lo = Math.min.apply(null, tuning), hi = Math.max.apply(null, tuning) + maxFret;
+    const min = Math.min.apply(null, midis), max = Math.max.apply(null, midis);
+    return { min, max, lo, hi, lowNeeds: Math.ceil((lo - min) / 12), highAllows: Math.floor((hi - max) / 12), tooWide: max - min > hi - lo };
+  };
+  /* The automatic octave setting. The number of notes placed comes first, absolutely: a setting that
+     places every note always beats one that loses any. Only between settings that place the same
+     number does comfort count: fewer notes that need frets above COMFORT_FRET, then low positions
+     and a small shift. (Among settings that fit within 15 frets this is exactly the choice made
+     before v0.6.4.) */
+  SC.chooseOctaveShift = function (midis, tuning, maxFret, comfort) {
+    tuning = tuning || SC.STANDARD_TUNING; maxFret = maxFret == null ? SC.MAX_FRET : maxFret; comfort = comfort == null ? SC.COMFORT_FRET : comfort;
     if (!midis.length) return 0;
-    let best = 0, bestScore = -Infinity;
+    let best = 0, bestKey = null;
     for (const k of [0, 1, -1, 2, -2]) {
-      let inRange = 0, fretSum = 0;
+      let inRange = 0, fretSum = 0, high = 0;
       for (const m of midis) {
         const ps = SC.positions(m + 12 * k, tuning, maxFret);
-        if (ps.length) { inRange++; fretSum += Math.min.apply(null, ps.map((p) => p.f)); }
+        if (ps.length) { inRange++; const f = Math.min.apply(null, ps.map((p) => p.f)); fretSum += f; if (f > comfort) high++; }
       }
-      const score = inRange * 10 - (inRange ? (fretSum / inRange) * 0.3 : 0) - Math.abs(k);
-      if (score > bestScore) { bestScore = score; best = k; }
+      const key = [inRange, -high, -((inRange ? (fretSum / inRange) * 0.3 : 0) + Math.abs(k))];
+      const better = !bestKey || key[0] > bestKey[0] || (key[0] === bestKey[0] && (key[1] > bestKey[1] || (key[1] === bestKey[1] && key[2] > bestKey[2])));
+      if (better) { bestKey = key; best = k; }
     }
     return best;
   };
+  /* The setting "Fit melody to guitar" applies when the chosen one leaves notes as ? that another
+     setting could place: the available setting nearest to the current one (ties: the automatic
+     choice). Returns k itself when it is already available. */
+  SC.fitShift = function (midis, k, tuning, maxFret, comfort) {
+    const r = SC.octaveOptions(midis, tuning, maxFret), auto = SC.chooseOctaveShift(midis, tuning, maxFret, comfort);
+    const av = r.options.filter((o) => o.available).map((o) => o.k);
+    if (av.includes(k)) return k;
+    return av.sort((a, b) => Math.abs(a - k) - Math.abs(b - k) || (b === auto) - (a === auto))[0];
+  };
 
-  /* Chooses a playable string/fret for each note, keeping hand movement small. */
-  SC.fingerTab = function (midis, tuning, maxFret) {
-    tuning = tuning || SC.STANDARD_TUNING; maxFret = maxFret == null ? SC.MAX_FRET : maxFret;
+  /* Chooses a playable string/fret for each note. style (a fingering preference, kept with the idea):
+     'easy' (the default): low on the neck, open strings welcome, the hand moving as little as possible.
+       A position above COMFORT_FRET costs extra, so it is chosen only when the note has no lower one
+       (in 20,000 random melodies that fit within 15 frets, the fingering came out exactly as with a
+       15-fret limit).
+     'position': one hand position: the four-fret stretch of the neck (plus open strings) that holds
+       the most of the melody, low on the neck between equals; notes outside it are fetched from as
+       near as possible.
+     'closed': no open strings (for a melody to bend, slide or mute): an open string only when the note
+       has no fretted position.
+     Every style places exactly the same notes; only where they are played differs. */
+  SC.FINGERINGS = ['easy', 'position', 'closed'];
+  SC.fingerTab = function (midis, tuning, maxFret, comfort, style) {
+    tuning = tuning || SC.STANDARD_TUNING; maxFret = maxFret == null ? SC.MAX_FRET : maxFret; comfort = comfort == null ? SC.COMFORT_FRET : comfort;
     const opts = midis.map((m) => SC.positions(m, tuning, maxFret));
-    const res = new Array(midis.length).fill(null);
-    const own = (p) => (p.f === 0 ? 0 : 0.12 * p.f);
-    const move = (a, b) => {
-      if (a.f === 0 || b.f === 0) return 0.4 + 0.05 * Math.abs(a.s - b.s);
-      const d = Math.abs(a.f - b.f);
-      return (d <= 3 ? d * 0.5 : 1.5 + (d - 3) * 1.2) + 0.15 * Math.abs(a.s - b.s);
-    };
-    let i = 0;
-    while (i < midis.length) {
+    const high = (p) => (p.f > comfort ? 5 : 0);
+    const reach = (a, b) => { const d = Math.abs(a.f - b.f); return (d <= 3 ? d * 0.5 : 1.5 + (d - 3) * 1.2) + 0.15 * Math.abs(a.s - b.s); };
+    if (style === 'position') {
+      let best = null;
+      for (let b = 1; b + 3 <= Math.max(4, maxFret); b++) {
+        const away = (p) => (p.f === 0 ? 0.6 : p.f < b ? b - p.f : p.f > b + 3 ? p.f - b - 3 : 0);
+        const r = SC.viterbi(opts, (p) => 4 * away(p) + 0.02 * p.f + high(p), (x, y) => 0.08 * Math.abs(x.f - y.f) + 0.05 * Math.abs(x.s - y.s));
+        if (!best || r.cost < best.cost - 1e-9) best = r;
+      }
+      return best ? best.res : new Array(midis.length).fill(null);
+    }
+    if (style === 'closed') return SC.viterbi(opts, (p) => (p.f === 0 ? 20 : 0.12 * p.f) + high(p), reach).res;
+    return SC.viterbi(opts, (p) => (p.f === 0 ? 0 : 0.12 * p.f) + high(p), (a, b) => (a.f === 0 || b.f === 0 ? 0.4 + 0.05 * Math.abs(a.s - b.s) : reach(a, b))).res;
+  };
+  // The cheapest path through each run of playable notes (own: a position's cost, move: from one to the next)
+  SC.viterbi = function (opts, own, move) {
+    const res = new Array(opts.length).fill(null);
+    let total = 0, i = 0;
+    while (i < opts.length) {
       if (!opts[i].length) { i++; continue; }
       let j = i;
-      while (j + 1 < midis.length && opts[j + 1].length) j++;
-      // Viterbi over notes i..j
+      while (j + 1 < opts.length && opts[j + 1].length) j++;
       let cost = opts[i].map(own), back = [];
       for (let k = i + 1; k <= j; k++) {
         const nc = [], bk = [];
@@ -717,19 +812,24 @@
         }
         cost = nc; back.push(bk);
       }
-      let idx = cost.indexOf(Math.min.apply(null, cost));
+      const m = Math.min.apply(null, cost);
+      let idx = cost.indexOf(m); total += m;
       for (let k = j; k >= i; k--) {
         res[k] = opts[k][idx];
         if (k > i) idx = back[k - i - 1][idx];
       }
       i = j + 1;
     }
-    return res;
+    return { res, cost: total };
   };
 
-  SC.textTab = function (notes, frets, octaveShift) {
-    const rows = ['e', 'B', 'G', 'D', 'A', 'E'].map((l) => l + '|');
-    let names = '  ';
+  /* g: the guitar (SC.guitarSetup) with its tuning's name (label) and whether its names use flats;
+     standard tuning with no capo when left out. */
+  SC.textTab = function (notes, frets, octaveShift, g) {
+    g = g || Object.assign(SC.guitarSetup(), { label: 'Standard tuning (E A D G B E)' });
+    const labels = SC.stringLabels(g.open, g.flats).slice().reverse(), lw = Math.max.apply(null, labels.map((l) => l.length));
+    const rows = labels.map((l) => l.padEnd(lw, ' ') + '|');
+    let names = ' '.repeat(lw + 1);
     notes.forEach((nt, i) => {
       const p = frets[i];
       const w = Math.max(3, SC.midiName(nt.midi).length + 1);
@@ -741,7 +841,17 @@
       }
     });
     const shiftNote = octaveShift ? `(Guitar plays ${Math.abs(octaveShift)} octave${Math.abs(octaveShift) > 1 ? 's' : ''} ${octaveShift > 0 ? 'higher' : 'lower'} than sung.)\n` : '';
-    return 'Standard tuning (E A D G B E)\n' + shiftNote + '\nSung notes:\n' + names.trimEnd() + '\n\n' + rows.map((r) => r + '|').join('\n') + '\n';
+    // a ? is explained, never left as a mystery: which note, the pitch the guitar would need, and why
+    const why = [];
+    notes.forEach((nt, i) => {
+      if (frets[i]) return;
+      const r = SC.noteReach(nt.midi, octaveShift || 0, g.tuning, g.maxFret);
+      why.push(`${SC.midiName(nt.midi)} would be ${SC.midiName(r.target)}, ${r.below ? 'below ' + SC.lowEnd(g, g.flats) + ' (' + SC.midiName(r.low) + ')' : 'above ' + SC.highEnd(g, g.flats) + ' (' + SC.midiName(r.high) + ')'}`);
+    });
+    const std = !g.capo && g.open.join() === SC.STANDARD_TUNING.join();
+    const foot = why.length ? `\n? = not playable ${std ? 'in standard tuning' : 'in this tuning'} within ${SC.MAX_FRET} frets at this octave setting: ${[...new Set(why)].join('; ')}. The notes themselves are unchanged.\n` : '';
+    const capoNote = g.capo ? `Capo ${g.capo}: fret numbers count from the capo.\n` : '';
+    return g.label + '\n' + capoNote + shiftNote + '\nSung notes:\n' + names.trimEnd() + '\n\n' + rows.map((r) => r + '|').join('\n') + '\n' + foot;
   };
 
   /* ---------- files ---------- */

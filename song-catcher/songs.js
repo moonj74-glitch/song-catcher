@@ -138,12 +138,14 @@
   };
   L.isChord = (c) => !!L.parseChord(c) || /^(N\.?C\.?|x|%|\/)$/i.test(String(c).trim());
   const FLAT_KEYS = ['F', 'Bb', 'Eb', 'Ab', 'Db', 'Gb', 'Cb', 'Dm', 'Gm', 'Cm', 'Fm', 'Bbm', 'Ebm', 'Abm'];
-  L.prefersFlats = (key) => FLAT_KEYS.includes(String(key || '').replace(/\s*(major|maj)$/i, '').replace(/\s*minor$/i, 'm'));
+  // true for a flat key, false for a sharp one, null when there is no key (chords then get their usual names)
+  L.prefersFlats = (key) => (String(key || '').trim() ? FLAT_KEYS.includes(String(key || '').replace(/\s*(major|maj)$/i, '').replace(/\s*minor$/i, 'm')) : null);
+  const COMMON = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
   /* Moves a chord by a number of half steps; anything that is not a chord is returned unchanged. */
   L.transposeChord = function (c, semis, flats) {
     const p = L.parseChord(c);
     if (!p || !semis) return c;
-    const names = flats ? FLAT : SHARP;
+    const names = flats == null ? COMMON : flats ? FLAT : SHARP;
     const r = names[(p.root + semis + 120) % 12];
     return r + p.quality + (p.bass != null ? '/' + names[(p.bass + semis + 120) % 12] : '');
   };
@@ -185,6 +187,37 @@
   /* Reads a chart into lines for display. Works for ChordPro ([G]chords inside the lyrics,
      {directives}) and for plain lyrics. A line that is only [Something] that is not a chord, such
      as [Chorus], is a section label. Blank lines (stanza breaks) are kept as they are. */
+  /* About how many syllables a lyric line has (English spelling rules: vowel groups, a silent final e,
+     -ed and -es that are or are not sounded, -le after a consonant, "going", "couldn't"). A writing aid
+     for comparing lines, not a dictionary: it says "about", and a singer may stretch or squeeze words. */
+  const SYL_WORDS = { every: 2, one: 1, wherever: 3, whenever: 3, however: 3, people: 2, fire: 1, hour: 1, our: 1, heaven: 2, poem: 2, lion: 2, quiet: 2, idea: 3, create: 2, created: 3, real: 1, being: 2, cruel: 2, science: 2, giant: 2, piano: 3, usual: 3, actual: 3, violin: 3, radio: 3, video: 3, rodeo: 3, maria: 3, gloria: 3, evening: 2, ohio: 3 };
+  const SYL_PARTS = ['every', 'some', 'home', 'lone', 'love', 'life', 'time', 'where', 'there', 'here', 'fire', 'care', 'hope', 'stone', 'side', 'wide', 'house', 'horse', 'whole', 'white', 'more', 'base', 'name', 'wine', 'eye'];
+  L.wordSyllables = function (word) {
+    let w = String(word).toLowerCase().replace(/[’']/g, "'").replace(/[^a-z']/g, '');
+    const nt = /[^aeiouy']n't$/.test(w); // couldn't, didn't, wasn't: the n't is a syllable of its own
+    w = w.replace(/'/g, '');
+    if (!w) return 0;
+    if (SYL_WORDS[w]) return SYL_WORDS[w];
+    // compounds whose first part ends in a silent e (lonesome, homeward, somebody, wherever)
+    for (const p of SYL_PARTS) if (w.length >= p.length + 3 && w.startsWith(p) && /[aeiouy]/.test(w.slice(p.length))) return L.wordSyllables(p) + L.wordSyllables(w.slice(p.length)) + (nt ? 1 : 0);
+    if (w.length <= 3) return Math.max(1, (w.match(/[aeiouy]+/g) || []).length) + (nt ? 1 : 0);
+    w = w.replace(/([^aeiouy])e(ly|ness|ment|ful|less)$/, '$1$2'); // lonely, careful: a silent e inside
+    let extra = 0;
+    if (/[aeiouy]ings?$/.test(w)) extra++; // going, seeing, playing: the vowel runs into the i of -ing
+    if (/yed$/.test(w)) w = w.slice(0, -2); // played, stayed
+    else if (/[^aeiouytd]ed$/.test(w)) w = w.slice(0, -2); // loved, walked (but wanted, needed keep their -ed)
+    else if (/[^aeiouyszxcglh]es$/.test(w)) w = w.slice(0, -2); // times, makes (but roses, places, changes, wishes keep it)
+    else if (/[^aeiouy]le$/.test(w)) { /* table, little: the -le is sounded */ }
+    else if (/[^aeiouy]e$/.test(w)) w = w.slice(0, -1); // home, love, whole: a silent e
+    const groups = (w.match(/[aeiouy]+/g) || []).length;
+    return Math.max(1, groups + extra) + (nt ? 1 : 0);
+  };
+  L.lineSyllables = function (text) {
+    let n = 0;
+    for (const w of String(text || '').split(/[\s\-–—/]+/)) n += /[a-z]/i.test(w) ? L.wordSyllables(w) : 0;
+    return n;
+  };
+
   L.parseChart = function (text) {
     const out = { meta: {}, lines: [] };
     let section = '';
@@ -877,6 +910,379 @@
     const uncertain = n < 8 || top[0].score < 0.6 || top[0].score - top[1].score < 0.08;
     return { candidates: top, uncertain, reason: n < 8 ? 'short melody' : uncertain ? 'several keys fit about equally' : '' };
   };
+  /* ---------- chord shapes (diagrams) ---------- */
+  /* The notes of a chord quality, as half steps above the root: the ones a shape must have, and
+     the ones it may leave out (usually the fifth). Unknown qualities fall back to the triad (with
+     a seventh when the name has one), and say so. */
+  function chordIntervals(q) {
+    q = String(q || '').replace(/[()]/g, '').replace(/♭/g, 'b').replace(/♯/g, '#');
+    const T = {
+      '': [[0, 4], [7]], M: [[0, 4], [7]], maj: [[0, 4], [7]], m: [[0, 3], [7]], min: [[0, 3], [7]], '-': [[0, 3], [7]], 5: [[0, 7], []],
+      dim: [[0, 3, 6], []], o: [[0, 3, 6], []], '°': [[0, 3, 6], []], dim7: [[0, 3, 6, 9], []], o7: [[0, 3, 6, 9], []], '°7': [[0, 3, 6, 9], []],
+      m7b5: [[0, 3, 6, 10], []], 'm7-5': [[0, 3, 6, 10], []], 'ø': [[0, 3, 6, 10], []], 'ø7': [[0, 3, 6, 10], []],
+      aug: [[0, 4, 8], []], '+': [[0, 4, 8], []], sus: [[0, 5], [7]], sus4: [[0, 5], [7]], sus2: [[0, 2], [7]],
+      7: [[0, 4, 10], [7]], maj7: [[0, 4, 11], [7]], M7: [[0, 4, 11], [7]], '^7': [[0, 4, 11], [7]], 'Δ7': [[0, 4, 11], [7]], 'Δ': [[0, 4, 11], [7]],
+      m7: [[0, 3, 10], [7]], min7: [[0, 3, 10], [7]], '-7': [[0, 3, 10], [7]], mmaj7: [[0, 3, 11], [7]], mM7: [[0, 3, 11], [7]],
+      6: [[0, 4, 9], [7]], m6: [[0, 3, 9], [7]], 9: [[0, 4, 10, 2], [7]], m9: [[0, 3, 10, 2], [7]], maj9: [[0, 4, 11, 2], [7]],
+      add9: [[0, 4, 2], [7]], add2: [[0, 4, 2], [7]], madd9: [[0, 3, 2], [7]], '7sus4': [[0, 5, 10], [7]], '7sus2': [[0, 2, 10], [7]], 69: [[0, 4, 9, 2], [7]],
+    };
+    if (T[q]) return { req: T[q][0], opt: T[q][1], exact: true };
+    const minor = /^(m|min|-)(?!aj)/.test(q);
+    return { req: minor ? [0, 3] : [0, 4], opt: [7].concat(/7/.test(q) ? [/maj7|M7/.test(q) ? 11 : 10] : []), exact: false };
+  }
+  /* A shape for a chord on a guitar tuning (open strings low to high, as MIDI numbers): every note
+     the chord needs, its root (or the bass of a slash chord) as the lowest note, unused strings only
+     at the low end, within four frets, at most four fingers (one may hold a barre). The easiest
+     shape wins: low on the neck, open strings, more strings, fewer fingers. Frets count from the
+     nut, or from the capo when there is one. Returns { frets (-1: not played), base (the fret the
+     diagram starts at), barre, exact } or null. */
+  const shapeCache = new Map();
+  // Standard tuning: the open shapes everyone learns, then the E-shape and A-shape barre chords.
+  const x = -1;
+  const OPEN = {
+    C: [x, 3, 2, 0, 1, 0], C7: [x, 3, 2, 3, 1, 0], Cmaj7: [x, 3, 2, 0, 0, 0], Cadd9: [x, 3, 2, 0, 3, 0], Csus2: [x, 3, 0, 0, 1, 3], Csus4: [x, 3, 3, 0, 1, 1], 'C/G': [3, 3, 2, 0, 1, 0], 'C/E': [0, 3, 2, 0, 1, 0],
+    D: [x, x, 0, 2, 3, 2], Dm: [x, x, 0, 2, 3, 1], D7: [x, x, 0, 2, 1, 2], Dmaj7: [x, x, 0, 2, 2, 2], Dm7: [x, x, 0, 2, 1, 1], Dsus2: [x, x, 0, 2, 3, 0], Dsus4: [x, x, 0, 2, 3, 3], 'D/F#': [2, x, 0, 2, 3, 2], Dadd9: [x, 5, 4, 2, 3, 0], D6: [x, x, 0, 2, 0, 2],
+    E: [0, 2, 2, 1, 0, 0], Em: [0, 2, 2, 0, 0, 0], E7: [0, 2, 0, 1, 0, 0], Em7: [0, 2, 0, 0, 0, 0], Emaj7: [0, 2, 1, 1, 0, 0], Esus4: [0, 2, 2, 2, 0, 0], Esus2: [0, 2, 4, 4, 0, 0],
+    F: [1, 3, 3, 2, 1, 1], Fmaj7: [x, x, 3, 2, 1, 0], 'F/C': [x, 3, 3, 2, 1, 1],
+    G: [3, 2, 0, 0, 0, 3], G7: [3, 2, 0, 0, 0, 1], Gmaj7: [3, 2, 0, 0, 0, 2], G6: [3, 2, 0, 0, 0, 0], Gsus4: [3, x, 0, 0, 1, 3], 'G/B': [x, 2, 0, 0, 0, 3], 'G/D': [x, x, 0, 0, 0, 3], Gadd9: [3, 0, 0, 2, 0, 3],
+    A: [x, 0, 2, 2, 2, 0], Am: [x, 0, 2, 2, 1, 0], A7: [x, 0, 2, 0, 2, 0], Am7: [x, 0, 2, 0, 1, 0], Amaj7: [x, 0, 2, 1, 2, 0], Asus2: [x, 0, 2, 2, 0, 0], Asus4: [x, 0, 2, 2, 3, 0], A6: [x, 0, 2, 2, 2, 2], 'Am/G': [3, 0, 2, 2, 1, 0], 'A/C#': [x, 4, 2, 2, 2, 0],
+    B7: [x, 2, 1, 2, 0, 2],
+  };
+  const FORMS = { // [E-shape on the low E string, A-shape on the A string], frets above the barre
+    '': [[0, 2, 2, 1, 0, 0], [x, 0, 2, 2, 2, 0]], m: [[0, 2, 2, 0, 0, 0], [x, 0, 2, 2, 1, 0]], 7: [[0, 2, 0, 1, 0, 0], [x, 0, 2, 0, 2, 0]],
+    m7: [[0, 2, 0, 0, 0, 0], [x, 0, 2, 0, 1, 0]], maj7: [[0, 2, 1, 1, 0, 0], [x, 0, 2, 1, 2, 0]], sus4: [[0, 2, 2, 2, 0, 0], [x, 0, 2, 2, 3, 0]], sus2: [null, [x, 0, 2, 2, 0, 0]],
+  };
+  const formOf = (q) => ({ M: '', maj: '', min: 'm', '-': 'm', min7: 'm7', '-7': 'm7', M7: 'maj7', sus: 'sus4' }[q] != null ? { M: '', maj: '', min: 'm', '-': 'm', min7: 'm7', '-7': 'm7', M7: 'maj7', sus: 'sus4' }[q] : q);
+  // a barre only when four fingers are not enough: across every string from the lowest one at the lowest fret
+  function barreOf(fr) {
+    const held = fr.filter((f) => f > 0);
+    if (held.length <= 4) return null;
+    const minF = Math.min.apply(null, held), from = fr.indexOf(minF);
+    return fr.slice(from).every((f) => f >= minF) ? { fret: minF, from, to: fr.length - 1 } : null;
+  }
+  function standardShape(p, name) {
+    const spell = (r) => SHARP[r] + p.quality + (p.bass != null ? '/' + SHARP[p.bass] : ''), flat = (r) => FLAT[r] + p.quality + (p.bass != null ? '/' + FLAT[p.bass] : '');
+    const known = OPEN[name] || OPEN[spell(p.root)] || OPEN[flat(p.root)];
+    if (known) return { frets: known.slice(), base: 1, barre: barreOf(known), exact: true };
+    const f = FORMS[formOf(p.quality)];
+    if (!f || p.bass != null) return null;
+    const cands = [];
+    if (f[0]) cands.push({ r: (p.root - 4 + 12) % 12, t: f[0], from: 0 });
+    if (f[1]) cands.push({ r: (p.root - 9 + 12) % 12, t: f[1], from: 1 });
+    const c = cands.filter((k) => k.r > 0).sort((a, b) => a.r - b.r)[0];
+    if (!c) return null;
+    const frets = c.t.map((v) => (v < 0 ? -1 : v + c.r)), maxF = Math.max.apply(null, frets);
+    return { frets, base: maxF > 4 ? c.r : 1, barre: { fret: c.r, from: c.from, to: 5 }, exact: true };
+  }
+  L.chordShape = function (name, tuning) {
+    tuning = tuning || L.TUNINGS.standard.strings;
+    const ck = name + '|' + tuning.join(',');
+    if (shapeCache.has(ck)) return shapeCache.get(ck);
+    const p = L.parseChord(name);
+    let best = null;
+    const std = tuning.join() === L.TUNINGS.standard.strings.join();
+    if (p && std) { const sh = standardShape(p, name); if (sh) { best = Object.assign({ name }, sh); shapeCache.set(ck, best); return best; } }
+    if (p) {
+      const iv = chordIntervals(p.quality), req = iv.req.map((i) => (p.root + i) % 12), all = new Set(req.concat(iv.opt.map((i) => (p.root + i) % 12)));
+      const bass = p.bass != null ? p.bass : p.root, n = tuning.length;
+      if (p.bass != null) all.add(p.bass);
+      for (let w = 0; w <= 9; w++) {
+        const opts = tuning.map((open) => {
+          const o = [-1];
+          if (all.has(open % 12)) o.push(0);
+          for (let f = Math.max(1, w); f <= w + 3; f++) if (all.has((open + f) % 12)) o.push(f);
+          return o;
+        });
+        const frets = new Array(n);
+        const visit = (s) => {
+          if (s < n) { for (const f of opts[s]) { frets[s] = f; visit(s + 1); } return; }
+          const play = []; let started = false, ok = true;
+          for (let i = 0; i < n; i++) { if (frets[i] >= 0) { started = true; play.push(i); } else if (started) { ok = false; break; } }
+          if (!ok || play.length < Math.min(4, n)) return;
+          if ((tuning[play[0]] + frets[play[0]]) % 12 !== bass) return;
+          const pcs = new Set(play.map((i) => (tuning[i] + frets[i]) % 12));
+          if (!req.every((x) => pcs.has(x)) || (p.bass != null && !pcs.has(p.bass))) return;
+          const fr = play.filter((i) => frets[i] > 0).map((i) => frets[i]);
+          const minF = fr.length ? Math.min.apply(null, fr) : 0, maxF = fr.length ? Math.max.apply(null, fr) : 0;
+          if (maxF - minF > 3) return;
+          // a barre: the index finger across every string from the lowest one at the lowest fret upwards
+          const atMin = play.filter((i) => frets[i] === minF && minF > 0);
+          let barre = null, fingers = fr.length;
+          if (atMin.length >= 2 && fr.length > 4) { // a barre only when four fingers are not enough
+            const from = atMin[0];
+            if (play.filter((i) => i >= from).every((i) => frets[i] >= minF)) { barre = { fret: minF, from, to: n - 1 }; fingers = 1 + fr.filter((f) => f > minF).length; }
+          }
+          if (fingers > 4) return;
+          const opens = play.filter((i) => frets[i] === 0).length;
+          // open strings ringing between fretted ones high on the neck are awkward to hear and to hold
+          const lo = play.find((i) => frets[i] > 0), hi = [...play].reverse().find((i) => frets[i] > 0);
+          const between = minF >= 3 && lo != null ? play.filter((i) => i > lo && i < hi && frets[i] === 0).length : 0;
+          const score = minF * 1.2 + maxF * 0.25 + fingers * 0.45 + (barre ? 1.2 : 0) - play.length * 0.7 - opens * 0.35 - (pcs.size >= req.length + iv.opt.length ? 0.4 : 0) + between * 1.2;
+          if (!best || score < best.score) best = { frets: frets.slice(), score, barre, minF, maxF };
+        };
+        visit(0);
+      }
+      if (best) best = { name, frets: best.frets, base: best.maxF > 4 ? best.minF : 1, barre: best.barre, exact: iv.exact };
+    }
+    shapeCache.set(ck, best);
+    return best;
+  };
+  /* A chord diagram as SVG markup (no page needed): strings upright, low string on the left,
+     x for a string not played, o for an open one, the fret the diagram starts at when it is not
+     the first. Colours come from the page (currentColor). */
+  L.chordDiagram = function (shape, title) {
+    const n = shape.frets.length, W = 64, H = 78, x0 = 12, y0 = 18, sw = (W - 2 * x0 + 4) / (n - 1), fh = 13;
+    const X = (i) => x0 + i * sw, rows = 4;
+    let s = `<svg class="chord-svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="${title || shape.name}: ${shape.frets.map((f) => (f < 0 ? 'x' : f)).join(' ')}">`;
+    s += `<g stroke="currentColor" fill="none" opacity="0.85">`;
+    for (let i = 0; i < n; i++) s += `<line x1="${X(i)}" y1="${y0}" x2="${X(i)}" y2="${y0 + rows * fh}" stroke-width="1"/>`;
+    for (let r = 0; r <= rows; r++) s += `<line x1="${X(0)}" y1="${y0 + r * fh}" x2="${X(n - 1)}" y2="${y0 + r * fh}" stroke-width="${r === 0 && shape.base === 1 ? 3 : 1}"/>`;
+    s += '</g>';
+    if (shape.base > 1) s += `<text x="${X(n - 1) + 3}" y="${y0 + fh * 0.75}" font-size="8" fill="currentColor">${shape.base}fr</text>`;
+    shape.frets.forEach((f, i) => {
+      if (f < 0) s += `<text x="${X(i)}" y="${y0 - 5}" font-size="8" text-anchor="middle" fill="currentColor">×</text>`;
+      else if (f === 0) s += `<circle cx="${X(i)}" cy="${y0 - 8}" r="2.6" fill="none" stroke="currentColor" stroke-width="1"/>`;
+    });
+    if (shape.barre) {
+      const r = shape.barre.fret - shape.base;
+      s += `<rect x="${X(shape.barre.from) - 3.5}" y="${y0 + r * fh + fh / 2 - 3.5}" width="${X(shape.barre.to) - X(shape.barre.from) + 7}" height="7" rx="3.5" fill="currentColor"/>`;
+    }
+    shape.frets.forEach((f, i) => {
+      if (f > 0 && !(shape.barre && f === shape.barre.fret && i >= shape.barre.from)) s += `<circle cx="${X(i)}" cy="${y0 + (f - shape.base) * fh + fh / 2}" r="3.6" fill="currentColor"/>`;
+    });
+    return s + '</svg>';
+  };
+  // The different chords of a chart in the order they first appear (moved by shift half steps)
+  L.chartChords = function (text, shift, flats) {
+    const out = [];
+    for (const line of L.parseChart(text).lines) {
+      if (line.type !== 'lyric') continue;
+      for (const c of line.chords) { const t = L.transposeChord(c.chord, shift || 0, flats); if (L.parseChord(t) && !out.includes(t)) out.push(t); }
+    }
+    return out;
+  };
+
+  /* ---------- chords that could go with a captured melody (suggestions) ---------- */
+  /* The tempo that best explains where notes start: tried from 50 to 180 beats per minute with a
+     preference for moderate tempos (a melody that fits 100 also fits 200). Returns the beat length
+     (seconds), where the beat grid falls, and how well the notes fit it. Free-time singing has no
+     single tempo, so this is a suggestion, said to be uncertain when the fit is loose. */
+  L.estimateTempo = function (notes) {
+    const on = (notes || []).filter((n) => Number.isFinite(n.start) && Number.isFinite(n.end)).map((n) => ({ t: n.start, w: Math.min(1.5, Math.max(0.1, n.end - n.start)) }));
+    if (on.length < 4) return { bpm: null, uncertain: true, reason: 'too few notes' };
+    on.splice(400); // a long melody's first 400 notes say enough about its beat
+    const tw = on.reduce((a, x) => a + x.w, 0);
+    let best = null;
+    for (let bpm = 50; bpm <= 180; bpm++) {
+      const P = 60 / bpm, sig = Math.max(0.035, 0.08 * P);
+      let fit = -1, phase = 0;
+      for (let k = 0; k < 32; k++) {
+        const ph = on[0].t + (k / 32) * P;
+        let sc = 0;
+        for (const x of on) { const d = (((x.t - ph) % P) + P) % P, dist = Math.min(d, P - d); sc += x.w * Math.exp(-(dist * dist) / (2 * sig * sig)); }
+        if (sc > fit) { fit = sc; phase = ph; }
+      }
+      fit /= tw;
+      const prior = Math.exp(-Math.pow(Math.log2(bpm / 96), 2) / (2 * 0.45 * 0.45));
+      if (!best || fit * prior > best.v) best = { v: fit * prior, bpm, beat: P, phase, fit };
+    }
+    return { bpm: best.bpm, beat: best.beat, phase: best.phase, fit: +best.fit.toFixed(2), uncertain: best.fit < 0.75 || on.length < 8, reason: best.fit < 0.75 ? 'the notes do not keep a steady beat' : on.length < 8 ? 'short melody' : '' };
+  };
+  const DEG = {
+    major: [['I', 0, 'maj'], ['ii', 2, 'min'], ['iii', 4, 'min'], ['IV', 5, 'maj'], ['V', 7, 'maj'], ['vi', 9, 'min'], ['bVII', 10, 'maj'], ['I7', 0, '7'], ['IV7', 5, '7'], ['V7', 7, '7']],
+    minor: [['i', 0, 'min'], ['III', 3, 'maj'], ['iv', 5, 'min'], ['v', 7, 'min'], ['V', 7, 'maj'], ['VI', 8, 'maj'], ['VII', 10, 'maj'], ['i7', 0, 'm7'], ['iv7', 5, 'm7'], ['v7', 7, 'm7']],
+  };
+  // Which chords each style picks from. Folk adds the flat seventh chord (G C D F in G, the
+  // Mixolydian sound of much Americana); blues uses seventh chords, with blue notes counted as fitting.
+  const STYLES = {
+    simple: { major: ['I', 'IV', 'V', 'vi'], minor: ['i', 'iv', 'V', 'VI', 'VII'] },
+    full: { major: ['I', 'ii', 'iii', 'IV', 'V', 'vi'], minor: ['i', 'III', 'iv', 'v', 'V', 'VI', 'VII'] },
+    folk: { major: ['I', 'IV', 'V', 'vi', 'bVII'], minor: ['i', 'iv', 'v', 'VI', 'VII'] },
+    blues: { major: ['I7', 'IV7', 'V7'], minor: ['i7', 'iv7', 'v7'] },
+  };
+  const QUAL = { maj: [[4, 7], ''], min: [[3, 7], 'm'], 7: [[4, 7, 10], '7'], m7: [[3, 7, 10], 'm7'] };
+  const PRIOR = { I: 0.15, i: 0.15, V: 0.1, IV: 0.1, iv: 0.1, vi: 0.05, VI: 0.05, VII: 0.03, bVII: 0.05, I7: 0.15, IV7: 0.1, V7: 0.1, i7: 0.15, iv7: 0.1, v7: 0.08 };
+  const MOVE = { 'V>I': 0.25, 'V>i': 0.25, 'IV>I': 0.12, 'iv>i': 0.12, 'ii>V': 0.15, 'IV>V': 0.1, 'iv>V': 0.1, 'vi>ii': 0.05, 'vi>IV': 0.05, 'VII>i': 0.1, 'VI>VII': 0.08, 'I>IV': 0.05, 'I>V': 0.05, 'i>iv': 0.05, 'i>VI': 0.04,
+    'bVII>I': 0.15, 'I>bVII': 0.04, 'bVII>IV': 0.08, 'V7>I7': 0.2, 'IV7>I7': 0.12, 'I7>IV7': 0.06, 'V7>IV7': 0.1, 'v7>i7': 0.15, 'iv7>i7': 0.12, 'i7>iv7': 0.06 };
+  const FOLK_MOVE = { 'v>i': 0.12 }; // the minor v going home, folk style (only there, so the other styles stay as they were)
+  const SCALE = { major: [0, 2, 4, 5, 7, 9, 11], minor: [0, 2, 3, 5, 7, 8, 10] };
+  const BLUES_SCALE = { major: [0, 2, 3, 4, 5, 7, 9, 10], minor: [0, 2, 3, 5, 6, 7, 8, 10] };
+  const HOME = ['I', 'i', 'I7', 'i7'];
+  /* Chords for a melody, one per bar (or two per bar), from the chords of its key: each chord is
+     judged by how many of the melody's notes in its bar belong to it (longer notes and notes at
+     the start of the bar count more), then the whole sequence is chosen together so that common
+     moves (V to I, IV to I, ii to V) and starting and ending on the home chord are preferred.
+     opts: key ("G", "Em"; the most likely key when left out), style ("simple": I IV V vi, or
+     "full": every chord of the key), per ("bar" or "half"), beatsPerBar (4), bpm (to override the
+     estimate). Returns the key, the tempo, and segments { start, end, chord, alts, fit, roman }.
+     These are suggestions: a melody fits many chord sequences. */
+  L.suggestChords = function (notes, opts) {
+    opts = opts || {};
+    notes = (notes || []).filter((n) => Number.isFinite(n.midi) && Number.isFinite(n.start) && n.end > n.start).slice().sort((a, b) => a.start - b.start);
+    const kc = L.keyCandidates(notes);
+    // Melodies usually end on their home note: among keys that fit about as well as the best, take
+    // the one whose home note is the melody's last note.
+    const last = notes.length ? ((Math.round(notes[notes.length - 1].midi) % 12) + 12) % 12 : -1;
+    const home = kc.candidates.find((c) => kc.candidates[0].score - c.score <= 0.1 && (L.parseKey(c.key) || {}).root === last);
+    const keyName = opts.key || ((home || kc.candidates[0]) && (home || kc.candidates[0]).key) || '';
+    const k = L.parseKey(keyName);
+    if (!notes.length || !k) return { key: keyName, segments: [], keyCandidates: kc, reason: notes.length ? 'no key' : 'no notes' };
+    const mode = k.minor ? 'minor' : 'major', flats = L.prefersFlats(k.name);
+    const names = flats ? FLAT : SHARP;
+    const style = STYLES[opts.style] ? opts.style : 'simple';
+    const use = STYLES[style][mode].map((r) => DEG[mode].find((d) => d[0] === r));
+    const chords = use.map(([roman, deg, q]) => {
+      const root = (k.root + deg) % 12;
+      return { roman, root, pcs: [root].concat(QUAL[q][0].map((iv) => (root + iv) % 12)), name: names[root] + QUAL[q][1] };
+    });
+    const scale = (style === 'blues' ? BLUES_SCALE : SCALE)[mode].map((d) => (k.root + d) % 12);
+    // the grid: bars from the tempo (estimated unless given), the first note taken as a downbeat
+    const est = L.estimateTempo(notes);
+    const bpm = opts.bpm > 0 ? +opts.bpm : est.bpm;
+    const beats = (opts.beatsPerBar > 0 ? +opts.beatsPerBar : 4) / (opts.per === 'half' ? 2 : 1);
+    const t0 = notes[0].start, tEnd = Math.max.apply(null, notes.map((n) => n.end));
+    let len, start = t0;
+    if (bpm) {
+      const P = 60 / bpm;
+      len = beats * P;
+      if (opts.bpm > 0 && opts.origin != null) { // a known beat (sung to while recording): bars counted from it, so a pickup stays a pickup
+        const bar = (opts.beatsPerBar > 0 ? +opts.beatsPerBar : 4) * P;
+        start = opts.origin + Math.floor((t0 - opts.origin + 1e-6) / bar) * bar;
+      } else if (!(opts.bpm > 0) && est.phase != null) { const g = est.phase + Math.round((t0 - est.phase) / P) * P; start = Math.min(t0, g); }
+    } else len = 2;
+    const count = Math.max(1, Math.ceil((tEnd - start - 1e-6) / len));
+    const segs = [];
+    for (let i = 0; i < count; i++) segs.push({ start: +(start + i * len).toFixed(3), end: +(start + (i + 1) * len).toFixed(3) });
+    const local = segs.map((sg) => {
+      let tw = 0; const sc = chords.map(() => 0), inTone = chords.map(() => 0);
+      for (const n of notes) {
+        const ov = Math.min(n.end, sg.end) - Math.max(n.start, sg.start);
+        if (ov <= 0) continue;
+        const w = ov * (n.start >= sg.start && n.start < sg.start + len * 0.25 ? 1.3 : 1), pc = ((Math.round(n.midi) % 12) + 12) % 12;
+        tw += w;
+        chords.forEach((c, j) => {
+          const t = pc === c.root ? 1.15 : c.pcs.includes(pc) ? 1 : scale.includes(pc) ? -0.1 : -0.7;
+          sc[j] += w * t; if (c.pcs.includes(pc)) inTone[j] += w;
+        });
+      }
+      return { sc: sc.map((x) => (tw ? x / tw : 0)), fit: inTone.map((x) => (tw ? x / tw : null)) };
+    });
+    // the whole sequence at once (Viterbi): fit in each bar, how common each chord is, and the moves
+    const N = segs.length, C = chords.length, isHome = (c) => HOME.includes(c.roman);
+    const score = (i, j) => local[i].sc[j] + (PRIOR[chords[j].roman] || 0) + (i === 0 && isHome(chords[j]) ? 0.25 : 0) + (i === N - 1 ? (isHome(chords[j]) ? 0.35 : chords[j].roman === 'V' || chords[j].roman === 'V7' ? 0.1 : 0) : 0);
+    let best = chords.map((_, j) => score(0, j)); const back = [];
+    for (let i = 1; i < N; i++) {
+      const nb = [], bk = [];
+      for (let j = 0; j < C; j++) {
+        let m = -Infinity, arg = 0;
+        for (let a = 0; a < C; a++) { const mv = chords[a].roman + '>' + chords[j].roman, v = best[a] + (MOVE[mv] || 0) + (style === 'folk' ? FOLK_MOVE[mv] || 0 : 0); if (v > m) { m = v; arg = a; } }
+        nb.push(m + score(i, j)); bk.push(arg);
+      }
+      best = nb; back.push(bk);
+    }
+    const pick = new Array(N); pick[N - 1] = best.indexOf(Math.max.apply(null, best));
+    for (let i = N - 1; i > 0; i--) pick[i - 1] = back[i - 1][pick[i]];
+    const out = segs.map((sg, i) => {
+      const c = chords[pick[i]];
+      const alts = chords.map((x, j) => ({ x, v: local[i].sc[j] + (PRIOR[x.roman] || 0) })).filter((a) => a.x !== c).sort((a, b) => b.v - a.v).slice(0, 3).map((a) => a.x.name);
+      return Object.assign(sg, { chord: c.name, roman: c.roman, pcs: c.pcs, alts, fit: local[i].fit[pick[i]] == null ? null : +local[i].fit[pick[i]].toFixed(2) });
+    });
+    return { key: k.name, keyUncertain: !opts.key && kc.uncertain, keyByEnding: !opts.key && !!home && home !== kc.candidates[0], autoKey: ((home || kc.candidates[0]) || {}).key || '', keyCandidates: kc, mode, bpm, bpmUncertain: !(opts.bpm > 0) && (est.uncertain || !bpm), tempoReason: est.reason || '', beatsPerChord: beats, segments: out, chords: chords.map((c) => ({ name: c.name, roman: c.roman, pcs: c.pcs })) };
+  };
+  // A chord chart line for them: "| G | C | D | G |", or "| G C | D G |" with two chords a bar, four bars a line
+  L.chordChartText = function (segments, perBar) {
+    const per = perBar || 1, bars = [];
+    for (let i = 0; i < segments.length; i += per) bars.push(segments.slice(i, i + per).map((s) => s.chord).join(' '));
+    const lines = [];
+    for (let i = 0; i < bars.length; i += 4) lines.push('| ' + bars.slice(i, i + 4).join(' | ') + ' |');
+    return lines.join('\n');
+  };
+
+  /* ---------- sheet music (MusicXML) for a captured melody ---------- */
+  /* A captured melody as MusicXML, the file notation programs (MuseScore, Finale, Sibelius, Dorico)
+     open: one part, the key signature of the key, the tempo, bars of beatsPerBar quarter notes, the
+     rhythm rounded to the nearest sixteenth (notes crossing a bar line are tied, gaps become rests),
+     and chord symbols over the notes where given. opts: { title, bpm, beatsPerBar, key, chords:
+     [{ start, chord }] }. Returns { xml, measures, notes, rounding }. The pitches are exact; the
+     rhythm is only as steady as the singing, so the file says it is a rounded transcription. */
+  const XML_ESC = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const FIFTHS = { C: 0, G: 1, D: 2, A: 3, E: 4, B: 5, 'F#': 6, 'C#': 7, F: -1, Bb: -2, Eb: -3, Ab: -4, Db: -5, Gb: -6, Cb: -7 };
+  const KINDS = { '': 'major', M: 'major', maj: 'major', m: 'minor', min: 'minor', '-': 'minor', 7: 'dominant', maj7: 'major-seventh', M7: 'major-seventh', m7: 'minor-seventh', min7: 'minor-seventh',
+    dim: 'diminished', '°': 'diminished', dim7: 'diminished-seventh', m7b5: 'half-diminished', 'ø': 'half-diminished', aug: 'augmented', '+': 'augmented', sus4: 'suspended-fourth', sus: 'suspended-fourth', sus2: 'suspended-second',
+    6: 'major-sixth', m6: 'minor-sixth', 9: 'dominant-ninth', maj9: 'major-ninth', m9: 'minor-ninth', 5: 'power' };
+  const DUR = [[16, 'whole', 0], [12, 'half', 1], [8, 'half', 0], [6, 'quarter', 1], [4, 'quarter', 0], [3, 'eighth', 1], [2, 'eighth', 0], [1, '16th', 0]];
+  L.musicXML = function (notes, opts) {
+    opts = opts || {};
+    notes = (notes || []).filter((n) => Number.isFinite(n.midi) && n.end > n.start).slice().sort((a, b) => a.start - b.start);
+    const bpm = Math.max(30, Math.min(260, +opts.bpm || 100)), beats = Math.max(1, Math.min(12, +opts.beatsPerBar || 4)), D = 4; // divisions per quarter note
+    const P = 60 / bpm, step = P / D, perBar = beats * D;
+    // the first bar starts at the first note, or on the known beat's bar line before it (a pickup then starts with rests)
+    const t0 = !notes.length ? 0 : opts.origin != null ? opts.origin + Math.floor((notes[0].start - opts.origin + 1e-6) / (beats * P)) * beats * P : notes[0].start;
+    const k = L.parseKey(opts.key || '') || { root: 0, minor: false, name: 'C' };
+    const major = k.minor ? (k.root + 3) % 12 : k.root, majName = MAJOR_NAMES[major];
+    const fifths = FIFTHS[majName] != null ? FIFTHS[majName] : 0, flats = fifths < 0;
+    // onto the sixteenth grid: each note from its rounded start to its rounded end (at least one step, never past the next note)
+    const ev = [];
+    notes.forEach((n, i) => {
+      const s = Math.max(0, Math.round((n.start - t0) / step));
+      let e = Math.max(s + 1, Math.round((n.end - t0) / step));
+      if (ev.length && s < ev[ev.length - 1].e) return; // two notes rounded onto the same sixteenth: the first is kept
+      const nx = notes[i + 1]; if (nx) e = Math.min(e, Math.max(s + 1, Math.round((nx.start - t0) / step)));
+      ev.push({ s, e, midi: Math.round(n.midi) });
+    });
+    const chords = (opts.chords || []).map((c) => ({ at: Math.max(0, Math.round((c.start - t0) / step)), p: L.parseChord(c.chord), name: c.chord })).filter((c) => c.p);
+    const end = ev.length ? Math.ceil(ev[ev.length - 1].e / perBar) * perBar : perBar;
+    // the timeline in pieces that never cross a bar line: notes (tied across bars) and rests
+    const items = []; let t = 0;
+    const push = (from, to, midi) => { for (let a = from; a < to;) { const b = Math.min(to, (Math.floor(a / perBar) + 1) * perBar); items.push({ a, b, midi, tieStart: midi != null && b < to, tieStop: midi != null && a > from }); a = b; } };
+    for (const x of ev) { if (x.s > t) push(t, x.s, null); push(x.s, x.e, x.midi); t = x.e; }
+    if (t < end) push(t, end, null);
+    const spell = (m) => {
+      const pc = ((m % 12) + 12) % 12, oct = Math.floor(m / 12) - 1;
+      const name = (flats ? FLAT : SHARP)[pc];
+      return { step: name[0], alter: name.length > 1 ? (name[1] === 'b' ? -1 : 1) : 0, octave: name === 'Cb' ? oct + 1 : oct };
+    };
+    const noteXml = (it, len, first, last) => {
+      const d = DUR.find((x) => x[0] <= len), type = d[1], dot = d[2] ? '<dot/>' : '';
+      if (it.midi == null) return `<note><rest/><duration>${d[0]}</duration><type>${type}</type>${dot}</note>`;
+      const sp = spell(it.midi), ties = [];
+      if (it.tieStop || !first) ties.push('stop');
+      if (it.tieStart || !last) ties.push('start');
+      return `<note><pitch><step>${sp.step}</step>${sp.alter ? `<alter>${sp.alter}</alter>` : ''}<octave>${sp.octave}</octave></pitch><duration>${d[0]}</duration>` +
+        ties.map((x) => `<tie type="${x}"/>`).join('') + `<type>${type}</type>${dot}` + (ties.length ? `<notations>${ties.map((x) => `<tied type="${x}"/>`).join('')}</notations>` : '') + '</note>';
+    };
+    const harmony = (c) => {
+      const r = (flats ? FLAT : SHARP)[c.p.root], q = String(c.p.quality).replace(/[()]/g, ''), kind = KINDS[q] || (/^m(?!aj)/.test(q) ? 'minor' : 'major');
+      const bass = c.p.bass != null ? (flats ? FLAT : SHARP)[c.p.bass] : '';
+      return `<harmony><root><root-step>${r[0]}</root-step>${r.length > 1 ? `<root-alter>${r[1] === 'b' ? -1 : 1}</root-alter>` : ''}</root><kind text="${XML_ESC(q)}">${kind}</kind>` +
+        (bass ? `<bass><bass-step>${bass[0]}</bass-step>${bass.length > 1 ? `<bass-alter>${bass[1] === 'b' ? -1 : 1}</bass-alter>` : ''}</bass>` : '') + '</harmony>';
+    };
+    let body = '', bar = -1, noteCount = 0;
+    for (const it of items) {
+      const b = Math.floor(it.a / perBar);
+      if (b !== bar) {
+        if (bar >= 0) body += '</measure>';
+        bar = b;
+        body += `<measure number="${b + 1}">`;
+        if (b === 0) body += `<attributes><divisions>${D}</divisions><key><fifths>${fifths}</fifths><mode>${k.minor ? 'minor' : 'major'}</mode></key><time><beats>${beats}</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>` +
+          `<direction placement="above"><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>${bpm}</per-minute></metronome></direction-type><sound tempo="${bpm}"/></direction>`;
+      }
+      // chord symbols that fall within this piece go before it
+      for (const c of chords) if (c.at >= it.a && c.at < it.b && !c.done) { body += harmony(c); c.done = true; }
+      // split the length into note values that exist (with ties between them)
+      let len = it.b - it.a; const parts = [];
+      while (len > 0) { const d = DUR.find((x) => x[0] <= len); parts.push(d[0]); len -= d[0]; }
+      parts.forEach((pl, j) => { body += noteXml(it, pl, j === 0, j === parts.length - 1); if (it.midi != null && j === 0 && !it.tieStop) noteCount++; });
+    }
+    body += '</measure>';
+    const title = XML_ESC(opts.title || 'Song idea');
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 4.0 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">\n` +
+      `<score-partwise version="4.0"><work><work-title>${title}</work-title></work><identification><encoding><software>Song Catcher</software></encoding>` +
+      `<miscellaneous><miscellaneous-field name="note">Transcribed from a recording by Song Catcher: pitches as corrected; rhythm rounded to sixteenth notes at ${bpm} BPM.</miscellaneous-field></miscellaneous></identification>` +
+      `<part-list><score-part id="P1"><part-name>Melody</part-name></score-part></part-list><part id="P1">${body}</part></score-partwise>\n`;
+    return { xml, measures: bar + 1, notes: noteCount, bpm, beats };
+  };
+
   /* Which harmonica fits a song key in a given position (1st: straight harp; 2nd: cross harp,
      usual for blues; 3rd: often for minor keys). Returns the harmonica key. */
   const POS_SHIFT = { 1: 0, 2: 5, 3: 10, 4: 3, 5: 8, 12: 7 };

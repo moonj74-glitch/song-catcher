@@ -27,10 +27,16 @@
       const d = $('#modal');
       let done = false;
       const onCancel = (e) => { e.preventDefault(); finish(null); };
-      // Enter (iPhone "return") in a text box submits the dialog's form: treat it as the main button,
-      // never as a silent close that leaves the action half done.
+      // Enter (iPhone "return") in a text box submits the dialog's form (with several boxes too, thanks to
+      // the invisible submit button in the page): treat it as the main button, never as a silent close
+      // that leaves the action half done.
       const main = (buttons || []).find((x) => x.primary);
-      const onSubmit = (e) => { e.preventDefault(); if (main) finish(typeof main.value === 'function' ? main.value() : main.value); };
+      const onSubmit = (e) => {
+        e.preventDefault();
+        const a = document.activeElement, typing = a && ((a.tagName === 'INPUT' && /^(text|search|email|url|tel|number|password|date)$/.test(a.type)));
+        if (e.submitter && e.submitter.classList.contains('md-enter') && !typing) return; // Return on a checkbox or a button is not "save"
+        if (main) finish(typeof main.value === 'function' ? main.value() : main.value);
+      };
       const native = typeof d.showModal === 'function';
       const finish = (v) => {
         if (done) return;
@@ -56,7 +62,7 @@
 
   /* ================= chart layout (provisional) ================= */
   // Until Jason approves a layout, this one is provisional and says so where it can be changed.
-  const DEFAULT_LAYOUT = { font: 'sans', size: 20, chordScale: 0.9, lineHeight: 1.35, margin: 16, chordColor: 'accent', sectionStyle: 'bold', showChords: true, approved: false };
+  const DEFAULT_LAYOUT = { font: 'sans', size: 20, chordScale: 0.9, lineHeight: 1.35, margin: 16, chordColor: 'accent', sectionStyle: 'bold', showChords: true, shapes: false, approved: false };
   let layout = Object.assign({}, DEFAULT_LAYOUT);
   async function loadLayout() {
     try { const s = await C.store.get('settings', 'chartLayout'); layout = Object.assign({}, DEFAULT_LAYOUT, s && s.value); } catch (e) {}
@@ -89,13 +95,40 @@
       if (line.type === 'pre') { box.appendChild(el('pre', { class: 'ch-pre' }, line.text)); continue; }
       if (line.type !== 'lyric') continue;
       any = true;
-      if (!line.chords.length || !showChords) { box.appendChild(el('div', { class: 'ch-line' }, line.text || ' ')); continue; }
-      const row = el('div', { class: 'ch-line has-chords' });
+      const syl = o.syllables && /[a-z]/i.test(line.text) ? L.lineSyllables(line.text) : 0;
+      const count = () => (syl ? el('span', { class: 'ch-syl', title: `About ${syl} syllable${syl === 1 ? '' : 's'}` }, String(syl)) : '');
+      if (!line.chords.length || !showChords) { box.appendChild(el('div', { class: 'ch-line' + (syl ? ' counted' : '') }, line.text || ' ', count())); continue; }
+      const row = el('div', { class: 'ch-line has-chords' + (syl ? ' counted' : '') });
       for (const c of L.chunks(line, o.shift || 0, o.flats)) row.appendChild(el('span', { class: 'ch-chunk' }, el('span', { class: 'ch-chord' }, c.chord || ' '), el('span', { class: 'ch-lyric' }, c.text || ' ')));
+      if (syl) row.appendChild(count());
       box.appendChild(row);
     }
     if (!any && o.empty) box.appendChild(el('p', { class: 'muted' }, o.empty));
     return p;
+  }
+
+  /* Chord diagrams for a chart: the shapes played (with a capo, frets count from the capo) in the
+     arrangement's tuning. Standard tuning uses the usual open and barre shapes; other tunings get
+     one worked-out way to play each chord. A song tuned a half step down uses standard shapes. */
+  function renderShapes(box, text, a) {
+    box.innerHTML = '';
+    a = a || L.newArrangement();
+    const v = L.arrangementView(a), shift = v.shiftForShapes, flats = L.prefersFlats(v.shapesKey);
+    const written = L.chartChords(text || '', 0, flats);
+    if (!written.length) { box.hidden = true; return; }
+    box.hidden = false;
+    if (a.tuning === 'custom') { box.appendChild(el('p', { class: 'muted small' }, 'Chord shapes are not drawn for a custom tuning.')); return; }
+    const t = a.tuning === 'halfDown' || !L.TUNINGS[a.tuning] ? L.TUNINGS.standard : L.TUNINGS[a.tuning];
+    box.appendChild(el('p', { class: 'muted small shapes-note' }, a.tuning === 'halfDown' ? `Standard chord shapes (the guitar is tuned a half step down)${v.capo ? `, capo ${v.capo}: frets count from the capo` : ''}.`
+      : `Chord shapes in ${a.tuning === 'standard' ? 'standard tuning' : t.label}${v.capo ? `, capo ${v.capo}: frets count from the capo` : ''}${a.tuning !== 'standard' ? '. Worked out for this tuning: one way to play each chord' : ''}.`));
+    const row = el('div', { class: 'shapes-row' });
+    for (const c of written) {
+      const name = L.transposeChord(c, shift, flats), sh = L.chordShape(name, t.strings);
+      const fig = el('figure', { class: 'shape' }, el('figcaption', {}, el('b', {}, name), v.capo ? el('small', {}, 'sounds ' + L.transposeChord(name, v.capo, L.prefersFlats(v.sounding))) : ''));
+      if (sh) fig.insertAdjacentHTML('beforeend', L.chordDiagram(sh)); else fig.appendChild(el('span', { class: 'muted small' }, 'no shape found'));
+      row.appendChild(fig);
+    }
+    box.appendChild(row);
   }
 
   /* ================= status words ================= */
@@ -127,7 +160,7 @@
       const who = s.authorship === 'cover' ? (s.artist || (s.songwriters[0] && s.songwriters[0].name) || 'cover') : (s.songwriters.map((w) => w.name).join(', ') || L.AUTHORSHIP[s.authorship]);
       const st = songStatus(s);
       const meta = [L.AUTHORSHIP[s.authorship], who !== L.AUTHORSHIP[s.authorship] ? who : '', a && a.key ? 'key ' + a.key + (a.capo ? ', capo ' + a.capo : '') : '', L.READINESS[s.readiness], s.durationSec ? L.fmtDuration(s.durationSec) : '', where && where !== 'title' ? 'found in ' + where : ''].filter(Boolean).join(' · ');
-      list.appendChild(el('li', {}, el('button', { class: 'open', 'data-song': s.id, onclick: () => openSong(s.id) },
+      list.appendChild(el('li', { class: 'ready-' + s.readiness }, el('button', { class: 'open', 'data-song': s.id, 'data-initial': (String(s.title).trim()[0] || '♪').toUpperCase(), onclick: () => openSong(s.id) },
         el('span', { class: 't' }, s.title), el('span', { class: 'm' }, meta, el('span', { class: 'badge' + (st.ok ? ' ok' : '') }, st.short)))));
     }
     if (results.length > 500) list.appendChild(el('li', { class: 'muted small' }, `…and ${results.length - 500} more. Search to narrow the list.`));
@@ -148,6 +181,7 @@
   // a recording added from Capture, a "Copy checked" mark).
   let current = null, dirty = false, saveTimer = null, previewTimer = null, lastSongId = null, taps = [];
   async function openSong(id) {
+    if (practice) closePractice(); // the practice player belongs to the song it was opened from
     if (current) await saveSong();
     const s = await songsStore.get(id);
     if (!s) { C.notice('That song could not be found.'); return; }
@@ -203,8 +237,9 @@
     if (!current) return;
     const a = performArr(current);
     const v = L.arrangementView(a);
-    renderChart($('#wPreview'), current.draft, { size: 15, shift: 0, empty: 'The preview of your lyrics and chords appears here.' });
+    renderChart($('#wPreview'), current.draft, { size: 15, shift: 0, syllables: $('#wSyl').checked, empty: 'The preview of your lyrics and chords appears here.' });
     $('#wPreview').dataset.capo = v.capo ? `Capo ${v.capo}` : '';
+    renderShapes($('#wShapes'), current.draft, a);
   }
   const performArr = (s) => s.arrangements.find((a) => a.id === s.performArrangementId) || s.arrangements[0];
   const addHistory = (kind, text) => current.history.push({ id: L.newId('h'), at: Date.now(), kind, text });
@@ -370,17 +405,78 @@
     }
     box.appendChild(ul);
   }
-  let player = null;
+  /* The practice player: a song's recording with a position bar, 5-second steps, a slower or
+     faster speed that keeps the pitch, and a loop between two points (A and B). One player at a
+     time; it stops for a scratch take and when Write is left. */
+  let player = null, practice = null, playGen = 0;
   async function playIdea(id) {
-    const au = await C.store.get('audio', id);
+    const gen = ++playGen; // a quicker second tap wins; this one stands down after its reads
+    const au = await C.store.get('audio', id), idea = au && await C.store.get('ideas', id);
+    if (gen !== playGen) return;
     if (!au) { C.notice('That recording is missing from this device.'); return; }
+    const keep = practice && practice.id === id ? practice : null;
     if (player) { player.pause(); URL.revokeObjectURL(player.src); }
     C.audioSession('playback');
     player = new Audio(URL.createObjectURL(new Blob([au.buf], { type: au.mime || 'audio/wav' })));
+    player.preservesPitch = true; player.mozPreservesPitch = true; player.webkitPreservesPitch = true;
+    practice = { id, title: idea ? idea.title : 'Recording', a: keep ? keep.a : null, b: keep ? keep.b : null, speed: keep ? keep.speed : 1 };
+    player.playbackRate = practice.speed;
+    renderPractice();
     player.play().catch((e) => C.notice('This browser could not play the recording (' + C.errName(e) + ').'));
   }
   const stopPlayer = () => { if (player) { player.pause(); } };
+  const pfmt = (t) => C.fmtClock(Math.max(0, t || 0));
+  function renderPractice() {
+    const box = $('#wPractice');
+    if (!practice || !player) { box.hidden = true; box.innerHTML = ''; return; }
+    box.hidden = false; box.innerHTML = '';
+    const p = player, st = practice;
+    const toggle = el('button', { class: 'primary pp-play', onclick: () => { if (p.paused) { C.audioSession('playback'); p.play().catch(() => {}); } else p.pause(); } }, 'Pause');
+    const time = el('span', { class: 'pp-time mono' }, '0:00 / 0:00');
+    const bar = el('input', { type: 'range', min: 0, max: 1, step: 0.01, value: 0, class: 'pp-bar', 'aria-label': 'Position in the recording', oninput: (e) => { p.currentTime = +e.target.value; draw(); } });
+    const loopBand = el('span', { class: 'pp-band' });
+    const loopInfo = el('span', { class: 'muted small pp-loopinfo' });
+    const speed = el('select', { 'aria-label': 'Speed', onchange: (e) => { st.speed = +e.target.value; p.playbackRate = st.speed; draw(); } });
+    for (const v of [0.5, 0.6, 0.7, 0.75, 0.8, 0.9, 1, 1.1, 1.25]) speed.appendChild(el('option', { value: String(v) }, Math.round(v * 100) + '%'));
+    speed.value = String(st.speed);
+    const draw = () => {
+      const d = isFinite(p.duration) ? p.duration : 0;
+      bar.max = String(d || 1); if (document.activeElement !== bar) bar.value = String(p.currentTime || 0);
+      time.textContent = `${pfmt(p.currentTime)} / ${pfmt(d)}`;
+      toggle.textContent = p.paused ? '▶ Play' : '❚❚ Pause';
+      const on = st.a != null && st.b != null;
+      loopBand.hidden = !on || !d;
+      if (on && d) { loopBand.style.left = (st.a / d * 100) + '%'; loopBand.style.width = ((st.b - st.a) / d * 100) + '%'; }
+      loopInfo.textContent = on ? `Looping ${pfmt(st.a)}–${pfmt(st.b)}` : st.a != null ? `A set at ${pfmt(st.a)}: now set B` : 'No loop';
+      box.dataset.loop = on ? `${st.a.toFixed(2)}-${st.b.toFixed(2)}` : '';
+    };
+    const tick = () => {
+      if (practice !== st || player !== p) return;
+      if (st.a != null && st.b != null && p.currentTime >= st.b - 0.02) p.currentTime = st.a; // round and round the loop
+      draw();
+      if (!p.paused) st.raf = requestAnimationFrame(tick);
+    };
+    p.onplay = () => { cancelAnimationFrame(st.raf); st.raf = requestAnimationFrame(tick); draw(); };
+    p.onpause = draw; p.onloadedmetadata = draw; p.ontimeupdate = () => { if (p.paused) draw(); };
+    p.onended = () => { if (st.a != null && st.b != null) { p.currentTime = st.a; p.play().catch(() => {}); } else draw(); };
+    const step = (s) => { p.currentTime = Math.max(0, Math.min((p.duration || 0), p.currentTime + s)); draw(); };
+    const setA = () => { st.a = p.currentTime; if (st.b != null && st.b <= st.a + 0.2) st.b = null; draw(); };
+    const setB = () => { const t = p.currentTime; if (st.a == null || t <= st.a + 0.2) { st.a = Math.max(0, t - 5); } st.b = Math.max(t, st.a + 0.2); p.currentTime = st.a; draw(); };
+    const logIt = () => {
+      addHistory('practice', `Practised with “${st.title}”${st.speed !== 1 ? ` at ${Math.round(st.speed * 100)}% speed` : ''}${st.a != null && st.b != null ? `, looping ${pfmt(st.a)}–${pfmt(st.b)}` : ''}`);
+      changed(); renderHistory(); C.notice('Practice logged in this song’s history.');
+    };
+    box.append(
+      el('div', { class: 'row-between wrap' }, el('strong', {}, 'Practice: ' + st.title), el('button', { class: 'link', onclick: () => { stopPlayer(); practice = null; renderPractice(); } }, 'Close')),
+      el('div', { class: 'pp-barwrap' }, el('div', { class: 'pp-track' }, loopBand), bar),
+      el('div', { class: 'buttons pp-controls' }, toggle, el('button', { onclick: () => step(-5), 'aria-label': 'Back 5 seconds' }, '−5 s'), el('button', { onclick: () => step(5), 'aria-label': 'Forward 5 seconds' }, '+5 s'), time),
+      el('div', { class: 'buttons pp-controls' }, el('label', { class: 'inline' }, 'Speed', speed), el('button', { onclick: setA }, 'Set A'), el('button', { onclick: setB }, 'Set B'),
+        el('button', { onclick: () => { st.a = null; st.b = null; draw(); } }, 'Clear loop'), loopInfo),
+      el('p', { class: 'muted small' }, 'Slower speeds keep the pitch, for learning a part; Set A and Set B loop the stretch between them. ', el('button', { class: 'link', onclick: logIt }, 'Log this practice')));
+    draw();
+  }
   async function openIdeaFromSong(id) { stopPlayer(); await saveSong(); await C.openIdea(id); }
+  function closePractice() { stopPlayer(); if (player) URL.revokeObjectURL(player.src); player = null; practice = null; renderPractice(); }
   async function linkIdea(id) {
     if (!current.recordingIds.includes(id)) { current.recordingIds.push(id); const i = await C.store.get('ideas', id); addHistory('recording', `Attached recording “${i ? i.title : id}”`); }
     changed(); await renderRecordings(); renderHistory();
@@ -448,13 +544,16 @@
     viewUrl = URL.createObjectURL(new Blob([f.buf], { type: L.previewType(f) }));
     let body;
     if (kind === 'image') body = el('img', { src: viewUrl, alt: f.name, class: 'att-image' });
-    else if (kind === 'pdf') body = el('div', {}, el('iframe', { src: viewUrl, title: f.name, class: 'att-pdf', sandbox:'' }), el('p', { class: 'muted small' }, 'If this browser cannot preview the PDF, download it or use Share or Save to Files.'));
+    else if (kind === 'pdf') body = el('div', {}, el('iframe', { src: viewUrl, title: f.name, class: 'att-pdf', sandbox:'' }), el('p', { class: 'muted small' }, 'If the PDF does not show here, or only its first page shows (as on iPhone), use Open' + (C.shareAction(new Blob(), 'x.pdf') ? ' or “Share or Save to Files” to read it in Files or Books.' : ' or Download.')));
     else if (kind === 'text') body = el('pre', { class: 'raw' }, new TextDecoder().decode(f.buf));
     else body = el('p', {}, 'Song Catcher keeps this attachment unchanged. Download it to open it in an appropriate application.');
     // Open and Share run inside the tap itself: phones refuse new windows and the share sheet otherwise.
     const blob = new Blob([f.buf], { type: L.previewType(f) });
     const share = C.shareAction(blob, f.name);
-    const r = await modal(f.name, body, [{ label: 'Download', value: 'download' }]
+    // Open (a new tab) only for a real PDF or picture, checked by its first bytes and typed as exactly that (since the
+    // security review a file is never opened as anything that could run scripts).
+    const r = await modal(f.name, body, (kind === 'pdf' || kind === 'image' ? [{ label: 'Open', value: () => { window.open(viewUrl, '_blank'); return 'open'; } }] : [])
+      .concat([{ label: 'Download', value: 'download' }])
       .concat(share ? [{ label: share.label, value: () => { share.fn(); return 'share'; } }] : [])
       .concat([{ label: 'Close', value: null, primary: true }]));
     if (r === 'download') C.download(blob, f.name);
@@ -539,6 +638,7 @@
     const area = $('#printArea'); area.innerHTML = '';
     for (const pg of pages) {
       const page = el('section', { class: 'print-page' }, el('h1', {}, pg.title), pg.setup ? el('p', { class: 'print-setup' }, pg.setup) : '');
+      if (layout.shapes && pg.text) { const sb = el('div', { class: 'shapes print-shapes' }); renderShapes(sb, pg.text, pg.arrangement); page.appendChild(sb); }
       const box = el('div', { class: 'chart print-chart' });
       renderChart(box, pg.text, { size: 14, shift: pg.shift || 0, flats: pg.flats });
       page.appendChild(box); area.appendChild(page);
@@ -569,13 +669,15 @@
         field('Margins', sel('margin', [['8', 'Narrow'], ['16', 'Normal'], ['32', 'Wide']])),
         field('Chord colour', sel('chordColor', [['accent', 'Green'], ['ink', 'Same as words'], ['rec', 'Red']])),
         field('Section labels', sel('sectionStyle', [['bold', 'Bold'], ['italic', 'Italic'], ['boxed', 'Boxed']])),
-        field('Chords', sel('showChords', [['true', 'Show chords'], ['false', 'Words only']]))),
+        field('Chords', sel('showChords', [['true', 'Show chords'], ['false', 'Words only']])),
+        field('Chord shapes on printed charts', sel('shapes', [['false', 'Not printed'], ['true', 'Printed under the title']]))),
       el('label', { class: 'inline' }, el('input', { type: 'checkbox', checked: l.approved, onchange: (e) => { l.approved = e.target.checked; } }), 'Jason has approved this layout'),
       prev);
     draw();
     const ok = await modal('Chart layout', body, [{ label: 'Save layout', value: true, primary: true }, { label: 'Cancel', value: false }]);
     if (!ok) return;
     l.showChords = l.showChords === true || l.showChords === 'true';
+    l.shapes = l.shapes === true || l.shapes === 'true';
     layout = l;
     await C.store.put('settings', { key: 'chartLayout', value: l });
     if (current) renderPreview();
@@ -716,14 +818,23 @@
     for (const s of all.slice(0, 300)) body.appendChild(el('button', { type: 'button', class: 'pick-item', onclick: () => closeModal(s.id) }, s.title));
     const chosen = await modal('Add this recording to a song', body, [{ label: 'Cancel', value: null }]);
     if (!chosen) return;
-    const s = (current && current.id === chosen && !dirty) ? current : await songsStore.get(chosen);
-    if (!s.recordingIds.includes(idea.id)) {
+    await editStoredSong(chosen, (s) => {
+      if (s.recordingIds.includes(idea.id)) return false;
       s.recordingIds.push(idea.id);
       s.history.push({ id: L.newId('h'), at: Date.now(), kind: 'recording', text: `Attached recording “${idea.title}”` });
-      s.updatedAt = Date.now();
-      await songsStore.put(s);
-    }
+    });
     renderIdeaSong(idea);
+  }
+  /* A change made to a song from another screen: always to the stored song (Write's copy may be older
+     than what other screens have stored since), and Write's copy follows: replaced by the stored one
+     when it has no unsaved changes, otherwise given the same change so its next save keeps it. */
+  async function editStoredSong(id, change) {
+    const s = await songsStore.get(id);
+    if (!s || change(s) === false) return s;
+    s.updatedAt = Date.now();
+    await songsStore.put(s);
+    if (current && current.id === id) { if (dirty) change(current); else current = L.normalizeSong(JSON.parse(JSON.stringify(s))); }
+    return s;
   }
 
   /* ================= wiring ================= */
@@ -733,6 +844,9 @@
     $('#songSearch').oninput = () => { clearTimeout(searchTimer); searchTimer = setTimeout(renderSongList, 150); };
     $('#fltAuthor').onchange = renderSongList; $('#fltReady').onchange = renderSongList;
     $('#wTitle').oninput = (e) => { current.title = e.target.value.trim() || 'Untitled song'; changed(); };
+    // syllable counts in the preview (a writing aid; never on stage or in print), remembered on this device
+    $('#wSyl').onchange = async () => { renderPreview(); try { await C.store.put('settings', { key: 'syllables', value: $('#wSyl').checked }); } catch (e) {} };
+    C.onReady.push(async () => { try { const st = await C.store.get('settings', 'syllables'); $('#wSyl').checked = !!(st && st.value); } catch (e) {} if (current) renderPreview(); });
     $('#wDraft').oninput = (e) => { current.draft = e.target.value; current.draftUpdatedAt = Date.now(); changed(); clearTimeout(previewTimer); previewTimer = setTimeout(() => { renderPreview(); renderVersions(); }, 200); };
     $('#wSpare').oninput = (e) => { current.spare = e.target.value; changed(); };
     $('#wPrivate').oninput = (e) => { current.privateNotes = e.target.value; changed(); };
@@ -767,7 +881,7 @@
       }
       await C.exportSongCopy(current.id, { omitPrivate });
       const s = await songsStore.get(current.id); current.exportRequestedAt = s.exportRequestedAt; current.exportRequestedKey = s.exportRequestedKey; renderStatus(); };
-    $('#wPrint').onclick = () => { const a = performArr(current); const v = L.arrangementView(a); doPrint([{ title: current.title, text: current.draft, setup: setupLine(current, a), shift: v.shiftForShapes, flats: L.prefersFlats(v.shapesKey) }]); };
+    $('#wPrint').onclick = () => { const a = performArr(current); const v = L.arrangementView(a); doPrint([{ title: current.title, text: current.draft, setup: setupLine(current, a), shift: v.shiftForShapes, flats: L.prefersFlats(v.shapesKey), arrangement: a }]); };
     $('#wPerform').onclick = async () => { await saveSong(); if (C.tabs.stageSong) C.tabs.stageSong(current.id); };
   });
   C.tabs.songs = showSongs;
@@ -790,5 +904,33 @@
   C.onShow.push((v, why) => { if (why === 'checked' && v === 'write' && current) songsStore.get(current.id).then((s) => { if (s) { current.verifiedAt = s.verifiedAt; current.verifiedKey = s.verifiedKey; renderStatus(); } }); });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && current) saveSong(); });
 
-  C.lib = { renderChart, applyLayout, loadLayout, get layout() { return layout; }, modal, el, openSong, setupLine, doPrint, performArr, songStatus, fileKind, saveSong, pruneFiles, get current() { return current; } };
+  /* Chords suggested on the Capture screen go into the spare lines of a song this idea belongs to
+     (never into the draft: the writer decides what to use). */
+  async function addChordsToSong(idea, text) {
+    const linked = (await songsStore.all()).filter((s) => s.recordingIds.includes(idea.id)).sort((a, b) => a.title.localeCompare(b.title));
+    if (!linked.length) { C.notice('This idea is not part of a song yet. Use “Make it a song” or “Add to a song…” above, then add the chords.'); return false; }
+    let id = linked[0].id;
+    if (linked.length > 1) {
+      const body = el('div', { class: 'pick' });
+      for (const s of linked) body.appendChild(el('button', { type: 'button', class: 'pick-item', onclick: () => closeModal(s.id) }, s.title));
+      id = await modal('Add the chords to which song?', body, [{ label: 'Cancel', value: null }]);
+      if (!id) return false;
+    }
+    const s = await editStoredSong(id, (x) => {
+      x.spare = (x.spare && x.spare.trim() ? x.spare.replace(/\s+$/, '') + '\n\n' : '') + text;
+      x.history.push({ id: L.newId('h'), at: Date.now(), kind: 'note', text: `Chord suggestions from the captured idea “${idea.title}” added to the spare lines` });
+    });
+    if (!s) { C.notice('That song could not be found.'); return false; }
+    C.notice(`Added to the spare lines of “${s.title}” (under Spare lines and alternate verses in Write). Nothing in its lyrics was changed.`, false, [{ label: 'Open it', fn: () => C.navigate('write', s.id) }]);
+    return true;
+  }
+  // Choose one of the other captured ideas (newest first); null when cancelled
+  async function pickIdea(title, exceptId) {
+    const ideas = (await C.store.all('ideas')).filter((i) => i.id !== exceptId).sort((a, b) => b.createdAt - a.createdAt);
+    if (!ideas.length) { await modal(title, 'There are no other captured ideas on this device.', [{ label: 'OK', value: null }]); return null; }
+    const body = el('div', { class: 'pick' });
+    for (const i of ideas.slice(0, 200)) body.appendChild(el('button', { type: 'button', class: 'pick-item', 'data-idea': i.id, onclick: () => closeModal(i.id) }, `${i.title} · ${C.fmtDate(i.createdAt)} · ${C.fmtClock(i.duration)}`));
+    return modal(title, body, [{ label: 'Cancel', value: null }]);
+  }
+  C.lib = { pickIdea, addChordsToSong, renderShapes, renderChart, applyLayout, loadLayout, get layout() { return layout; }, modal, el, openSong, setupLine, doPrint, performArr, songStatus, fileKind, saveSong, pruneFiles, get current() { return current; } };
 })();

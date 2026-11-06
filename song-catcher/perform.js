@@ -15,7 +15,8 @@
   const songsById = async () => Object.fromEntries((await C.store.all('songs')).map((s) => [s.id, L.normalizeSong(s)]));
 
   /* ================= setlists ================= */
-  let set = null, setTimer = null;
+  let set = null, setTimer = null, stageShapes = false;
+  C.onReady.push(async () => { try { const st = await C.store.get('settings', 'stageShapes'); stageShapes = !!(st && st.value); } catch (e) {} });
   async function showPerform() {
     C.show('perform');
     await renderSetlists();
@@ -171,7 +172,7 @@
       const arr = snap ? snap.arrangement : s && (s.arrangements.find((a) => a.id === it.arrangementId) || C.lib.performArr(s));
       const text = snap ? snap.text : s ? (L.performanceVersion(s) || { text: s.draft }).text : '';
       const v = L.arrangementView(arr || L.newArrangement());
-      pages.push({ title: snap ? snap.title : s ? s.title : 'Missing song', text, setup: s ? C.lib.setupLine(s, arr) : '', shift: v.shiftForShapes, flats: L.prefersFlats(v.shapesKey) });
+      pages.push({ title: snap ? snap.title : s ? s.title : 'Missing song', text, setup: s ? C.lib.setupLine(s, arr) : '', shift: v.shiftForShapes, flats: L.prefersFlats(v.shapesKey), arrangement: arr });
     }
     C.lib.doPrint(pages);
   }
@@ -236,6 +237,7 @@
     const it = perf.items[perf.index];
     urls.forEach((u) => URL.revokeObjectURL(u)); urls = [];
     $('#stPos').textContent = perf.items.length > 1 ? `${perf.index + 1} / ${perf.items.length}` : '';
+    $('#stProgress').hidden = perf.items.length < 2; $('#stProgress span').style.width = ((perf.index + 1) / perf.items.length * 100).toFixed(1) + '%'; // how far through the set
     $('#stSong').textContent = it.title;
     const v = L.arrangementView(it.arrangement || L.newArrangement());
     const setup = [it.arrangement && it.arrangement.key ? `Key ${it.arrangement.key}` : '', v.capo ? `Capo ${v.capo}${it.arrangement.key ? ` (${v.shapesKey} shapes)` : ''}` : 'No capo',
@@ -244,6 +246,8 @@
     stageNotes(it, resumed);
     const box = $('#stChart');
     C.lib.renderChart(box, it.text, { size: perf.size, shift: v.shiftForShapes, flats: L.prefersFlats(v.shapesKey), empty: it.attachmentIds.length ? '' : 'No lyrics or chords for this song.' });
+    if (stageShapes && it.text) { const sb = el('div', { class: 'shapes stage-shapes' }); C.lib.renderShapes(sb, it.text, it.arrangement); box.prepend(sb); }
+    $('#stShapes').classList.toggle('on', stageShapes); $('#stShapes').setAttribute('aria-pressed', String(stageShapes));
     for (const id of it.attachmentIds) {
       const f = await C.store.get('files', id);
       if (gen !== renderGen) return;
@@ -258,7 +262,9 @@
         box.appendChild(el('div', { class: 'stage-pdf' },
           el('iframe', { src:u, title:f.name, sandbox:'', class:'att-pdf' }),
           el('div', { class: 'stage-pdf-tools' },
-            el('button', { class: 'stage-btn', onclick: () => C.download(new Blob([f.buf],{type:'application/pdf'}),f.name) }, 'Download ' + f.name),
+            // full screen: the PDF stored on this device (checked to be a PDF by its first bytes), typed as a PDF
+            el('button', { class: 'stage-btn', onclick: () => window.open(u, '_blank') }, 'Open ' + f.name + ' full screen'),
+            share ? '' : el('button', { class: 'stage-btn', onclick: () => C.download(new Blob([f.buf],{type:'application/pdf'}),f.name) }, 'Download ' + f.name),
             share ? el('button', { class: 'stage-btn', onclick: share.fn }, 'Open in Files or Books') : '')));
       }
       else if (kind === 'text') box.appendChild(el('pre', { class: 'ch-pre' }, new TextDecoder().decode(f.buf)));
@@ -451,7 +457,7 @@
     const note = $('#tNote'), cents = $('#tCents'), hint = $('#tHint'), needle = $('#tNeedle'), disp = $('#tDisplay');
     disp.classList.toggle('in-tune', !!(s && s.inTune));
     if (!s) {
-      note.textContent = '–'; cents.textContent = ''; needle.style.left = '50%'; needle.classList.add('idle');
+      note.textContent = '–'; cents.textContent = ''; needle.style.transform = 'rotate(0deg)'; needle.classList.add('idle');
       hint.textContent = listening || tun.on ? 'Play one string.' : 'Tap Start and play one string.';
       return;
     }
@@ -459,7 +465,8 @@
     note.textContent = s.name; note.appendChild(el('sub', {}, String(s.octave)));
     const c = Math.round(s.cents);
     cents.textContent = (c > 0 ? '+' : c < 0 ? '−' : '±') + Math.abs(c) + ' cents';
-    needle.style.left = (50 + Math.max(-50, Math.min(50, s.cents)) / 50 * 50) + '%';
+    needle.style.transform = `rotate(${(Math.max(-50, Math.min(50, s.cents)) * 1.2).toFixed(1)}deg)`; // ±50 cents across the arc
+    needle.classList.toggle('in', !!s.inTune);
     hint.textContent = s.inTune ? 'In tune' : Math.abs(s.cents) > 150 && tun.target != null ? (s.cents > 0 ? 'Much too high: tune down (or is it another string?)' : 'Much too low: tune up (or is it another string?)') : s.direction === 'tune up' ? 'Too low: tune up' : 'Too high: tune down';
     if (s.faint) hint.textContent += ' · sound is fading, pluck again';
     if (s.octaveFolded) hint.textContent += ' · heard an octave away; the cents are still right';
@@ -476,20 +483,33 @@
     C.audioSession('playback');
     const c = C.ctx(); c.resume().catch(() => {});
     met.on = true; met.beat = 0; met.next = c.currentTime + 0.1;
-    const beats = +$('#mBeats').value;
+    const beats = +$('#mBeats').value, sub = Math.max(1, +$('#mSub').value || 1);
+    // a light for each beat of the bar (the accented one stands out), lit as its click sounds
+    const lights = $('#mLights'); lights.innerHTML = '';
+    for (let i = 0; i < (beats || 1); i++) lights.appendChild(el('span', { class: 'met-light' + (beats && i === 0 ? ' accent' : '') }));
+    met.tick = 0;
+    const run = met.run = (met.run || 0) + 1; // lights still pending from an earlier run stay out
     met.timer = setInterval(() => {
       while (met.next < c.currentTime + 0.12) {
-        const accent = beats && met.beat % beats === 0;
+        const onBeat = met.tick % sub === 0, accent = onBeat && beats && met.beat % beats === 0;
         const o = c.createOscillator(), g = c.createGain();
-        o.frequency.value = accent ? 1600 : 1000;
-        g.gain.setValueAtTime(0.0001, met.next); g.gain.exponentialRampToValueAtTime(accent ? 0.5 : 0.3, met.next + 0.002); g.gain.exponentialRampToValueAtTime(0.0001, met.next + 0.05);
+        o.frequency.value = accent ? 1600 : onBeat ? 1000 : 760;
+        const peak = accent ? 0.5 : onBeat ? 0.3 : 0.12;
+        g.gain.setValueAtTime(0.0001, met.next); g.gain.exponentialRampToValueAtTime(peak, met.next + 0.002); g.gain.exponentialRampToValueAtTime(0.0001, met.next + 0.05);
         o.connect(g); g.connect(c.destination); o.start(met.next); o.stop(met.next + 0.06);
-        met.next += 60 / bpm; met.beat++;
+        if (onBeat) {
+          const n = beats ? met.beat % beats : 0, wait = Math.max(0, (met.next - c.currentTime) * 1000);
+          setTimeout(() => { if (!met.on || met.run !== run) return; lights.querySelectorAll('.met-light').forEach((x, k) => x.classList.toggle('lit', k === n)); }, wait);
+          met.beat++;
+        }
+        met.next += 60 / bpm / sub; met.tick++;
       }
     }, 25);
-    $('#mInfo').textContent = `${bpm} beats per minute.`;
+    $('#mInfo').textContent = `${bpm} beats per minute${sub > 1 ? (sub === 2 ? ', with eighth notes' : ', with triplets') : ''} · ${tempoWord(bpm)}.`;
   }
-  function stopMetronome() { clearInterval(met.timer); met.timer = 0; met.on = false; }
+  // the usual Italian name for a tempo, as printed on sheet music
+  const tempoWord = (b) => (b < 60 ? 'largo (slow)' : b < 76 ? 'adagio (slow)' : b < 108 ? 'andante to moderato (walking pace)' : b < 120 ? 'moderato' : b < 156 ? 'allegro (lively)' : 'presto (fast)');
+  function stopMetronome() { clearInterval(met.timer); met.timer = 0; met.on = false; document.querySelectorAll('#mLights .met-light').forEach((x) => x.classList.remove('lit')); }
 
   /* ================= wiring ================= */
   C.onWire.push(() => {
@@ -511,6 +531,16 @@
     $('#stSmaller').onclick = () => setSize(-2);
     $('#stScroll').onclick = toggleScroll;
     $('#stChart').addEventListener('pointerdown', () => { if (scrollRaf) stopScroll(); }); // touching the words pauses scrolling
+    // chord diagrams on stage: shown or not, remembered on this device
+    $('#stShapes').onclick = async () => {
+      stageShapes = !stageShapes;
+      try { await C.store.put('settings', { key: 'stageShapes', value: stageShapes }); } catch (e) {}
+      if (!perf) return;
+      const box = $('#stChart'), before = box.scrollTop, strip = box.querySelector('.stage-shapes'), was = strip ? strip.offsetHeight : 0;
+      await renderStage(); // the same song, redrawn: the place in it is kept
+      const now = box.querySelector('.stage-shapes');
+      box.scrollTop = Math.max(0, before + (now ? now.offsetHeight : 0) - was);
+    };
     $('#stFind').onclick = () => { const b = $('#stFindBox'); b.hidden = !b.hidden; if (!b.hidden) { $('#stFindInput').focus(); renderFind(); } };
     $('#stFindInput').oninput = renderFind;
     document.addEventListener('keydown', (e) => {
