@@ -45,6 +45,7 @@ const server = http.createServer((q, r) => {
   ok(!(await p.$eval('#welcome', (x) => x.hidden)), '"Show the welcome guide again" under Tips brings it back');
   await p.click('#welcomeDone');
   await p.click('#nav [data-tab="songs"]'); await p.waitForFunction(() => SCCore.view === 'songs');
+  await p.waitForFunction(() => !document.querySelector('#songEmpty').hidden, null, { timeout: 5000 }).catch(() => {}); // drawn just after the screen opens
   ok(await p.$eval('#songEmpty', (x) => !x.hidden && !!x.querySelector('.empty-art svg')), 'An empty song list shows a picture and how to begin');
   await p.click('#nav [data-tab="perform"]'); await p.waitForFunction(() => SCCore.view === 'perform');
   await p.waitForFunction(() => !document.querySelector('#setEmpty').hidden, null, { timeout: 5000 }).catch(() => {}); // the list is drawn just after the screen opens

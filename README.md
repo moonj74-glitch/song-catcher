@@ -4,7 +4,7 @@ Hum it. See it. Play it. Keep it.
 
 Sing, hum or whistle a melody into your phone or computer, or import a voice memo. Song Catcher finds the notes, lets you fix them, and shows where to play them on guitar. It also keeps your songs together: lyrics and chords, versions, arrangements (key, capo, tuning, harmonica), recordings, attachments and history; setlists frozen for a show; a full-screen performance mode; and a guitar tuner. Everything runs in your browser, and your recordings and lyrics stay on your device.
 
-**Version:** 0.9.3 (release candidate: capture, song library, performance mode and tuner; not yet tested on a real iPhone)
+**Version:** 0.9.4 (release candidate: capture, song library, performance mode and tuner; not yet tested on a real iPhone)
 
 ## Put it online (Netlify)
 
@@ -17,6 +17,13 @@ To try it on a PC without Netlify, open `song-catcher/index.html` in Chrome or E
 ## For Claude Code
 
 Read `CLAUDE.md` first. It has the current status, the rules the code must keep, how to run the tests, and how to deliver a new version.
+
+## Changes in v0.9.4
+
+- **Keep part works on any recording made in Song Catcher, however long.** The part is cut straight from the recording's own bytes, sample for sample, instead of being decoded and rebuilt; so a take too long to analyse on a phone can now be split into shorter ideas. (Imported voice memos are still decoded, as before.)
+- **Clearer limits.** The message for a recording too long to analyse now gives the real limit (about 20 minutes mono, 10 stereo) and points to Keep part; adding an attachment names the real 128 MB limit (it said 64 MB).
+- **Phones:** "Guitar plays" gets the full width on the guitar card, so "Automatic (as sung)" is no longer cut off.
+- **Tests:** the memory test for large backups now measures memory still in use. Measured that way, backing up, checking and restoring a 59 MB library never holds more than about 2 MB at once; the earlier failure measured memory the browser had not yet tidied up.
 
 ## Changes in v0.9.3
 

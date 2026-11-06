@@ -292,7 +292,9 @@ const showNote = (page, i) => page.evaluate((i) => {
   const peak = async (fn) => {
     await p.evaluate(() => window.gc && window.gc());
     let top = 0, on = true;
-    const loop = (async () => { while (on) { const m = await cdp.send('Performance.getMetrics'); top = Math.max(top, m.metrics.find((x) => x.name === 'JSHeapUsedSize').value); await new Promise((r) => setTimeout(r, 25)); } })();
+    // memory still in use at each moment (collected first, so short-lived pieces already let go of do not count;
+    // without this the peak depends on when the browser happens to tidy up: 24 MB on one machine, 55 MB on another)
+    const loop = (async () => { while (on) { await p.evaluate(() => window.gc && window.gc()).catch(() => {}); const m = await cdp.send('Performance.getMetrics'); top = Math.max(top, m.metrics.find((x) => x.name === 'JSHeapUsedSize').value); await new Promise((r) => setTimeout(r, 25)); } })();
     await fn(); on = false; await loop;
     return top / 1048576;
   };

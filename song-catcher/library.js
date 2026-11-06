@@ -524,7 +524,7 @@
     box.appendChild(ul);
   }
   async function addFile(file) {
-    if(file.size>L.LIMITS.binaryBytes) { C.notice('Attachments must be under 64 MB. Your original file is unchanged.',true); return; }
+    if(file.size>L.LIMITS.binaryBytes) { C.notice('Attachments must be under 128 MB. Your original file is unchanged.',true); return; }
     let buf;
     try { buf = await file.arrayBuffer(); } catch (e) { C.notice('That file could not be read (' + C.errName(e) + ').', true); return; }
     const rec = { id: L.newId('file'), songId: current.id, name: file.name, mime: file.type || '', size: buf.byteLength, crc: SC.crc32(new Uint8Array(buf)), buf, addedAt: Date.now(), role: 'attachment' };

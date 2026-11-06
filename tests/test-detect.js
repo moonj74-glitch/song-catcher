@@ -152,6 +152,20 @@ async function check(label, x, expect, extra) {
       `E D C D E E: easiest ${at(edc, 'easy')}, one position ${at(edc, 'position')}, no open strings ${at(edc, 'closed')}; a G major scale in one position is the 7th-position shape`);
   }
 
+  {
+    // (v0.9.4) "Keep part" cuts a WAV straight from its bytes: exact samples, mono or stereo, any length
+    const sr = 44100, x = new Float32Array(sr * 4); for (let i = 0; i < x.length; i++) x[i] = 0.4 * Math.sin(i / 7) * (i % 1000 < 500 ? 1 : -1);
+    const w = SC.encodeWav(SC.floatToInt16(x), sr), a16 = new Int16Array(w, 44), s1 = SC.wavSlice(w, 1.25, 3.5), b16 = new Int16Array(s1.buf, 44);
+    const st = new ArrayBuffer(44 + 8 * 1000), sv = new DataView(st), put = (o, t) => { for (let i = 0; i < 4; i++) sv.setUint8(o + i, t.charCodeAt(i)); };
+    put(0, 'RIFF'); sv.setUint32(4, 36 + 8 * 1000, true); put(8, 'WAVE'); put(12, 'fmt '); sv.setUint32(16, 16, true); sv.setUint16(20, 1, true); sv.setUint16(22, 2, true);
+    sv.setUint32(24, 8000, true); sv.setUint32(28, 32000, true); sv.setUint16(32, 4, true); sv.setUint16(34, 16, true); put(36, 'data'); sv.setUint32(40, 4000, true);
+    for (let i = 0; i < 2000; i++) sv.setInt16(44 + i * 2, i, true);
+    const s2 = SC.wavSlice(st, 0.03125, 0.0625), s2v = new Int16Array(s2.buf, 44);
+    ok(SC.wavInfo(w).duration === 4 && s1.frames === Math.round(2.25 * sr) && b16.every((v, i) => v === a16[Math.round(1.25 * sr) + i]) && SC.wavInfo(s1.buf).duration === s1.frames / sr &&
+      SC.wavInfo(st).channels === 2 && s2.frames === 250 && s2v[0] === 500 && s2v[499] === 999 && SC.wavSlice(w, 3.9, 9).frames === Math.round(0.1 * sr) &&
+      SC.wavInfo(new Uint8Array(64).buffer) === null && SC.wavSlice(new Uint8Array([82, 73, 70, 70]).buffer, 0, 1) === null,
+      'Keep part cuts a WAV from its own bytes: the same samples, mono and stereo, stopping at the end; other files are left to the decoder');
+  }
   console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
   process.exit(fails ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(2); });

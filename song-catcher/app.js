@@ -1,7 +1,7 @@
 /* Song Catcher — Stage 1 prototype app. No build step, no dependencies. */
 (() => {
   'use strict';
-  const VERSION = '0.9.3';
+  const VERSION = '0.9.4';
   const $ = (s) => document.querySelector(s);
   /* What the other parts of the app (library.js, perform.js) can use and hook into. */
   const core = {
@@ -1458,7 +1458,7 @@
     } catch (e) {
       if (!current()) return;
       idea.analysisError = e && e.message === 'missing' ? 'missing' : e && /limit|supported analysis/.test(e.message) ? 'limit' : 'decode';
-      if(idea.analysisError==='limit') notice('This recording is too large for note analysis on this device. The original and saved notes are kept. Use a shorter recording (under 64 MB and 30 minutes).',true);
+      if(idea.analysisError==='limit') notice('This recording is too long for note analysis on this device: about 20 minutes of a mono recording (10 of a stereo file) is the most it can analyse. The recording and any notes are kept. “Keep part as a new idea” can make a shorter stretch of it to analyse.',true);
       if (!idea.notes.length) idea.analyzedAt = 0; // notes already found are kept and still count as analysed
     }
     pr.hidden = true;
@@ -2443,12 +2443,23 @@
     if (!(B - A >= 0.3)) { notice('Choose a part at least a third of a second long (the “to” time after the “from” time). Nothing was made.'); return; }
     if (!(await recordingOk(a, 'no part was made. It is unchanged.'))) return;
     let d;
-    try { d = await decodeAudio(a.id); } catch (e) { notice('This recording could not be read on this device (' + errName(e) + '), so no part was made. It is unchanged.', true); return; }
-    B = Math.min(B, d.duration); // (a decoder can give a little less sound than was measured when the idea was made)
-    if (!(B - A >= 0.3)) { notice('That part is past the end of the recording as it plays on this device. Nothing was made.'); return; }
-    const sr = d.sr, i0 = Math.round(A * sr), i1 = Math.min(d.mono.length, Math.round(B * sr));
-    const pcm = d.mono.slice(i0, i1), len = pcm.length / sr;
-    const wav = SC.encodeWav(SC.floatToInt16(pcm), sr), crc = SC.crc32(new Uint8Array(wav));
+    // A plain WAV (every recording made in Song Catcher) is cut straight from its bytes: exact, and possible even for
+    // a recording too long to decode on this device. Other files (an imported voice memo) are decoded first.
+    const stored = await store.get('audio', a.id), wi = stored && SC.wavInfo(stored.buf);
+    let wav, len;
+    if (wi) {
+      B = Math.min(B, wi.duration);
+      if (!(B - A >= 0.3)) { notice('That part is past the end of the recording. Nothing was made.'); return; }
+      const sl = SC.wavSlice(stored.buf, A, B); wav = sl.buf; len = sl.frames / sl.sr;
+    } else {
+      try { d = await decodeAudio(a.id); } catch (e) { notice('This recording could not be read on this device (' + (e && e.message === 'audio-limit' ? 'it is too long to decode here' : errName(e)) + '), so no part was made. It is unchanged.', true); return; }
+      B = Math.min(B, d.duration); // (a decoder can give a little less sound than was measured when the idea was made)
+      if (!(B - A >= 0.3)) { notice('That part is past the end of the recording as it plays on this device. Nothing was made.'); return; }
+      const sr = d.sr, i0 = Math.round(A * sr), i1 = Math.min(d.mono.length, Math.round(B * sr));
+      const pcm = d.mono.slice(i0, i1); len = pcm.length / sr;
+      wav = SC.encodeWav(SC.floatToInt16(pcm), sr);
+    }
+    const crc = SC.crc32(new Uint8Array(wav));
     const cut = (x) => +Math.min(len, Math.max(0, x - A)).toFixed(3);
     const notes = [];
     const keepClear = []; // where a corrected note left out of the part had protected time inside it

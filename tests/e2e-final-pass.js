@@ -225,6 +225,7 @@ const errorsOk = (p, where) => ok(p.errors.length === 0, `No script errors (${wh
   await p.waitForFunction(() => document.querySelector('#stSong').textContent.startsWith('Xtra'));
   await p.reload();
   await p.waitForFunction(() => window.SCCore && SCCore.view === 'stage', null, { timeout: 15000 });
+  await p.waitForFunction(() => document.querySelector('#stSong').textContent.trim() !== '', null, { timeout: 5000 }).catch(() => {}); // the song is drawn just after the stage opens
   const back = await p.evaluate(() => ({ titles: SCPerform.perf.items.map((x) => x.title.split(' ')[0]), song: document.querySelector('#stSong').textContent }));
   ok(JSON.stringify(back.titles) === JSON.stringify(live.titles) && /^Xtra/.test(back.song), `After reopening, songs added with Find are back in their places and the stage is on the same song (${back.titles.join(', ')}; on ${back.song})`);
   // three page-turner presses in a row, the screen locking and coming back, then reopening at once

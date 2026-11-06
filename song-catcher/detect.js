@@ -866,6 +866,39 @@
     new Int16Array(buf, 44).set(int16);
     return buf;
   };
+  /* A plain PCM WAV file (what Song Catcher records): its format and where its samples are, or null
+     for anything else (compressed or unusual files are decoded by the browser instead). */
+  SC.wavInfo = function (buf) {
+    if (!buf || buf.byteLength < 44) return null;
+    const v = new DataView(buf), tag = (o) => String.fromCharCode(v.getUint8(o), v.getUint8(o + 1), v.getUint8(o + 2), v.getUint8(o + 3));
+    if (tag(0) !== 'RIFF' || tag(8) !== 'WAVE') return null;
+    let fmt = null;
+    for (let o = 12; o + 8 <= buf.byteLength;) {
+      const id = tag(o), size = v.getUint32(o + 4, true), body = o + 8;
+      if (id === 'fmt ' && size >= 16 && body + 16 <= buf.byteLength) fmt = { format: v.getUint16(body, true), channels: v.getUint16(body + 2, true), sr: v.getUint32(body + 4, true), bits: v.getUint16(body + 14, true) };
+      if (id === 'data') {
+        if (!fmt || fmt.format !== 1 || fmt.bits !== 16 || fmt.channels < 1 || fmt.channels > 2 || fmt.sr < 8000 || fmt.sr > 192000) return null;
+        const bytes = Math.min(size, buf.byteLength - body), frame = 2 * fmt.channels, frames = Math.floor(bytes / frame);
+        return { channels: fmt.channels, sr: fmt.sr, offset: body, frames, duration: frames / fmt.sr };
+      }
+      o = body + size + (size & 1);
+    }
+    return null;
+  };
+  /* The samples from `from` to `to` seconds of such a WAV, as a new WAV, copied byte for byte (no decoding,
+     so it works for recordings too long to decode on a phone). Returns { buf, frames, sr } or null. */
+  SC.wavSlice = function (buf, from, to) {
+    const w = SC.wavInfo(buf);
+    if (!w) return null;
+    const i0 = Math.max(0, Math.min(w.frames, Math.round(from * w.sr))), i1 = Math.max(i0, Math.min(w.frames, Math.round(to * w.sr)));
+    const frame = 2 * w.channels, n = (i1 - i0) * frame, out = new ArrayBuffer(44 + n), v = new DataView(out);
+    const put = (o, s) => { for (let i = 0; i < 4; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+    put(0, 'RIFF'); v.setUint32(4, 36 + n, true); put(8, 'WAVE'); put(12, 'fmt '); v.setUint32(16, 16, true);
+    v.setUint16(20, 1, true); v.setUint16(22, w.channels, true); v.setUint32(24, w.sr, true); v.setUint32(28, w.sr * frame, true);
+    v.setUint16(32, frame, true); v.setUint16(34, 16, true); put(36, 'data'); v.setUint32(40, n, true);
+    new Uint8Array(out, 44).set(new Uint8Array(buf, w.offset + i0 * frame, n));
+    return { buf: out, frames: i1 - i0, sr: w.sr };
+  };
   SC.floatToInt16 = function (f) {
     const o = new Int16Array(f.length);
     for (let i = 0; i < f.length; i++) { const s = Math.max(-1, Math.min(1, f[i])); o[i] = s < 0 ? s * 0x8000 : s * 0x7fff; }
