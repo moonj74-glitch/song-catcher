@@ -115,29 +115,57 @@
 
   /* ================= audio context ================= */
   let actx = null;
+  let workletReady = null; // the recorder's AudioWorklet module, loaded once per audio engine
+  function makeCtx() {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    const c = new AC();
+    // Phones can pause audio for a moment (for example when the microphone switches on).
+    // Try to carry on; stop only if audio does not come back within 1.5 seconds.
+    c.onstatechange = () => {
+      if (!Rec.active) return;
+      if (c.state === 'running') {
+        if (Rec.interruptTimer) { clearTimeout(Rec.interruptTimer); Rec.interruptTimer = null; Rec.gaps = (Rec.gaps || 0) + 1; }
+        return;
+      }
+      c.resume().catch(() => {});
+      if (!Rec.interruptTimer) {
+        Rec.interruptTimer = setTimeout(() => {
+          Rec.interruptTimer = null;
+          if (Rec.active && c.state !== 'running') stopRecording('interrupted');
+        }, 1500);
+      }
+    };
+    return c;
+  }
   function ctx() {
-    if (!actx) {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      actx = new AC();
-      // Phones can pause audio for a moment (for example when the microphone switches on).
-      // Try to carry on; stop only if audio does not come back within 1.5 seconds.
-      actx.onstatechange = () => {
-        if (!Rec.active) return;
-        if (actx.state === 'running') {
-          if (Rec.interruptTimer) { clearTimeout(Rec.interruptTimer); Rec.interruptTimer = null; Rec.gaps = (Rec.gaps || 0) + 1; }
-          return;
-        }
-        actx.resume().catch(() => {});
-        if (!Rec.interruptTimer) {
-          Rec.interruptTimer = setTimeout(() => {
-            Rec.interruptTimer = null;
-            if (Rec.active && actx.state !== 'running') stopRecording('interrupted');
-          }, 1500);
-        }
-      };
-    }
+    if (!actx) actx = makeCtx();
     if (actx.state === 'suspended' && !Rec.active) actx.resume().catch(() => {});
     return actx;
+  }
+  /* A suspended engine that will not wake up again is a silent-microphone trap (seen on iPhone
+     after the first take): rebuild the engine, closing the old one first so the device's audio
+     hardware is really let go. The recorder's worklet module is registered again on the new engine. */
+  async function freshRunningCtx() {
+    let c = ctx();
+    try { await c.resume(); } catch (e) {}
+    if (c.state !== 'running') {
+      try { await c.close(); } catch (e) {}
+      actx = makeCtx();
+      workletReady = null;
+      c = actx;
+      try { await c.resume(); } catch (e) {}
+    }
+    return c;
+  }
+  /* The recorder's worklet module is registered ONCE per audio engine. Registering the same
+     processor name again throws on Safari (and would silently fall back to the unreliable
+     ScriptProcessor there), so the load is cached and every take only creates a fresh node. */
+  function ensureWorklet(c) {
+    if (!workletReady || workletReady.ctx !== c) {
+      const url = URL.createObjectURL(new Blob([WORKLET], { type: 'application/javascript' }));
+      workletReady = { ctx: c, p: c.audioWorklet.addModule(url).then(() => URL.revokeObjectURL(url), (e) => { URL.revokeObjectURL(url); throw e; }) };
+    }
+    return workletReady.p;
   }
   /* Tells iPhone Safari what the audio is for (where supported): 'play-and-record' while
      recording, 'playback' for listening, so playback uses the speaker, not the earpiece. */
@@ -166,16 +194,24 @@
       }
     } catch (e) {}
     askPersistence();
-    let stream;
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
-    } catch (e) {
+    // iPhone Safari sometimes needs a moment (or a second try) after the previous take released the
+    // microphone; a permission refusal is not retried, because asking again cannot help.
+    let stream = null, gumErr = null;
+    for (let attempt = 0; attempt < 3 && !stream; attempt++) {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+      } catch (e) {
+        gumErr = e;
+        if (e && (e.name === 'NotAllowedError' || e.name === 'SecurityError')) break;
+        if (attempt < 2) await new Promise((r) => setTimeout(r, 400));
+      }
+    }
+    if (!stream) {
       audioSession('playback');
-      notice('Song Catcher could not use the microphone (' + (e && e.name ? e.name : 'permission was not given') + '). Check the microphone permission for this site, or record in your phone’s voice memo app and use “Import a recording.”', true);
+      notice('Song Catcher could not use the microphone (' + (gumErr && gumErr.name ? gumErr.name : 'permission was not given') + '). Check the microphone permission for this site, or record in your phone’s voice memo app and use “Import a recording.”', true);
       return;
     }
-    const c = ctx();
-    try { await c.resume(); } catch (e) {}
+    const c = await freshRunningCtx();
     const startedAt = Date.now();
     const session = uid('rec');
     // Prove this device can save before recording anything. If it cannot, release the microphone at once.
@@ -188,7 +224,7 @@
     }
     Object.assign(Rec, {
       active: true, stream, startedAt, sr: c.sampleRate, session, parts: [], partLen: 0, idx: 0,
-      captured: 0, saved: 0, held: [], memory: [], failed: false, failError: '',
+      captured: 0, saved: 0, held: [], memory: [], failed: false, failError: '', peak: 0, workletFailed: '',
       zeroRun: 0, lastData: performance.now(), writing: Promise.resolve(), level: 0, src: null, node: null, sink: null, wake: null,
       gaps: 0, interruptTimer: null, tail: new Float32Array(4096), trace: [], live: 0, beat: recBeat(), firstAt: null, beatRaf: 0, samplesIn: 0,
     });
@@ -198,11 +234,11 @@
       let node;
       try {
         if (!c.audioWorklet) throw new Error('no worklet');
-        const url = URL.createObjectURL(new Blob([WORKLET], { type: 'application/javascript' }));
-        await c.audioWorklet.addModule(url);
+        await ensureWorklet(c); // loaded once per audio engine; re-registering the name throws on Safari
         node = new AudioWorkletNode(c, 'sc-rec');
         node.port.onmessage = (e) => onRecData(e.data);
       } catch (e) {
+        Rec.workletFailed = errName(e); // only when the worklet is genuinely unavailable: ScriptProcessor is unreliable on iPhone
         node = c.createScriptProcessor(4096, 1, 1);
         node.onaudioprocess = (e) => onRecData(new Float32Array(e.inputBuffer.getChannelData(0)));
       }
@@ -219,14 +255,28 @@
     const stopBtn = $('#btnStop'); stopBtn.disabled = false; stopBtn.textContent = 'Stop and save';
     Rec.timer = setInterval(() => {
       if (!Rec.active) return;
+      const now = performance.now();
       $('#recTime').textContent = fmtClock((Date.now() - startedAt) / 1000);
+      $('#recCaptured').textContent = fmtClock(Rec.samplesIn / Rec.sr) + ' of sound captured · ' + fmtClock(Rec.saved / Rec.sr) + ' saved on this device';
       $('#recLevel').style.width = Math.min(100, Rec.level * 400) + '%';
-      if (performance.now() - Rec.lastData > 2500 || Rec.zeroRun > Rec.sr * 3) stopRecording('nodata');
+      // A genuine capture failure (no audio callbacks at all, or the microphone track ended) stops the
+      // take with a message. Mere silence — callbacks flow but every sample is zero — is only warned
+      // about: a rest, quiet singing or a musical pause is not a microphone failure and must not end
+      // the take; the finished take is checked for real sound when it is saved.
+      const noDataFor = now - Rec.lastData;
+      showRecWarn(noDataFor > 1200
+        ? 'No sound is arriving from the microphone. Check the microphone permission for this site — if you keep singing, this take may come out empty.'
+        : Rec.zeroRun > Rec.sr
+          ? 'Only silence is arriving so far. If you are singing, check the microphone; a rest is fine and the take continues.'
+          : '');
+      if (noDataFor > 2500) stopRecording('nodata');
       else if (Rec.stream.getAudioTracks().some((t) => t.readyState === 'ended')) stopRecording('mic');
     }, 200);
     Rec.live = setInterval(livePitch, 100);
     window.addEventListener('beforeunload', warnUnload);
     show('rec');
+    showRecWarn('');
+    $('#recCaptured').textContent = '0:00 of sound captured · 0:00 saved on this device';
     showRecBeat();
   }
   /* A beat to sing to: lights only, never a sound, so nothing of it reaches the microphone. Beat 1 is
@@ -293,6 +343,15 @@
     const last = Rec.trace[Rec.trace.length - 1];
     if (last && last.midi != null) { g.fillStyle = css('--rec'); g.beginPath(); g.arc(x(last.t), y(last.midi), 5, 0, Math.PI * 2); g.fill(); }
   }
+  /* The warning line on the recording screen: up the moment capture looks dead, cleared again when
+     sound arrives; the big light turns from red to the warning colour while it is up. */
+  function showRecWarn(msg) {
+    const w = $('#recWarn');
+    if (w.textContent !== msg) w.textContent = msg;
+    w.hidden = !msg;
+    const box = $('.rec-box');
+    if (box) box.classList.toggle('warn', !!msg);
+  }
   function warnUnload(e) { if (Rec.active) { e.preventDefault(); e.returnValue = ''; } }
 
   function onRecData(f) {
@@ -309,9 +368,11 @@
     const fa = Rec.lastData - (Rec.samplesIn / Rec.sr) * 1000;
     if (Rec.firstAt == null || fa - Rec.firstAt > 120) Rec.firstAt = fa;
     Rec.parts.push(f); Rec.partLen += f.length;
-    let s = 0, z = true; for (let i = 0; i < f.length; i += 4) { s += f[i] * f[i]; if (f[i] !== 0) z = false; }
+    let s = 0, z = true, pk = 0;
+    for (let i = 0; i < f.length; i++) { const a = f[i]; s += a * a; if (a !== 0) { z = false; const aa = a < 0 ? -a : a; if (aa > pk) pk = aa; } }
     Rec.zeroRun = z ? (Rec.zeroRun || 0) + f.length : 0;
-    Rec.level = Rec.level * 0.7 + Math.sqrt(s / (f.length / 4)) * 0.3;
+    if (pk > Rec.peak) Rec.peak = pk; // loudest sample so far, to tell a real take from pure digital silence at the end
+    Rec.level = Rec.level * 0.7 + Math.sqrt(s / f.length) * 0.3;
     try { // the last moment of sound, for the live pitch line (only a picture; nothing is saved from it)
       const t = Rec.tail, n = t.length;
       if (f.length >= n) t.set(f.subarray(f.length - n)); else { t.copyWithin(0, f.length); t.set(f, n - f.length); }
@@ -364,14 +425,18 @@
     const stopBtn = $('#btnStop'); stopBtn.disabled = true; stopBtn.textContent = 'Saving…';
     clearInterval(Rec.timer); clearInterval(Rec.live); cancelAnimationFrame(Rec.beatRaf);
     window.removeEventListener('beforeunload', warnUnload);
-    // Release the microphone first, whatever else happens.
+    // Release the microphone first, whatever else happens. The old capture node's handlers are
+    // cleared too, so a stale node can never feed samples into a later take.
+    try { if (Rec.node && Rec.node.port) Rec.node.port.onmessage = null; } catch (e) {}
+    try { if (Rec.node) Rec.node.onaudioprocess = null; } catch (e) {}
     try { if (Rec.src) Rec.src.disconnect(); } catch (e) {}
     try { if (Rec.node) Rec.node.disconnect(); } catch (e) {}
     try { if (Rec.sink) Rec.sink.disconnect(); } catch (e) {}
-    try { Rec.stream.getTracks().forEach((t) => t.stop()); } catch (e) {}
+    try { Rec.stream.getTracks().forEach((t) => { t.onended = null; t.stop(); }); } catch (e) {}
     try { if (Rec.wake) Rec.wake.release(); } catch (e) {}
     if (Rec.interruptTimer) { clearTimeout(Rec.interruptTimer); Rec.interruptTimer = null; }
     audioSession('playback');
+    showRecWarn('');
     try { flushRec(); await Rec.writing; } catch (e) {}
     // One more try for pieces the device refused during recording.
     if (Rec.held.length) {
@@ -382,8 +447,21 @@
       Rec.held = still;
     }
     const sr = Rec.sr, capturedSecs = Rec.captured / sr, savedSecs = Rec.saved / sr;
+    // Pure digital silence only: quiet singing and rests still leave a noise floor, so a non-zero
+    // peak is what tells a real take apart from a microphone that sent nothing.
+    const silentTake = Rec.captured > 0 && Rec.peak === 0;
     let idea = null, finalErr = null;
-    try { idea = await finalizeSession(session, Rec.held); } catch (e) { finalErr = e; }
+    try {
+      idea = await finalizeSession(session, Rec.held);
+      // A take is never reported as saved before the stored recording has been read back and matches.
+      if (idea) {
+        const back = await storedAudio(idea.id, idea.audioCrc, idea.audioSize);
+        if (back.state !== 'ok') {
+          try { await txn(['ideas', 'audio'], (t) => { t.objectStore('ideas').delete(idea.id); t.objectStore('audio').delete(idea.id); }); } catch (x) {}
+          idea = null; finalErr = new Error('the saved recording did not match when read back');
+        }
+      }
+    } catch (e) { finalErr = e; }
     const why = {
       interrupted: 'The recording stopped because the device paused audio (a call, the screen locking, or another app using the microphone).',
       mic: 'The recording stopped because the microphone was disconnected or turned off.',
@@ -395,7 +473,8 @@
     if (idea) {
       Rec.memory = []; Rec.held = [];
       const gapNote = Rec.gaps ? ` The recording was briefly interrupted ${Rec.gaps === 1 ? 'once' : Rec.gaps + ' times'} and carried on, so a moment of sound may be missing there.` : '';
-      if (why) notice(`${why} All ${fmtClock(idea.duration)} that was captured is saved on this device.${gapNote}`, true);
+      if (silentTake) notice(`${why ? why + ' ' : ''}All ${fmtClock(idea.duration)} that was captured is saved on this device and verified after saving — but it is only silence: no sound reached the microphone. If you were singing, check the microphone permission for this site, or record in the voice memo app and import it.${gapNote}`, true);
+      else if (why) notice(`${why} All ${fmtClock(idea.duration)} that was captured is saved on this device.${gapNote}`, true);
       else if (gapNote) notice(gapNote.trim(), true);
       for (const f of core.onRecorded) { try { await f(idea); } catch (e) { console.error(e); } } // e.g. a scratch take for a song
       await openIdea(idea.id, true);

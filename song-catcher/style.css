@@ -122,6 +122,8 @@ select { max-width: 100%; }
 @media (prefers-reduced-motion: reduce) { .rec-light { animation: none; } }
 .rec-label { color: var(--rec); font-weight: 800; letter-spacing: .18em; }
 .rec-time { font-size: 3rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.rec-warn { color: var(--rec); font-weight: 700; max-width: 480px; margin: 6px auto; }
+.rec-box.warn .rec-light { background: var(--checked); box-shadow: 0 0 0 6px color-mix(in srgb, var(--checked) 35%, transparent); }
 .meter { height: 12px; max-width: 360px; margin: 8px auto; background: var(--line); border-radius: 6px; overflow: hidden; }
 .meter div { height: 100%; width: 0; background: var(--accent); transition: width .08s; }
 .rec-note { font-size: 2.6rem; font-weight: 800; color: var(--rec); margin-top: 10px; min-height: 1.2em; font-variant-numeric: tabular-nums; }
