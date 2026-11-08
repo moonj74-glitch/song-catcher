@@ -80,7 +80,7 @@ Done = built and covered by automated tests (not yet tried on a real device). Pa
 ```bash
 npm ci                           # Playwright, for the browser tests only
 npx playwright install chromium --only-shell # the pinned test browser
-npm test                         # everything, using the cross-platform Node runner (ports 8765, 8767, 8768, 8770, 8773–8782)
+npm test                         # everything, using the cross-platform Node runner (ports 8765, 8767, 8768, 8770, 8773–8783)
 npm run test:unit                # unit tests only, no browser needed
 ```
 

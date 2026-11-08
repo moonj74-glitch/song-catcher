@@ -2112,13 +2112,33 @@
       }
       return best;
     };
-    // One finger at a time: a second finger (a pinch) cancels a drag and puts the note back.
+    // One finger edits; two fingers pinch to zoom (a second finger cancels any drag and puts the note back),
+    // keeping the moment between the fingers where it is on the screen.
+    const fingers = new Map(); let pinch = null, pinchRaf = 0;
+    const pinchDist = () => { const [a, b] = [...fingers.values()]; return Math.max(10, Math.hypot(a.x - b.x, a.y - b.y)); };
+    const pinchMid = () => { const [a, b] = [...fingers.values()]; return (a.x + b.x) / 2; };
+    const applyZoom = (z, clientX, t) => {
+      const zi = $('#zoom'), lo = +zi.min || 40, hi = +zi.max || 400;
+      z = Math.round(Math.max(lo, Math.min(hi, z)));
+      if (z === zoom()) return;
+      cur.idea.view.zoom = z; zi.value = String(z);
+      renderAll();
+      sc.scrollLeft = Math.max(0, t * z - (clientX - sc.getBoundingClientRect().left));
+    };
     const cancelDrag = () => {
       if (drag && drag.moved && drag.mode !== 'pan') { Object.assign(drag.n, drag.orig); cur.undo.pop(); sortNotes(); renderAll(); }
       drag = null;
     };
     cv.addEventListener('pointerdown', (e) => {
-      if (drag && drag.id !== e.pointerId) { cancelDrag(); return; }
+      fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (fingers.size === 2 && e.pointerType === 'touch') {
+        cancelDrag();
+        const mid = pinchMid();
+        pinch = { d0: pinchDist(), z0: zoom(), t: Math.max(0, (mid - $('#rollSpace').getBoundingClientRect().left) / zoom()) };
+        try { cv.setPointerCapture(e.pointerId); } catch (x) {}
+        return;
+      }
+      if (fingers.size > 1) { if (drag && drag.id !== e.pointerId) cancelDrag(); return; }
       const p = pos(e);
       const t = Math.max(0, p.x / zoom());
       const h = hit(p);
@@ -2137,6 +2157,11 @@
       }
     });
     cv.addEventListener('pointermove', (e) => {
+      if (fingers.has(e.pointerId)) fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (pinch) {
+        if (fingers.size === 2 && !pinchRaf) pinchRaf = requestAnimationFrame(() => { pinchRaf = 0; if (pinch && fingers.size === 2) applyZoom(pinch.z0 * pinchDist() / pinch.d0, pinchMid(), pinch.t); });
+        return;
+      }
       if (drag && drag.id !== e.pointerId) return;
       const p = pos(e);
       if (!drag) {
@@ -2171,6 +2196,8 @@
       drawRoll(); renderNoteBar();
     });
     const end = (e) => {
+      if (e) fingers.delete(e.pointerId);
+      if (pinch) { if (!fingers.size) { pinch = null; changed(); } return; } // the zoom is kept with the idea, like the slider's
       if (drag && e && drag.id !== e.pointerId) return;
       if (drag && drag.mode === 'pan' && !drag.moved) {
         cur.idea.view.cursor = drag.t; cur.sel = null; drawRoll(); drawRuler(); renderNoteBar(); renderTab(); updateTimeRead(); changed();
