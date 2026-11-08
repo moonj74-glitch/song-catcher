@@ -4,7 +4,7 @@ Hum it. See it. Play it. Keep it.
 
 Sing, hum or whistle a melody into your phone or computer, or import a voice memo. Song Catcher finds the notes, lets you fix them, and shows where to play them on guitar. It also keeps your songs together: lyrics and chords, versions, arrangements (key, capo, tuning, harmonica), recordings, attachments and history; setlists frozen for a show; a full-screen performance mode; and a guitar tuner. Everything runs in your browser, and your recordings and lyrics stay on your device.
 
-**Version:** 0.9.4 (release candidate: capture, song library, performance mode and tuner; not yet tested on a real iPhone)
+**Version:** 0.9.5 (release candidate: capture, song library, performance mode and tuner; not yet tested on a real iPhone)
 
 ## Put it online (Netlify)
 
@@ -17,6 +17,17 @@ To try it on a PC without Netlify, open `song-catcher/index.html` in Chrome or E
 ## For Claude Code
 
 Read `CLAUDE.md` first. It has the current status, the rules the code must keep, how to run the tests, and how to deliver a new version.
+
+## Changes in v0.9.5
+
+- **Pinch to zoom the note grid** on a phone or tablet: two fingers zoom in and out around the spot between them (the zoom slider follows, and the idea remembers it). A second finger during a one-finger drag still puts the note back.
+- **Fixes from an independent review of 0.9.3–0.9.4:**
+  - A recording over 128 MB (possible before 0.9.3) no longer stops every backup: it is left out and named, and Keep part can split it into shorter ideas.
+  - Keep part refuses a part bigger than a backup can hold; works on an imported recording too long to analyse; and the part is analysed when it opens.
+  - Restoring repairs a recording damaged on the device before 0.9.3, instead of adding it again as a copy.
+  - After updating to 0.9.3 or later, ideas and songs whose copies were checked or downloaded say "Check your copy again" (the check became stronger), not "Changed since your copy" (nothing changed).
+  - A song's lyrics draft holds at most 250,000 characters, the most a backup can carry; a backup that cannot carry something names it.
+  - A rescued recording keeps its beat inside a backup; a song-list import stops before the library would be too big to back up.
 
 ## Changes in v0.9.4
 
