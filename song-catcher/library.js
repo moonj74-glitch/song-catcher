@@ -137,6 +137,7 @@
     const key = songKeyOf(s);
     if (s.verifiedKey && s.verifiedKey === key) return { ok: true, short: 'Copy checked', long: `On ${C.fmtDate(s.verifiedAt)} Song Catcher read back a saved file and confirmed it holds this song exactly as it is now.` };
     if (s.exportRequestedKey && s.exportRequestedKey === key) return { ok: false, short: 'Download requested', long: `A copy of this version was requested on ${C.fmtDate(s.exportRequestedAt)}; use “Check a saved file” on the Capture screen to confirm it.` };
+    if ((L.legacyKey(s.verifiedKey) || L.legacyKey(s.exportRequestedKey)) && !(s.verifiedKey && !L.legacyKey(s.verifiedKey)) && !(s.exportRequestedKey && !L.legacyKey(s.exportRequestedKey))) return { ok: false, short: 'Check your copy again', long: 'Song Catcher now checks copies with a stronger fingerprint (since version 0.9.3), so your earlier copy has not been checked that way yet. Nothing here has changed. Use “Check a saved file” on your latest backup or copy, or make a new one.' };
     if (s.verifiedAt || s.exportRequestedAt) return { ok: false, short: 'Changed since your copy', long: 'This song has changed since your last copy or backup.' };
     return { ok: false, short: 'On this device only', long: 'Saved on this device only. Make a backup or a song copy to keep it somewhere else.' };
   }
@@ -572,6 +573,8 @@
     const r = await modal('Use the text as the chart?', body, [{ label: 'Replace the draft', value: 'replace', primary: true }, { label: 'Add to the end of the draft', value: 'append' }, { label: 'Cancel', value: null }]);
     if (!r) return;
     const t = conv.converted ? conv.text : text;
+    const after = r === 'replace' ? t.length : current.draft.length + 2 + t.length;
+    if (after > L.LIMITS.textChars) { C.notice(`That would make the draft about ${Math.round(after / 1000)},000 characters, more than the ${L.LIMITS.textChars / 1000},000 a song's draft can hold and still be backed up. The draft is unchanged; use a shorter text, or keep the file as an attachment.`, true); return; }
     if (current.draft.trim()) current.versions.push({ id: L.newId('ver'), at: Date.now(), label: 'Draft before “' + f.name + '”', text: current.draft });
     current.draft = r === 'replace' ? t : current.draft + (current.draft.endsWith('\n') ? '' : '\n') + '\n' + t;
     $('#wDraft').value = current.draft;
@@ -755,7 +758,13 @@
   }
   async function commitImport() {
     if (!imp || imp.busy) return;
-    const job = imp; job.busy = true;
+    const job = imp;
+    // A backup holds at most LIMITS.elements records in all (recordings, songs, setlists, attachments, settings):
+    // never import more songs than could still be backed up.
+    const adding = job.plan.items.filter((it) => it.action === 'add').length;
+    const have = (await C.store.keys('ideas')).length + (await C.store.keys('songs')).length + (await C.store.keys('setlists')).length + (await C.store.keys('files')).length + (await C.store.keys('settings')).length;
+    if (have + adding + 1 > L.LIMITS.elements) { C.notice(`Importing ${adding} songs would give this library more than the ${L.LIMITS.elements.toLocaleString()} records a backup can hold (it has ${have.toLocaleString()} now). Nothing was imported; import a smaller part of the list.`, true); return; }
+    job.busy = true;
     $('#importPanel').querySelectorAll('button, select').forEach((b) => { b.disabled = true; });
     const ctx = { fileName: job.file.name, sheet: job.sheets[job.sheet].name, now: Date.now() };
     let added = 0, filled = 0; const failed = [];
@@ -847,6 +856,7 @@
     // syllable counts in the preview (a writing aid; never on stage or in print), remembered on this device
     $('#wSyl').onchange = async () => { renderPreview(); try { await C.store.put('settings', { key: 'syllables', value: $('#wSyl').checked }); } catch (e) {} };
     C.onReady.push(async () => { try { const st = await C.store.get('settings', 'syllables'); $('#wSyl').checked = !!(st && st.value); } catch (e) {} if (current) renderPreview(); });
+    $('#wDraft').maxLength = L.LIMITS.textChars; // (a longer draft could not be backed up)
     $('#wDraft').oninput = (e) => { current.draft = e.target.value; current.draftUpdatedAt = Date.now(); changed(); clearTimeout(previewTimer); previewTimer = setTimeout(() => { renderPreview(); renderVersions(); }, 200); };
     $('#wSpare').oninput = (e) => { current.spare = e.target.value; changed(); };
     $('#wPrivate').oninput = (e) => { current.privateNotes = e.target.value; changed(); };

@@ -729,7 +729,9 @@
   const listOf = (parts) => parts.flatMap((x, i) => (i ? [',', x] : [x]));
   // A whole Song Catcher file from its parts: head fields, then the lists, then tail fields.
   function catcherFile(head, lib, tail) {
-    for (const list of [lib.songs, lib.setlists, lib.settings]) for (const record of list || []) window.SongLib.boundedRecord(record);
+    for (const list of [lib.songs, lib.setlists, lib.settings]) for (const record of list || []) {
+      try { window.SongLib.boundedRecord(record); } catch (e) { throw new Error(`“${record.title || record.name || record.key || 'A record'}” cannot go into a backup: ${e.message}. Nothing was downloaded. Shorten it (for example its lyrics draft) and try again.`); }
+    }
     if ([lib.items,lib.songs,lib.setlists,lib.files,lib.settings].reduce((n,list)=>n+(list || []).length,0)>window.SongLib.LIMITS.elements) throw new Error('This library has too many records for one backup. Export smaller song copies. Nothing was downloaded.');
     const fields = (o) => Object.entries(o).filter(([, v]) => v !== undefined).map(([k, v]) => ',' + JSON.stringify(k) + ':' + JSON.stringify(v)).join('');
     const out = ['{"format":"song-catcher"' + fields(head) + ',"items":[', ...listOf(lib.items), ']'];
@@ -766,9 +768,12 @@
     const songs = (await store.all('songs')).filter((s) => all || songIds.includes(s.id));
     const linked = new Set(songs.flatMap((s) => s.recordingIds || []));
     const ideas = (await store.all('ideas')).filter((i) => all || linked.has(i.id));
-    const items = [], keys = [], missing = [], damaged = [];
+    const items = [], keys = [], missing = [], damaged = [], tooLarge = [];
     for (const i of ideas) {
-      const p = await packIdea(i);
+      let p;
+      // A recording over the 128 MB a backup can hold (made before the limit existed) is left out and named,
+      // never allowed to stop the rest of the library from being backed up.
+      try { p = await packIdea(i); } catch (e) { if (e && e.recovery) { tooLarge.push(i.title); continue; } throw e; }
       if (!p.audio) { missing.push(i.title); continue; }
       items.push(p.part);
       if (p.damaged) damaged.push(i.title); else keys.push([i.id, p.key]);
@@ -785,12 +790,13 @@
     }
     const setlists = all ? await store.all('setlists') : [];
     const settings = all ? await store.all('settings') : [];
-    return { ideas, items, keys, missing, damaged, songs, files, badFiles, lostFiles, setlists, settings };
+    return { ideas, items, keys, missing, damaged, tooLarge, songs, files, badFiles, lostFiles, setlists, settings };
   }
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many || one + 's'}`;
   function packNotes(lib) {
     let msg = '';
     if (lib.missing.length) msg += ` Left out because their recordings are missing from this device: ${lib.missing.map((t) => '“' + t + '”').join(', ')}.`;
+    if (lib.tooLarge && lib.tooLarge.length) msg += ` Left out because their recordings are over the 128 MB a backup can hold: ${quoteList(lib.tooLarge)}. They stay on this device; open each one and use “Keep part as a new idea” to make shorter ideas that can be backed up, or use “Song Catcher copy” there to download its audio and notes separately.`;
     if (lib.damaged.length) msg += ` Included, but their stored recordings no longer match the check values they were saved with and may be damaged: ${quoteList(lib.damaged)}. Keep any earlier copy or backup of ${lib.damaged.length > 1 ? 'them' : 'it'}.`;
     if (lib.badFiles.length) msg += ` Attachments that no longer match their check values and may be damaged (included as they are): ${quoteList(lib.badFiles)}.`;
     if (lib.lostFiles.length) msg += ` ${plural(lib.lostFiles.length, 'attachment')} linked to a song ${lib.lostFiles.length === 1 ? 'is' : 'are'} missing from this device and could not be included.`;
@@ -821,7 +827,7 @@
     if (!lib.items.length && !lib.songs.length && !lib.setlists.length && !rescues.length) { notice('None of the ideas here has its recording stored, so there is nothing complete to back up.', true); return; }
     // Rescued recordings exist only in this page: include each as an idea (the same identity every time).
     const rescued = rescues.map((r) => itemPart(
-      newIdea({ id: 'idea_' + r.id, title: defaultTitle(r.startedAt) + ' (rescued)', createdAt: r.startedAt, source: 'recording', audioName: r.name, audioMime: 'audio/wav', audioSize: r.wav.byteLength, audioCrc: r.crc, duration: r.secs }),
+      newIdea(Object.assign({ id: 'idea_' + r.id, title: defaultTitle(r.startedAt) + ' (rescued)', createdAt: r.startedAt, source: 'recording', audioName: r.name, audioMime: 'audio/wav', audioSize: r.wav.byteLength, audioCrc: r.crc, duration: r.secs }, r.beat ? { beat: r.beat } : {})),
       { name: r.name, mime: 'audio/wav', size: r.wav.byteLength, crc: r.crc }, r.wav, true));
     const backupBlob = catcherFile({ kind: 'backup', version: LIB_FILE_VERSION, app: VERSION, exportedAt: Date.now() }, Object.assign({}, lib, { items: lib.items.concat(rescued) }),
       { excluded: { unfinished: unfinished.map((s) => ({ startedAt: s.startedAt, title: s.title || '' })) } });
@@ -1095,7 +1101,10 @@
         if (existing) {
           // Never trust the idea's details alone: look at the recording actually stored here.
           const here = await storedAudio(existing.id, it.crc, it.audio.size, it.sha);
-          const sameRecording = existing.audioSha256 ? existing.audioSha256===it.sha : here.state==='missing';
+          // (An idea from before the SHA-256 fingerprint is the same recording when its own saved check value and size
+          // match the file's: so a recording damaged here before the upgrade is still repaired, not copied.)
+          const sameRecording = existing.audioSha256 ? existing.audioSha256===it.sha
+            : here.state==='missing' || (existing.audioCrc != null && (existing.audioCrc >>> 0) === it.crc && (existing.audioSize == null || existing.audioSize === it.audio.size));
           if (here.state !== 'ok' && sameRecording) {
             // This idea's own recording is missing or damaged on this device: put it back from the file.
             try { await writeAudioChecked(existing.id, Object.assign({}, it.audio, { buf: await it.audio.load() }), it.crc); } catch (e) {
@@ -1380,6 +1389,7 @@
     const key = contentKey(i);
     if (i.verifiedKey && i.verifiedKey === key) return { ok: true, short: 'Copy checked', long: `On ${fmtDate(i.verifiedAt)} Song Catcher read back a saved file and confirmed it holds this exact recording and these notes. Song Catcher cannot see where that file is kept now, so keep it somewhere safe.` };
     if (i.exportRequestedKey && i.exportRequestedKey === key) return { ok: false, short: 'Download requested', long: `A download of this version was requested on ${fmtDate(i.exportRequestedAt)}, but Song Catcher cannot tell whether the file was saved. To confirm it, use \u201cCheck a saved file\u201d on the home screen and choose the downloaded file.` };
+    if (i.marksResetAt && !((i.verifiedAt || 0) > i.marksResetAt) && !((i.exportRequestedAt || 0) > i.marksResetAt)) return { ok: false, short: 'Check your copy again', long: 'Song Catcher now checks copies with a stronger fingerprint (since version 0.9.3), so your earlier copy has not been checked that way yet. Nothing here has changed. Use “Check a saved file” on your latest backup or copy, or make a new one.' };
     if (i.verifiedAt || i.exportRequestedAt) return { ok: false, short: 'Changed since your copy', long: 'This idea has changed since your last copy. Download a new copy to keep the latest version outside this browser.' };
     return { ok: false, short: 'On this device only', long: 'Saved on this device only. No copy has been downloaded yet.' };
   }
@@ -2431,7 +2441,7 @@
       title: `${a.title} + ${b.title}`.slice(0, 80), source: 'join', joinedFrom: [a.id, b.id], audioName: safeName(a.title) + ' + ' + safeName(b.title) + '.wav', audioMime: 'audio/wav',
       audioSize: wav.byteLength, audioCrc: crc, audioSha256: SC.sha256(new Uint8Array(wav)), duration: pcm.length / sr, notes: a.notes.map((n) => move(n, 0)).concat(b.notes.map((n) => move(n, offset))),
       cleared: (a.cleared || []).concat((b.cleared || []).map((c) => [+(c[0] + offset).toFixed(3), +(c[1] + offset).toFixed(3)])), line,
-      tuningCents: a.tuningCents, sensitivity: a.sensitivity, octaveMode: a.octaveMode, analyzedAt: Date.now(),
+      tuningCents: a.tuningCents, sensitivity: a.sensitivity, octaveMode: a.octaveMode, analyzedAt: a.analyzedAt && b.analyzedAt ? Date.now() : 0,
     });
     if (a.guitar) idea.guitar = Object.assign({}, a.guitar);
     if (a.fingering) idea.fingering = a.fingering;
@@ -2452,7 +2462,9 @@
      the start). This idea stays exactly as it is. */
   async function keepPart() {
     await saveNow();
-    const a = cur.idea, dur = a.duration || 0, r = cur.region;
+    const a = cur.idea, r = cur.region;
+    let dur = a.duration || 0;
+    if (!dur) { try { const st0 = await store.get('audio', a.id), w0 = st0 && SC.wavInfo(st0.buf); if (w0) dur = w0.duration; } catch (e) {} } // an imported WAV too long to analyse has no measured length yet
     const from0 = r ? r.a : Math.min(cur.idea.view.cursor || 0, Math.max(0, dur - 1)), to0 = r ? r.b : dur;
     const num = (id, v) => Object.assign(document.createElement('input'), { id, value: fmtTime(v), autocomplete: 'off', size: 7 });
     const secs = (x) => { const m = /^\s*(?:(\d+):)?(\d+(?:[.,]\d*)?)\s*$/.exec(x); return m ? (+(m[1] || 0)) * 60 + +m[2].replace(',', '.') : NaN; }; // 1:05.2 or 65.2
@@ -2486,6 +2498,7 @@
       const pcm = d.mono.slice(i0, i1); len = pcm.length / sr;
       wav = SC.encodeWav(SC.floatToInt16(pcm), sr);
     }
+    if (wav.byteLength > window.SongLib.LIMITS.binaryBytes) { notice('That part would be over the 128 MB limit a backup can hold, so it was not made. Choose a shorter stretch. The original is unchanged.', true); return; }
     const crc = SC.crc32(new Uint8Array(wav));
     const cut = (x) => +Math.min(len, Math.max(0, x - A)).toFixed(3);
     const notes = [];
@@ -2510,7 +2523,7 @@
     const idea = newIdea({
       title: `${a.title} (${span})`.slice(0, 80), source: 'part', partOf: { id: a.id, from: +A.toFixed(3), to: +B.toFixed(3) }, audioName: safeName(a.title) + ' part.wav', audioMime: 'audio/wav',
       audioSize: wav.byteLength, audioCrc: crc, audioSha256: SC.sha256(new Uint8Array(wav)), duration: len, notes, cleared, line,
-      tuningCents: a.tuningCents, sensitivity: a.sensitivity, octaveMode: a.octaveMode, analyzedAt: Date.now(),
+      tuningCents: a.tuningCents, sensitivity: a.sensitivity, octaveMode: a.octaveMode, analyzedAt: a.analyzedAt ? Date.now() : 0, // (never analysed, e.g. too long: the part is analysed when it opens)
     });
     if (a.guitar) idea.guitar = Object.assign({}, a.guitar);
     if (a.fingering) idea.fingering = a.fingering;
@@ -2678,6 +2691,7 @@
           i.exportRequestedKey = old.exportedVersion === old.updatedAt ? contentKey(i) : '';
         } else {
           // version 0.2.0 marks: keep them only if they matched this idea exactly as it stands
+          if (i.verifiedAt || i.exportRequestedAt) i.marksResetAt = Date.now(); // said as "Check your copy again", not "changed"
           i.verifiedKey = ''; i.verifiedAt=0; // legacy CRC marks need a fresh, strong file check
           i.exportRequestedKey = '';
         }

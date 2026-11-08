@@ -880,6 +880,8 @@
     return prefix + '-sha256-' + SC.sha256(new TextEncoder().encode(stable(o)));
   };
   L.songKey = (s) => L.recordKey('s1', s);
+  // A mark made before the SHA-256 fingerprints (0.9.3): its key can never match again, though nothing changed.
+  L.legacyKey = (k) => typeof k === 'string' && k !== '' && !/-sha256-/.test(k);
   L.setlistKey = (s) => L.recordKey('l1', s);
 
   /* ---------- musical suggestions ---------- */

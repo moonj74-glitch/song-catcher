@@ -125,6 +125,11 @@ const snap = (p, id) => p.evaluate(async (id) => { const i = await SCCore.store.
   await p.waitForFunction((v) => SongCatcher.cur && SongCatcher.cur.idea.id !== v, p3from, { timeout: 15000 });
   const p3 = await p.evaluate(() => ({ dur: SongCatcher.cur.idea.duration, okNotes: SongCatcher.cur.idea.notes.every((n) => n.end > n.start && n.end <= SongCatcher.cur.idea.duration + 0.001) }));
   ok(Math.abs(p3.dur - Math.min(0.6, real)) < 0.03 && p3.okNotes, `A part asked to run 1 s past the end stops where the sound ends (${p3.dur.toFixed(2)} s), every note with a length`);
+  // (v0.9.5) a good copy of the chorus first, to restore it once it is damaged below
+  await p.click('#nav [data-tab="capture"]'); await p.waitForFunction(() => SCCore.view === 'home');
+  await p.locator('#ideaList li button', { has: p.locator('span.t', { hasText: /^Chorus \(test\)$/ }) }).click(); await p.waitForSelector('#edit:not([hidden])');
+  const chorusCopy = path.join(os.tmpdir(), 'sc-join-chorus-copy-' + process.pid + '.json');
+  const [cdl] = await Promise.all([p.waitForEvent('download'), p.click('#xCopy')]); await cdl.saveAs(chorusCopy);
   // a recording damaged on this device is never cut or joined into a new, "checked" one
   await p.evaluate(async (id) => { const a = await SCCore.store.get('audio', id), b = a.buf.slice(0); new Uint8Array(b)[200] ^= 0xff; await SCCore.store.put('audio', Object.assign({}, a, { buf: b }), id); }, chorus);
   const before = await p.evaluate(async () => (await SCCore.store.all('ideas')).length);
@@ -140,6 +145,59 @@ const snap = (p, id) => p.evaluate(async (id) => { const i = await SCCore.store.
   await p.waitForFunction(() => /no longer matches the check value/.test(document.querySelector('#notice').textContent), null, { timeout: 8000 }).catch(() => {});
   const refusedJoin = /no longer matches the check value it was saved with.*they could not be joined/.test(await p.textContent('#notice'));
   ok(refusedPart && refusedJoin && await p.evaluate(async () => (await SCCore.store.all('ideas')).length) === before, 'A recording damaged on this device is not cut into a part or joined: it says so, and nothing new is made');
+  // (v0.9.5, from the review) an idea from before the SHA-256 fingerprint whose recording is damaged here is repaired from a good copy, not added again
+  await p.click('#nav [data-tab="capture"]'); await p.waitForFunction(() => SCCore.view === 'home'); // (closes the chorus, so the editor cannot save its copy back)
+  await p.evaluate(async (id) => { const i = await SCCore.store.get('ideas', id); delete i.audioSha256; await SCCore.store.put('ideas', i); }, chorus);
+  await p.evaluate(() => { document.querySelector('#notice').textContent = ''; });
+  await p.setInputFiles('#fileRestore', chorusCopy);
+  await p.waitForFunction(() => /put back from the file|restored copy|Not restored|Restore finished/.test(document.querySelector('#notice').textContent), null, { timeout: 15000 }).catch(() => {});
+  const rmsg = await p.textContent('#notice'), rep = await snap(p, chorus);
+  ok(/put back from the file/.test(rmsg) && !/restored copy/.test(rmsg) && rep.crc === c0.crc && await p.evaluate(async () => (await SCCore.store.all('ideas')).length) === before,
+    'A recording damaged before the upgrade (no SHA-256 yet) is repaired from a good copy, byte for byte, not added again as a copy');
+  // (v0.9.5, from the review) a 23-minute WAV from before the 128 MB limit, imported and never analysed
+  const BIG = 'idea_bigwav_test';
+  await p.evaluate(async ([src, id]) => {
+    const n = 68000000, buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf), put = (o, t) => { for (let i = 0; i < 4; i++) v.setUint8(o + i, t.charCodeAt(i)); };
+    put(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); put(8, 'WAVE'); put(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, 48000, true); v.setUint32(28, 96000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); put(36, 'data'); v.setUint32(40, n * 2, true);
+    const i = Object.assign({}, await SCCore.store.get('ideas', src), { id, title: 'Long memo (test)', source: 'import', notes: [], cleared: [], line: null, duration: 0, analyzedAt: 0,
+      audioSize: buf.byteLength, audioCrc: SC.crc32(new Uint8Array(buf)), audioName: 'long.wav', audioMime: 'audio/wav', verifiedKey: '', exportRequestedKey: '', verifiedAt: 0, exportRequestedAt: 0 });
+    for (const k of ['audioSha256', 'beat', 'partOf', 'joinedFrom', 'marksResetAt']) delete i[k];
+    await SCCore.store.put('audio', { buf, mime: 'audio/wav', name: 'long.wav' }, id); await SCCore.store.put('ideas', i);
+  }, [verse, BIG]);
+  const openBig = async () => {
+    await p.click('#nav [data-tab="capture"]'); await p.waitForFunction(() => SCCore.view === 'home');
+    await p.locator('#ideaList li button', { has: p.locator('span.t', { hasText: /^Long memo \(test\)$/ }) }).click(); await p.waitForSelector('#edit:not([hidden])');
+    await p.waitForFunction(() => document.querySelector('#progress').hidden && /too long for note analysis/.test(document.querySelector('#notice').textContent), null, { timeout: 60000 }).catch(() => {});
+  };
+  await openBig();
+  ok(/too long for note analysis on this device/.test(await p.textContent('#notice')), 'A 23-minute recording says it is too long to analyse and points to Keep part');
+  await p.click('#btnPart'); await p.waitForFunction(() => document.querySelector('#modal').open);
+  const bigTo = await p.$eval('#kpTo', (x) => x.value);
+  await p.fill('#kpFrom', '0'); await p.fill('#kpTo', '60'); await p.click('#mdButtons button.primary');
+  await p.waitForFunction((b) => SongCatcher.cur && SongCatcher.cur.idea.id !== b && SongCatcher.cur.idea.source === 'part', BIG, { timeout: 60000 });
+  await p.waitForFunction(() => SongCatcher.cur.idea.analyzedAt > 0 && document.querySelector('#progress').hidden, null, { timeout: 30000 }).catch(() => {});
+  const small = await p.evaluate(() => ({ dur: SongCatcher.cur.idea.duration, size: SongCatcher.cur.idea.audioSize, analysed: SongCatcher.cur.idea.analyzedAt > 0 }));
+  ok(bigTo === '23:37' && Math.abs(small.dur - 60) < 0.01 && small.size === 44 + 60 * 48000 * 2 && small.analysed,
+    `Keep part knows the unanalysed recording's length (to ${bigTo}), cuts 60 s from it exactly, and the part is analysed when it opens`);
+  await openBig();
+  await p.evaluate(() => { document.querySelector('#notice').textContent = ''; });
+  const nIdeas = await p.evaluate(async () => (await SCCore.store.all('ideas')).length);
+  await p.click('#btnPart'); await p.waitForFunction(() => document.querySelector('#modal').open);
+  await p.fill('#kpFrom', '0'); await p.fill('#kpTo', '1410'); await p.click('#mdButtons button.primary');
+  await p.waitForFunction(() => /over the 128 MB limit/.test(document.querySelector('#notice').textContent), null, { timeout: 60000 }).catch(() => {});
+  ok(/over the 128 MB limit a backup can hold, so it was not made/.test(await p.textContent('#notice')) && await p.evaluate(async () => (await SCCore.store.all('ideas')).length) === nIdeas,
+    'A part bigger than a backup can hold is refused, and nothing is made');
+  await p.click('#nav [data-tab="capture"]'); await p.waitForFunction(() => SCCore.view === 'home');
+  await p.evaluate(() => { document.querySelector('#notice').textContent = ''; });
+  const [bdl] = await Promise.all([p.waitForEvent('download', { timeout: 120000 }), p.click('#btnBackup')]);
+  const bfile = path.join(os.tmpdir(), 'sc-join-backup-' + process.pid + '.json'); await bdl.saveAs(bfile);
+  await p.waitForFunction(() => /over the 128 MB a backup can hold/.test(document.querySelector('#notice').textContent), null, { timeout: 10000 }).catch(() => {});
+  const bnote = await p.textContent('#notice'), bjson = JSON.parse(fs.readFileSync(bfile, 'utf8'));
+  ok(/Left out because their recordings are over the 128 MB a backup can hold: “Long memo \(test\)”/.test(bnote) && bjson.items.length === nIdeas - 1 && !bjson.items.some((x) => x.idea.id === BIG),
+    `One recording too big for a backup no longer stops the backup: the other ${bjson.items.length} are in it, and the big one is named`);
+  await p.evaluate(async (id) => { await SCCore.store.del('ideas', id); await SCCore.store.del('audio', id); }, BIG);
+  for (const f of [chorusCopy, bfile]) { try { fs.unlinkSync(f); } catch (e) {} }
   // a beat to sing to (v0.9.0): lights while recording, never a sound; kept with the recording and used for the bars
   await p.click('#nav [data-tab="capture"]'); await p.waitForFunction(() => SCCore.view === 'home');
   await p.selectOption('#recBeat', '100');
