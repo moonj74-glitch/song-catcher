@@ -1642,7 +1642,137 @@
   function renderAll() {
     renderMsg();
     range = pitchRange();
-    drawRoll(); drawRuler(); renderNoteBar(); renderChords(); renderTab(); renderAnaInfo(); updateTimeRead();
+    drawRoll(); drawRuler(); renderNoteBar(); renderChords(); renderTab(); renderMelody(); renderSheet(); renderAnaInfo(); updateTimeRead();
+  }
+  /* The melody as note names, large and in order — the fundamental view of what was sung. This is a
+     view only: it never changes the notes, the recording or the original detection. Tapping a chip
+     selects the note (and plays it), exactly like tapping the note on the grid. */
+  function melodyChipClass(n) {
+    return 'mchip ' + (n.edited ? 'chk' : 'det') + (cur.sel === n.id ? ' sel' : '') + (play.on && play.noteId === n.id ? ' playing' : '');
+  }
+  function renderMelody() {
+    const strip = $('#melodyStrip');
+    if (!strip || !cur) return;
+    const ns = cur.idea.notes;
+    if (!ns.length) {
+      if (strip.dataset.empty !== '1') { strip.innerHTML = '<p class="muted small">No notes yet — detect again, or add notes on the grid below.</p>'; strip.dataset.empty = '1'; }
+      return;
+    }
+    delete strip.dataset.empty;
+    if (strip.childElementCount !== ns.length) {
+      strip.innerHTML = '';
+      ns.forEach((n, i) => { const b = document.createElement('button'); b.type = 'button'; b.dataset.i = String(i); strip.appendChild(b); });
+    }
+    ns.forEach((n, i) => {
+      const b = strip.children[i];
+      b.className = melodyChipClass(n);
+      b.textContent = SC.midiName(n.midi);
+      const t = `${SC.midiName(n.midi)} · ${fmtTime(n.start)}–${fmtTime(n.end)} · ${n.edited ? 'checked by you' : 'detected'}`;
+      b.title = t;
+      b.setAttribute('aria-label', t + ' — tap to select and hear');
+    });
+    // keep the playing/selected chip in view — by moving the strip's own scroll only, never the
+    // page (a page scroll here would move the note grid under the user's finger mid-gesture)
+    const focus = strip.querySelector('.playing') || strip.querySelector('.sel');
+    if (focus) {
+      const r = focus.getBoundingClientRect(), sr = strip.getBoundingClientRect();
+      strip.scrollLeft += r.left - sr.left - (strip.clientWidth - r.width) / 2;
+    }
+  }
+
+  /* ================= sheet music (staff) and piano keyboard ================= */
+  /* Both are views of cur.idea.notes like everything else: any correction shows in all of them at
+     once, and the playing/selected note is highlighted in each. The staff uses a treble clef; notes
+     outside the staff get ledger lines. Horizontal positions use the same zoom as the note grid, so
+     the staff scrolls with the grid and the timing shown is the exact sung timing — never snapped to
+     a rhythm grid (the card says so). */
+  const LSTEP = [0, 0, 1, 1, 2, 3, 3, 4, 4, 5, 5, 6]; // semitone -> diatonic letter step (C..B) in the octave
+  const dOf = (m) => 7 * Math.floor(m / 12) + LSTEP[m % 12];
+  const STAFF_LO = dOf(64), STAFF_HI = dOf(77); // treble staff: bottom line E4 to top line F5
+  const NATURAL = [0, 2, 4, 5, 7, 9, 11];
+  let sheetSig = '', keysSig = '';
+  function renderSheet() {
+    const svg = $('#sheet'), keys = $('#keys');
+    if (!svg || !keys || !cur) return;
+    const ns = cur.idea.notes, z = zoom(), { full } = rollView();
+    const L = touchDevice ? 18 : 16, pad = 18;
+    const yD = (d) => pad + (dOf(range.hi) - d) * (L / 2);
+    const y = (m) => yD(dOf(m));
+    const h = pad + (dOf(range.hi) - dOf(range.lo)) * (L / 2) + 10;
+    const ink = css('--ink'), muted = css('--muted'), accent = css('--accent'), line = css('--line'), rec = css('--rec'), card = css('--card');
+    const bars = $('#showBars').checked && ns.length >= 4 ? chordResult() : null;
+    const sig = [ns.length, range.lo, range.hi, z, full, cur.idea.duration, ns.map((n) => n.start + ':' + n.end + ':' + n.midi).join(','), bars ? bars.segments.map((s) => s.start.toFixed(2) + ':' + s.chord).join(',') : ''].join('|');
+    if (sheetSig !== sig) { // rebuild only when the notes, range, zoom or bars changed; playback only moves highlights
+      sheetSig = sig;
+      const w = Math.max(320, full), left = 30;
+      svg.setAttribute('width', w); svg.setAttribute('height', h);
+      $('#sheetSpace').style.width = w + 'px';
+      let s = `<rect x="0" y="0" width="${w}" height="${h}" fill="${card}" rx="8"/>`;
+      s += `<text x="3" y="${yD(dOf(67)) + L * 1.1}" font-size="${Math.round(L * 2.4)}" fill="${ink}" font-family="serif" aria-hidden="true">𝄞</text>`;
+      for (let d = STAFF_LO; d <= STAFF_HI; d += 2) s += `<line x1="${left - 6}" y1="${yD(d)}" x2="${w - 4}" y2="${yD(d)}" stroke="${ink}" stroke-width="1.1"/>`;
+      if (bars && bars.bpm && bars.segments.length) {
+        bars.segments.forEach((sg, i) => {
+          const x = left + sg.start * z;
+          s += `<line x1="${x}" y1="${yD(STAFF_HI) - 2}" x2="${x}" y2="${h - 6}" stroke="${line}" stroke-width="${i % (chordOpts.per === 'half' ? 2 : 1) === 0 ? 2 : 1}"/>`;
+          s += `<text x="${x + 3}" y="${yD(STAFF_HI) + 4}" font-size="9" fill="${muted}">${i + 1}</text>`;
+        });
+      }
+      ns.forEach((n, i) => {
+        const x = left + n.start * z, yy = y(n.midi), d = dOf(n.midi);
+        let led = '';
+        if (d < STAFF_LO) for (let p = STAFF_LO - 2; p >= d; p -= 2) led += `<line x1="${x - L * 0.8}" y1="${yD(p)}" x2="${x + L * 0.8}" y2="${yD(p)}" stroke="${ink}" stroke-width="1.3"/>`;
+        if (d > STAFF_HI) for (let p = STAFF_HI + 2; p <= d; p += 2) led += `<line x1="${x - L * 0.8}" y1="${yD(p)}" x2="${x + L * 0.8}" y2="${yD(p)}" stroke="${ink}" stroke-width="1.3"/>`;
+        const up = d < 41; // below the middle line: stem up
+        const sx = up ? x + L * 0.42 : x - L * 0.42, sy = up ? yy - L * 2.6 : yy + L * 2.6;
+        const ly = Math.max(10, yy - L * 0.95);
+        s += `<g data-i="${i}">${led}` +
+          `<ellipse class="head" cx="${x}" cy="${yy}" rx="${(L * 0.62).toFixed(1)}" ry="${(L * 0.45).toFixed(1)}" transform="rotate(-18 ${x} ${yy})" fill="${ink}"/>` +
+          `<line class="stem" x1="${sx.toFixed(1)}" y1="${yy.toFixed(1)}" x2="${sx.toFixed(1)}" y2="${sy.toFixed(1)}" stroke="${ink}" stroke-width="1.4"/>` +
+          `<text class="lbl" x="${x}" y="${ly.toFixed(1)}" font-size="10" text-anchor="middle" fill="${muted}">${SC.midiName(n.midi)}</text>` +
+          `<rect data-i="${i}" x="${x - L}" y="0" width="${L * 2}" height="${h}" fill="transparent" style="cursor:pointer"><title>${SC.midiName(n.midi)} · ${fmtTime(n.start)}–${fmtTime(n.end)} · ${n.edited ? 'checked by you' : 'detected'} — tap to select and hear</title></rect></g>`;
+      });
+      svg.innerHTML = s;
+      // piano keyboard across the melody's range
+      const lo = range.lo, hi = range.hi, kw = touchDevice ? 30 : 34, bh = touchDevice ? 64 : 78;
+      const wKeys = [];
+      for (let m = lo; m <= hi; m++) if (NATURAL.includes(m % 12)) wKeys.push(m);
+      const kwTotal = wKeys.length * kw + 8;
+      keys.setAttribute('width', kwTotal); keys.setAttribute('height', bh + 4);
+      let ks = `<rect x="0" y="0" width="${kwTotal}" height="${bh + 4}" fill="${card}" rx="8"/>`, wx = 4;
+      const blackAt = {};
+      for (let m = lo; m <= hi; m++) {
+        if (NATURAL.includes(m % 12)) {
+          ks += `<g data-m="${m}"><rect class="wk" x="${wx}" y="2" width="${kw - 1}" height="${bh}" fill="#fff" stroke="${line}"/><text x="${wx + kw / 2}" y="${bh - 4}" font-size="${kw > 26 ? 9 : 8}" text-anchor="middle" fill="${muted}">${SC.midiName(m)}</text></g>`;
+          wx += kw;
+        } else blackAt[m] = wx; // a black key sits on the boundary at the start of the next white key
+      }
+      for (let m = lo; m <= hi; m++) if (!NATURAL.includes(m % 12)) {
+        const x = blackAt[m] - kw * 0.31;
+        ks += `<g data-m="${m}"><rect class="bk" x="${x.toFixed(1)}" y="2" width="${(kw * 0.62).toFixed(1)}" height="${(bh * 0.62).toFixed(1)}" rx="2" fill="${ink}"/></g>`;
+      }
+      keys.innerHTML = ks;
+      keysSig = [lo, hi].join('|');
+    } else if (keysSig !== [range.lo, range.hi].join('|')) keysSig = '';
+    // highlights only (cheap enough to do on every playback frame)
+    const selN = selNote(), playN = play.on && play.noteId ? ns.find((x) => x.id === play.noteId) : null;
+    svg.querySelectorAll('g[data-i]').forEach((gr) => {
+      const n = ns[+gr.dataset.i];
+      if (!n) return;
+      const on = playN === n, sel = selN === n;
+      gr.classList.toggle('playing', on); gr.classList.toggle('sel', sel);
+      const head = gr.querySelector('.head');
+      if (head) head.setAttribute('fill', on ? rec : sel ? accent : ink);
+      const lbl = gr.querySelector('.lbl');
+      if (lbl) lbl.setAttribute('fill', on ? rec : sel ? accent : muted);
+    });
+    const byMidi = {};
+    ns.forEach((n) => (byMidi[n.midi] = true));
+    keys.querySelectorAll('g[data-m]').forEach((k) => {
+      const m = +k.dataset.m;
+      k.classList.toggle('has', !!byMidi[m]);
+      k.classList.toggle('sel', !!selN && selN.midi === m);
+      k.classList.toggle('playing', !!playN && playN.midi === m);
+    });
   }
   function renderMsg() {
     const m = $('#analysisMsg');
@@ -2107,7 +2237,7 @@
     cur.sel = id; cur.addMode = false;
     const n = selNote();
     if (n && audition && !play.on) blip(n.midi);
-    drawRoll(); renderNoteBar(); renderTab();
+    drawRoll(); renderNoteBar(); renderTab(); renderMelody(); renderSheet();
   }
   function act(a) {
     const ns = cur.idea.notes, n = selNote();
@@ -2272,14 +2402,14 @@
         }
       }
       n.edited = true;
-      drawRoll(); renderNoteBar();
+      drawRoll(); renderNoteBar(); renderMelody(); renderSheet();
     });
     const end = (e) => {
       if (e) fingers.delete(e.pointerId);
       if (pinch) { if (!fingers.size) { pinch = null; changed(); } return; } // the zoom is kept with the idea, like the slider's
       if (drag && e && drag.id !== e.pointerId) return;
       if (drag && drag.mode === 'pan' && !drag.moved) {
-        cur.idea.view.cursor = drag.t; cur.sel = null; drawRoll(); drawRuler(); renderNoteBar(); renderTab(); updateTimeRead(); changed();
+        cur.idea.view.cursor = drag.t; cur.sel = null; drawRoll(); drawRuler(); renderNoteBar(); renderTab(); renderMelody(); renderSheet(); updateTimeRead(); changed();
       } else if (drag && drag.moved && drag.mode !== 'pan') { sortNotes(); changed(); renderAll(); }
       else if (drag && drag.mode === 'pan') changed();
       drag = null;
@@ -2290,7 +2420,11 @@
       const p = pos(e);
       if (!hit(p)) addNoteAt(Math.max(0, p.x / zoom()), Math.round(range.hi - (p.y - ROW / 2) / ROW));
     });
-    sc.addEventListener('scroll', () => { if (cur && !$('#edit').hidden) { drawRoll(); drawRuler(); } }, { passive: true });
+    sc.addEventListener('scroll', () => { if (cur && !$('#edit').hidden) { drawRoll(); drawRuler(); $('#sheetScroll').scrollLeft = sc.scrollLeft; } }, { passive: true });
+    $('#sheetScroll').addEventListener('scroll', () => { // the staff scrolls with the note grid, and back
+      const sh = $('#sheetScroll');
+      if (cur && !$('#edit').hidden && Math.abs(sc.scrollLeft - sh.scrollLeft) > 1) sc.scrollLeft = sh.scrollLeft;
+    }, { passive: true });
 
     // time strip: tap to place the cursor, drag to select a phrase
     const ru = $('#ruler');
@@ -2325,6 +2459,26 @@
       if (x < sc.scrollLeft || x > sc.scrollLeft + sc.clientWidth - 40) sc.scrollLeft = x - 60;
       drawRuler();
     });
+    // tapping a note on the staff selects and plays it, like the grid, the strip and the tab
+    $('#sheet').addEventListener('click', (e) => {
+      const i = e.target.getAttribute && e.target.getAttribute('data-i');
+      if (i == null || !cur) return;
+      const n = cur.idea.notes[+i];
+      if (!n) return;
+      cur.idea.view.cursor = n.start;
+      select(n.id, true);
+      const x = n.start * zoom();
+      if (x < sc.scrollLeft || x > sc.scrollLeft + sc.clientWidth - 40) sc.scrollLeft = x - 60;
+      drawRuler();
+    });
+    // tapping a piano key hears that pitch and selects the first melody note on it, if any
+    $('#keys').addEventListener('click', (e) => {
+      const m = e.target.closest && e.target.closest('g[data-m]');
+      if (!m || !cur) return;
+      const midi = +m.dataset.m;
+      const n = cur.idea.notes.find((x) => x.midi === midi);
+      if (n) select(n.id, true); else blip(midi);
+    });
   }
   function updateTimeRead() {
     if (!cur) return;
@@ -2334,21 +2488,62 @@
 
   /* ================= playback ================= */
   const play = { on: false, mode: '', t: 0, oscs: [], raf: 0, noteId: null };
-  function voiceNote(c, midi, when, dur, gainV) {
+  /* Playback sounds: small voices synthesized in the browser — approximations, not recordings —
+     so they work offline with no samples or services. gm is the matching General MIDI program for
+     MIDI export (piano 0, acoustic guitar 24, trumpet 56, flute 73; the basic sound keeps the
+     guitar program the exports always used). */
+  const INSTRUMENTS = {
+    basic: { label: 'Basic', gm: 25 },
+    piano: { label: 'Piano', gm: 0 },
+    guitar: { label: 'Acoustic guitar', gm: 24 },
+    trumpet: { label: 'Trumpet', gm: 56 },
+    flute: { label: 'Flute', gm: 73 },
+  };
+  const instr = () => (INSTRUMENTS[$('#instr').value] ? $('#instr').value : 'basic');
+  function voiceNote(c, midi, when, dur, gainV, instrument) {
     const f = 440 * Math.pow(2, (midi - 69) / 12);
     const g = c.createGain(); g.gain.value = 0;
-    const lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 2600;
-    const o1 = c.createOscillator(); o1.type = 'triangle'; o1.frequency.value = f;
-    const o2 = c.createOscillator(); o2.type = 'sine'; o2.frequency.value = f * 2;
-    const g2 = c.createGain(); g2.gain.value = 0.18;
-    o1.connect(g); o2.connect(g2); g2.connect(g); g.connect(lp); lp.connect(c.destination);
+    const lp = c.createBiquadFilter(); lp.type = 'lowpass';
+    lp.frequency.value = instrument === 'trumpet' ? 4200 : instrument === 'flute' ? 5200 : instrument === 'guitar' ? 3200 : 2600;
+    g.connect(lp); lp.connect(c.destination);
     const peak = gainV || 0.22, end = when + Math.max(0.05, dur);
+    const attack = instrument === 'trumpet' ? 0.06 : instrument === 'flute' ? 0.09 : 0.012;
     g.gain.setValueAtTime(0, when);
-    g.gain.linearRampToValueAtTime(peak, when + 0.012);
-    g.gain.setValueAtTime(peak, Math.max(when + 0.013, end - 0.03));
+    g.gain.linearRampToValueAtTime(peak, when + attack);
+    g.gain.setValueAtTime(peak, Math.max(when + attack + 0.001, end - 0.03));
     g.gain.linearRampToValueAtTime(0, end + 0.05);
-    o1.start(when); o2.start(when); o1.stop(end + 0.08); o2.stop(end + 0.08);
-    return [o1, o2];
+    const oscs = [];
+    const tone = (type, freq, g0, decayTo) => {
+      const o = c.createOscillator(), og = c.createGain();
+      o.type = type; o.frequency.value = freq;
+      og.gain.setValueAtTime(g0, when);
+      og.gain.exponentialRampToValueAtTime(Math.max(0.0006, g0 * (decayTo == null ? 0.9 : decayTo)), Math.max(when + 0.05, end));
+      o.connect(og); og.connect(g); o.start(when); o.stop(end + 0.08); oscs.push(o);
+    };
+    const vibrato = (rate, amt) => {
+      const v = c.createOscillator(), vg = c.createGain();
+      v.frequency.value = rate; vg.gain.value = f * amt;
+      v.connect(vg); oscs.forEach((o) => vg.connect(o.frequency));
+      v.start(when); v.stop(end + 0.08); oscs.push(v);
+    };
+    switch (instrument) {
+      case 'piano': // a struck string: a few partials, quick decay
+        tone('triangle', f, peak, 0.2); tone('sine', f * 2, peak * 0.32, 0.1); tone('sine', f * 3.01, peak * 0.12, 0.05); tone('sine', f * 4.2, peak * 0.05, 0.03);
+        break;
+      case 'guitar': // a plucked string: detuned partials, decaying
+        tone('triangle', f, peak, 0.32); tone('triangle', f * 2.01, peak * 0.38, 0.18); tone('sine', f * 3.02, peak * 0.16, 0.1); tone('sine', f * 4.05, peak * 0.07, 0.05);
+        break;
+      case 'trumpet': // reedy: sawtooth partials with a slower attack and a slight vibrato
+        tone('sawtooth', f, peak * 0.5, 0.75); tone('sawtooth', f * 2, peak * 0.12, 0.5); vibrato(5.5, 0.006);
+        break;
+      case 'flute': // breathy sine with a soft attack and vibrato
+        tone('sine', f, peak * 0.85, 0.85); tone('sine', f * 2, peak * 0.08, 0.3); vibrato(5, 0.004);
+        break;
+      default: // the original basic sound
+        tone('triangle', f, peak);
+        tone('sine', f * 2, peak * 0.18);
+    }
+    return oscs;
   }
   // A soft strummed chord: the root low, the three chord notes above it
   function chordVoice(c, pcs, when, dur) {
@@ -2365,7 +2560,7 @@
     pcs.forEach((pc, i) => tone(52 + ((pc - 4 + 12) % 12), 'triangle', 0.045, when + 0.012 * (i + 1)));
     return out;
   }
-  function blip(midi) { try { if (!Rec.active) audioSession('playback'); const c = ctx(); voiceNote(c, midi, c.currentTime + 0.01, 0.32, 0.2); } catch (e) {} }
+  function blip(midi) { try { if (!Rec.active) audioSession('playback'); const c = ctx(); voiceNote(c, midi, c.currentTime + 0.01, 0.32, 0.2, instr()); } catch (e) {} }
 
   async function startPlayback(mode, opts) {
     if (!cur) return;
@@ -2407,7 +2602,7 @@
         const s = Math.max(n.start, from), e = Math.min(n.end, to);
         const when = play.startCtx + (s - from) / speed;
         if (when + (e - s) / speed < c.currentTime) continue;
-        play.oscs.push(...voiceNote(c, n.midi, Math.max(c.currentTime, when), (e - s) / speed, mode === 'both' ? 0.16 : 0.22));
+        play.oscs.push(...voiceNote(c, n.midi, Math.max(c.currentTime, when), (e - s) / speed, mode === 'both' ? 0.16 : 0.22, instr()));
       }
     } else play.startCtx = c.currentTime;
     if (chords) {
@@ -2425,7 +2620,7 @@
       play.t = wantOrig ? cur.audioEl.currentTime : play.from + (c.currentTime - play.startCtx) * play.speed;
       const n = cur.idea.notes.find((x) => play.t >= x.start && play.t < x.end);
       const nid = n ? n.id : null;
-      if (nid !== play.noteId) { play.noteId = nid; renderTab(); }
+      if (nid !== play.noteId) { play.noteId = nid; renderTab(); renderMelody(); renderSheet(); }
       if (play.chords) chordNow(play.t);
       drawRoll(); drawRuler(); updateTimeRead();
       const sc = $('#rollScroll'), x = play.t * zoom();
@@ -2445,7 +2640,7 @@
     if (cur && cur.audioEl) { try { cur.audioEl.pause(); } catch (e) {} }
     const was = play.on;
     play.on = false; play.noteId = null; play.chords = null; chordNow(null);
-    if (was && cur) { drawRoll(); drawRuler(); renderTab(); updateTimeRead(); }
+    if (was && cur) { drawRoll(); drawRuler(); renderTab(); renderMelody(); renderSheet(); updateTimeRead(); }
   }
 
   /* ================= exports ================= */
@@ -2456,7 +2651,7 @@
   }
   function exportMidi() {
     if (!cur.idea.notes.length) { notice('There are no notes to export yet.'); return; }
-    deliver(new Blob([SC.midiFile(cur.idea.notes, 0)], { type: 'audio/midi' }), safeName(cur.idea.title) + '.mid');
+    deliver(new Blob([SC.midiFile(cur.idea.notes, 0, INSTRUMENTS[instr()].gm)], { type: 'audio/midi' }), safeName(cur.idea.title) + '.mid');
   }
   function exportTab() {
     if (!cur.idea.notes.length) { notice('There are no notes to export yet.'); return; }
@@ -2663,6 +2858,7 @@
     $('#ideaSearch').oninput = filterIdeas;
     const beatChanged = async () => { $('#recBeatsWrap').hidden = !+$('#recBeat').value; try { await store.put('settings', { key: 'recBeat', value: { bpm: +$('#recBeat').value, beats: +$('#recBeats').value } }); } catch (e) {} };
     $('#recBeat').onchange = beatChanged; $('#recBeats').onchange = beatChanged;
+    $('#instr').onchange = async (e) => { if (!INSTRUMENTS[e.target.value]) e.target.value = 'basic'; try { await store.put('settings', { key: 'instr', value: e.target.value }); } catch (x) {} };
     $('#btnJoin').onclick = () => joinIdeas();
     $('#btnPart').onclick = () => keepPart();
     $('#showBars').onchange = () => drawRoll();
@@ -2707,6 +2903,16 @@
     $('#xXml').onclick = exportXml;
     $('#btnDelete').onclick = deleteIdea;
     for (const b of document.querySelectorAll('#notebar button')) b.onclick = () => act(b.dataset.act);
+    // tapping a note name in the melody strip selects that note and plays it, and brings it into view on the grid
+    $('#melodyStrip').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-i]');
+      if (!b || !cur) return;
+      const n = cur.idea.notes[+b.dataset.i];
+      if (!n) return;
+      select(n.id, true);
+      const sc = $('#rollScroll');
+      sc.scrollLeft = Math.max(0, n.start * zoom() - (sc.clientWidth || 600) / 2);
+    });
     document.addEventListener('keydown', (e) => {
       if (!cur || $('#edit').hidden) return;
       if (e.target.matches('input, select, textarea')) return;
@@ -2781,10 +2987,12 @@
       return;
     }
     try { await migrate(); } catch (e) {}
-    try { // the beat to sing to, as last chosen on this device
+    try { // the beat to sing to and the playback sound, as last chosen on this device
       const rb = await store.get('settings', 'recBeat');
       if (rb && rb.value && validBeat({ bpm: rb.value.bpm, beats: rb.value.beats })) { $('#recBeat').value = String(rb.value.bpm); $('#recBeats').value = String(rb.value.beats); }
       $('#recBeatsWrap').hidden = !+$('#recBeat').value;
+      const ins = await store.get('settings', 'instr');
+      if (ins && ins.value && INSTRUMENTS[ins.value]) $('#instr').value = ins.value;
     } catch (e) {}
     await renderHome();
     show('home');

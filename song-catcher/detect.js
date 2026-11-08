@@ -905,7 +905,9 @@
     return o;
   };
 
-  SC.midiFile = function (notes, octaveShift) {
+  /* program: General MIDI instrument for the track (default 25 = acoustic guitar, steel), so an
+     exported file can carry the instrument chosen in the app (piano 0, guitar 24, trumpet 56, flute 73) */
+  SC.midiFile = function (notes, octaveShift, program) {
     const tps = 960; // 120 bpm, 480 ticks per quarter -> 960 ticks per second
     const ev = [];
     const sorted = notes.slice().sort((a, b) => a.start - b.start);
@@ -928,7 +930,7 @@
     const vlq = (n) => { const out = [n & 0x7f]; while ((n >>= 7)) out.unshift((n & 0x7f) | 0x80); return out; };
     const name = Array.from('Song Catcher melody').map((c) => c.charCodeAt(0));
     let data = [0, 0xff, 0x03, name.length].concat(name);
-    data = data.concat([0, 0xff, 0x51, 3, 0x07, 0xa1, 0x20, 0, 0xc0, 25]);
+    data = data.concat([0, 0xff, 0x51, 3, 0x07, 0xa1, 0x20, 0, 0xc0, program == null ? 25 : Math.max(0, Math.min(127, program | 0))]);
     let last = 0;
     for (const e of ev) { data = data.concat(vlq(e.t - last), e.b); last = e.t; }
     data = data.concat([0, 0xff, 0x2f, 0]);
