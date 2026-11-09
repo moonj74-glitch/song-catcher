@@ -1,6 +1,6 @@
 // Song Catcher, SONG WRITERv1 (issue #4): the songwriting summary under the notes, four mood arrangements of the
 // same melody with one-tap audition, tempo choices (measured, half-time, double-time, tap), and saving only on an
-// explicit, confirmed "Add to the song". The recording, notes and stored pieces never change. iPhone-sized screen
+// explicit "Add to the song". The recording, notes and stored pieces never change. iPhone-sized screen
 // in Chromium with a fake microphone (not Safari). Runs its own server on port 8786.
 const { chromium } = require('./pw.js');
 const http = require('http'), path = require('path'), fs = require('fs');
@@ -97,27 +97,22 @@ const ready = (p) => p.waitForFunction(() => SongCatcher.cur && SongCatcher.cur.
   const st = await p.evaluate(() => ({ on: document.querySelector('#swMoods .sw-mood.on').dataset.mood, label: document.querySelector('#swProgLabel').textContent }));
   await p.selectOption('#chStyle', 'simple'); await p.waitForTimeout(150);
   ok(st.on === '' && st.label === 'Chords', 'Choosing a chord list under "Choose from" goes back to Standard (a mood has its own chords)');
-  // 4. explicit save only: nothing kept before "Add to the song", which asks first; cancel keeps nothing
+  // 4. explicit save only: trying moods keeps nothing; only "Add to the song" adds the arrangement shown
   await p.click('#swMoods .sw-mood[data-mood="melancholy"]'); await p.waitForTimeout(150);
   await p.click('#swMoods .sw-mood[data-mood="melancholy"]'); // (stop the preview)
   await p.click('#ideaSong button:has-text("Make it a song")'); await p.waitForFunction(() => SCCore.view === 'write');
   const songId = await p.evaluate(() => SCCore.lib.current.id);
   await p.click('#nav [data-tab="capture"]'); await p.waitForFunction(() => SCCore.view === 'home');
   await p.click('#ideaList li button'); await ready(p);
-  const spareBefore = await p.evaluate(async (id) => (await SCCore.store.get('songs', id)).spare || '', songId);
-  ok(spareBefore === '', 'Nothing about the moods was kept with the song before choosing to add it');
-  await p.click('#swMoods .sw-mood[data-mood="melancholy"]'); await p.waitForTimeout(150); await p.click('#swMoods .sw-mood[data-mood="melancholy"]');
+  for (const m of ['dark', 'americana', 'warm', 'melancholy']) { await p.click(`#swMoods .sw-mood[data-mood="${m}"]`); await p.waitForTimeout(120); }
+  await p.click('#swMoods .sw-mood[data-mood="melancholy"]'); await p.waitForTimeout(800);
+  const kept = await p.evaluate(async (id) => { const s = await SCCore.store.get('songs', id), i = await SCCore.store.get('ideas', SongCatcher.cur.idea.id); return { spare: s.spare || '', idea: JSON.stringify(i).includes('melancholy') }; }, songId);
+  ok(kept.spare === '' && !kept.idea, 'Trying moods keeps nothing: not in the song, not with the idea');
   const shownProg = await p.evaluate(() => [...document.querySelectorAll('#chStrip .chip b')].map((b) => b.textContent).join(' '));
-  await p.click('#chToSong'); await p.waitForFunction(() => document.querySelector('#modal').open);
-  const dlg = await p.textContent('#mdBody');
-  await p.click('#mdButtons button:has-text("Cancel")'); await p.waitForTimeout(300);
-  ok(/Keep this arrangement\?/.test(await p.textContent('#mdTitle')) || /mood: Melancholy/.test(dlg), 'Add to the song first shows what will be added');
-  ok(/mood: Melancholy \/ intimate/.test(dlg) && /lyrics, its chosen chords and this recording stay exactly as they are/.test(dlg) && (await p.evaluate(async (id) => (await SCCore.store.get('songs', id)).spare || '', songId)) === '',
-    'The confirmation names the mood and says the lyrics and recording are untouched; Cancel keeps nothing');
-  await p.click('#chToSong'); await p.waitForFunction(() => document.querySelector('#modal').open);
-  await p.click('#mdButtons button.primary'); await p.waitForTimeout(600);
+  await p.click('#chToSong'); await p.waitForTimeout(600);
   const song = await p.evaluate(async (id) => { const s = await SCCore.store.get('songs', id); return { spare: s.spare || '', draft: s.draft || '' }; }, songId);
-  ok(/mood: Melancholy \/ intimate/.test(song.spare) && song.spare.includes(shownProg.split(' ')[1]) && song.draft === '', `Confirmed, the melancholy chords go into the song's spare lines (never its lyrics): "${song.spare.split('\n')[1] || ''}"`);
+  ok(/Nothing in its lyrics was changed/.test(await p.textContent('#notice')), 'Adding says where the chords went and that the lyrics were not changed');
+  ok(/mood: Melancholy \/ intimate/.test(song.spare) && song.spare.includes(shownProg.split(' ')[1]) && song.draft === '', `Added, the melancholy chords go into the song's spare lines (never its lyrics): "${song.spare.split('\n')[1] || ''}"`);
 
   // 5. the recording and the notes are exactly as before; no stray pieces; phone layout
   const after = await p.evaluate(async () => { const i = SongCatcher.cur.idea, a = await SCCore.store.get('audio', i.id); return { notes: JSON.stringify(i.notes), crc: SC.crc32(new Uint8Array(a.buf)), audioCrc: i.audioCrc, sessions: (await SCCore.store.all('sessions')).length, chunks: (await SCCore.store.keys('chunks')).length }; });

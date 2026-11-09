@@ -167,7 +167,8 @@ it never changes the recording, the notes or stored data, and only a confirmed "
   all twelve notes about equally uncertain.
 - app.js `renderSongwriting`: the summary under "The notes you sang" (`#swSummary`), mood buttons (`#swMoods`, one tap
   plays through the existing `startPlayback`, a second tap stops), `#swHear` (synth notes or the recording),
-  tempo words/chips/tap. `#chToSong` asks first ("Keep this arrangement?") and adds to the song's spare lines only.
+  tempo words/chips/tap. Moods are never stored; the existing `#chToSong` tap is the only save and adds the
+  shown arrangement (mood named) to the song's spare lines only. Choosing a list in "Choose from" returns to Standard.
 - Tests: mood/tempo fixtures in `tests/test-songs.js`; `tests/e2e-songwriter.js` (port 8786, 390x844).
 - Phase 2 (range, capo, phrases, motifs, prompts) not started.
 

@@ -2967,18 +2967,14 @@
     $('#welcomeDone').onclick = async () => { core.showWelcome = false; try { await store.put('settings', { key: 'welcomeSeen', value: Date.now() }); } catch (e) {} await renderHome(); };
     $('#welcomeAgain').onclick = async () => { core.showWelcome = true; await renderHome(); $('#welcome').scrollIntoView({ block: 'start', behavior: 'smooth' }); };
     $('#chKey').onchange = chordChange('key'); $('#chBeats').onchange = chordChange('beats'); $('#chPer').onchange = chordChange('per');
-    $('#chStyle').onchange = (e) => { chordOpts.mood = ''; chordChange('style')(e); }; // a chord list chosen here is Standard: a mood has its own $('#chBpm').onchange = chordChange('bpm');
+    $('#chStyle').onchange = (e) => { chordOpts.mood = ''; chordChange('style')(e); }; $('#chBpm').onchange = chordChange('bpm'); // (a chord list chosen here is Standard: a mood has its own)
     $('#chPlayNotes').onclick = () => startPlayback('notes', { chords: chordResult().segments });
     $('#chPlayRec').onclick = () => startPlayback('orig', { chords: chordResult().segments });
     $('#chStop').onclick = () => stopPlayback();
     const chordLabel = () => { const r = chordResult(); return `Chords suggested for “${cur.idea.title}” (${chordOpts.mood ? `mood: ${moodLabel(chordOpts.mood)}, ` : ''}key ${r.key}, ${chordOpts.per === 'half' ? 'two chords' : 'one chord'} a bar of ${chordOpts.beats} beats${r.bpm ? `, about ${r.bpm} BPM` : ''}):\n` + chordText(r); };
-    $('#chToSong').onclick = async () => {
-      // Keeping is always deliberate: show exactly what will be added, and where (never the lyrics)
-      const text = chordLabel(), pre = Object.assign(document.createElement('pre'), { className: 'raw', textContent: text });
-      const box = document.createElement('div'); box.append(Object.assign(document.createElement('p'), { textContent: 'These chords will be added to the song’s spare lines. Its lyrics, its chosen chords and this recording stay exactly as they are.' }), pre);
-      if (!(await core.lib.modal('Keep this arrangement?', box, [{ label: 'Cancel', value: false }, { label: 'Add to the song', value: true, primary: true }]))) return;
-      await saveNow(); await core.lib.addChordsToSong(cur.idea, text);
-    };
+    // the one way a mood (or any chord choice) is kept: this tap, which adds the chords as shown, with the mood
+    // named, to the song's spare lines (never its lyrics); previews and mood choices are never stored
+    $('#chToSong').onclick = async () => { await saveNow(); await core.lib.addChordsToSong(cur.idea, chordLabel()); };
     // Moods: one tap chooses a mood and plays it (with the notes or your recording); a tap on the one playing stops it
     for (const b of document.querySelectorAll('#swMoods .sw-mood')) b.onclick = () => {
       const m = b.dataset.mood || '';
