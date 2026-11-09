@@ -288,9 +288,11 @@
     <p id="anaInfo" class="muted small"></p>
     <div class="row wrap">
       <label class="inline grow">Fewer notes <input type="range" id="sens" min="0" max="1" step="0.05" value="0.5"> More notes</label>
+      <label class="inline"><input type="checkbox" id="ornaments" aria-describedby="ornHint"> Fast runs and ornaments</label>
       <button id="btnReanalyze">Detect again (keeps your corrections)</button>
       <button id="btnStartOver">Start over</button>
     </div>
+    <p id="ornHint" class="muted small">Quick runs and turns are found either way. "Fast runs and ornaments" also keeps very quick notes and brief jumps to another octave inside one sung sound (which can also be a misreading), and may split a very wide vibrato. Tap Detect again after changing it.</p>
   </section>
 
   <section class="card">
