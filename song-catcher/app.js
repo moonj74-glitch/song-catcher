@@ -1059,6 +1059,8 @@
     inc.octaveMode = String(inc.octaveMode);
     if (inc.beat != null && !validBeat(inc.beat)) return bad('its recording beat is damaged');
     if (inc.fingering != null && !(typeof inc.fingering === 'string' && SC.FINGERINGS.includes(inc.fingering))) return bad('its fingering preference is damaged');
+    if (inc.ornaments === false) delete inc.ornaments; // (off is stored as absent)
+    if (inc.ornaments != null && inc.ornaments !== true) return bad('its detection option is damaged');
     if (inc.guitar != null && (typeof inc.guitar !== 'object' || (inc.guitar.tuning != null && !isTuning(inc.guitar.tuning)) ||
       (inc.guitar.capo != null && !(Number.isInteger(inc.guitar.capo) && inc.guitar.capo >= 0 && inc.guitar.capo <= 11)))) return bad('its guitar tuning or capo setting is damaged');
     SC.ensureSpans(inc.notes); // copies made by version 0.1.0 have no spans; give them the same ones a migrated library gets
@@ -1513,6 +1515,7 @@
     }
     $('#title').value = idea.title;
     $('#sens').value = idea.sensitivity;
+    $('#ornaments').checked = idea.ornaments === true;
     $('#zoom').value = idea.view.zoom;
     $('#spacing').value = idea.spacing;
     $('#gFinger').value = SC.FINGERINGS.includes(idea.fingering) ? idea.fingering : 'easy';
@@ -1553,7 +1556,7 @@
     try {
       const a = await decodeAudio(idea.id);
       if (!current()) return;
-      const r = await SC.analyze(a.mono, a.sr, { sensitivity: +idea.sensitivity, shouldCancel:()=>!current() }, (p) => { if (current()) $('#pfill').style.width = Math.round(p * 100) + '%'; });
+      const r = await SC.analyze(a.mono, a.sr, { sensitivity: +idea.sensitivity, ornaments: idea.ornaments === true, shouldCancel:()=>!current() }, (p) => { if (current()) $('#pfill').style.width = Math.round(p * 100) + '%'; });
       if (!current()) return; // navigation or a newer detection owns the screen now
       if (mode === 'keep' || mode === 'fresh') pushUndo();
       if (mode === 'keep') idea.notes = SC.mergeKeepingEdits(r.notes, idea.notes, idea.cleared);
@@ -2751,7 +2754,7 @@
       title: `${a.title} + ${b.title}`.slice(0, 80), source: 'join', joinedFrom: [a.id, b.id], audioName: safeName(a.title) + ' + ' + safeName(b.title) + '.wav', audioMime: 'audio/wav',
       audioSize: wav.byteLength, audioCrc: crc, audioSha256: SC.sha256(new Uint8Array(wav)), duration: pcm.length / sr, notes: a.notes.map((n) => move(n, 0)).concat(b.notes.map((n) => move(n, offset))),
       cleared: (a.cleared || []).concat((b.cleared || []).map((c) => [+(c[0] + offset).toFixed(3), +(c[1] + offset).toFixed(3)])), line,
-      tuningCents: a.tuningCents, sensitivity: a.sensitivity, octaveMode: a.octaveMode, analyzedAt: a.analyzedAt && b.analyzedAt ? Date.now() : 0,
+      tuningCents: a.tuningCents, sensitivity: a.sensitivity, octaveMode: a.octaveMode, ...(a.ornaments === true ? { ornaments: true } : {}), analyzedAt: a.analyzedAt && b.analyzedAt ? Date.now() : 0,
     });
     if (a.guitar) idea.guitar = Object.assign({}, a.guitar);
     if (a.fingering) idea.fingering = a.fingering;
@@ -2833,7 +2836,7 @@
     const idea = newIdea({
       title: `${a.title} (${span})`.slice(0, 80), source: 'part', partOf: { id: a.id, from: +A.toFixed(3), to: +B.toFixed(3) }, audioName: safeName(a.title) + ' part.wav', audioMime: 'audio/wav',
       audioSize: wav.byteLength, audioCrc: crc, audioSha256: SC.sha256(new Uint8Array(wav)), duration: len, notes, cleared, line,
-      tuningCents: a.tuningCents, sensitivity: a.sensitivity, octaveMode: a.octaveMode, analyzedAt: a.analyzedAt ? Date.now() : 0, // (never analysed, e.g. too long: the part is analysed when it opens)
+      tuningCents: a.tuningCents, sensitivity: a.sensitivity, octaveMode: a.octaveMode, ...(a.ornaments === true ? { ornaments: true } : {}), analyzedAt: a.analyzedAt ? Date.now() : 0, // (never analysed, e.g. too long: the part is analysed when it opens)
     });
     if (a.guitar) idea.guitar = Object.assign({}, a.guitar);
     if (a.fingering) idea.fingering = a.fingering;
@@ -2940,6 +2943,8 @@
     $('#spacing').onchange = (e) => { cur.idea.spacing = e.target.value; renderTab(); changed(); };
     $('#gFinger').onchange = (e) => { if (e.target.value === 'easy') delete cur.idea.fingering; else cur.idea.fingering = e.target.value; renderTab(); changed(); };
     $('#sens').onchange = (e) => { cur.idea.sensitivity = +e.target.value; changed(); };
+    // a detection setting like the slider: used the next time the notes are detected (absent = off)
+    $('#ornaments').onchange = (e) => { if (e.target.checked) cur.idea.ornaments = true; else delete cur.idea.ornaments; changed(); };
     $('#btnReanalyze').onclick = () => analyze('keep');
     $('#btnStartOver').onclick = () => {
       if (confirm('Start over? This detects the notes from scratch and discards every correction you made to this idea\u2019s notes. Your recording is not touched, and Undo can bring your corrections back.')) analyze('fresh');
