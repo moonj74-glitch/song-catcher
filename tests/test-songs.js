@@ -267,6 +267,8 @@ const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   ok(bl.chords.map((c) => c.name).join(' ') === 'G7 C7 D7' && bl.segments[0].chord === 'G7' && bl.segments.some((x) => x.chord === 'C7') && bl.segments.every((x) => x.pcs.length === 4) &&
     L.suggestChords(tune(BL, 100), { key: 'Em', style: 'blues' }).chords.map((c) => c.name).join(' ') === 'Em7 Am7 Bm7',
     `Blues style uses seventh chords (four notes each), with blue notes counted as fitting: ${L.chordChartText(bl.segments).replace(/\n/g, ' ')}; in a minor key, minor sevenths`);
+  ok(L.legacyKey('s1-1a2b3c') && L.legacyKey('l1-ff') && !L.legacyKey('s1-sha256-' + 'a'.repeat(64)) && !L.legacyKey('') && !L.legacyKey(undefined) && L.songKey(L.newSong({ title: 'x' })).startsWith('s1-sha256-'),
+    '(v0.9.5) Marks made with the older song fingerprint are recognised, so they read "Check your copy again", not "changed"');
   { // (v0.9.2) about how many syllables a lyric line has: a writing aid, checked on common song words
     const W = { river: 2, home: 1, where: 1, willows: 2, amazing: 3, grace: 1, going: 2, tonight: 2, little: 2, loved: 1, wanted: 2, played: 1, makes: 1, horses: 2, changes: 2, whole: 1, table: 2,
       people: 2, beautiful: 3, "couldn't": 2, "don't": 1, "can’t": 1, being: 2, lying: 2, lonely: 2, lonesome: 2, homeward: 2, somebody: 3, everyone: 3, wherever: 3, wishes: 2, mountain: 2, whiskey: 2, hallelujah: 4 };

@@ -239,7 +239,7 @@ async function waitNotice(page, re) { await page.waitForFunction((s) => new RegE
     };
   }));
   await page.reload(); await page.waitForSelector('#home:not([hidden])');
-  ok(!(await badges(page)).includes('Copy checked'), 'A "Copy checked" mark made by version 0.2.0 is cleared after upgrading, so the copy is checked again against the stronger fingerprint (' + (await badges(page)).join(', ') + ')');
+  ok(!(await badges(page)).includes('Copy checked') && (await badges(page)).includes('Check your copy again'), 'A "Copy checked" mark made by version 0.2.0 is cleared after upgrading and the idea says "Check your copy again", not that it changed (' + (await badges(page)).join(', ') + ')');
   ok(page.errors.length === 0, 'No script errors' + (page.errors.length ? ': ' + page.errors.join(' | ') : ''));
   await context.close();
 
@@ -255,7 +255,9 @@ async function waitNotice(page, re) { await page.waitForFunction((s) => new RegE
   await page.screenshot({ path: OUT + '/rescue-panel.png' });
   // other notices replace the old message: the panel and its button must remain
   await page.click('#notice button:last-child');
-  await grab(page, () => page.click('#btnBackup'), 'rescue-backup.json');
+  const rbFile = await grab(page, () => page.click('#btnBackup'), 'rescue-backup.json');
+  const rbItem = JSON.parse(fs.readFileSync(rbFile, 'utf8')).items.find((x) => x.rescued);
+  ok(rbItem && JSON.stringify(rbItem.idea.beat) === '{"bpm":100,"beats":4}', '(v0.9.5) A rescued recording in a backup keeps the beat it was recorded to');
   await waitNotice(page, /Backup download requested/);
   await page.setInputFiles('#fileRestore', MARY); // not a Song Catcher file: shows an error notice
   await waitNotice(page, /not a Song Catcher|could not be read/);

@@ -51,6 +51,7 @@ const arrSel = (p, label, v) => p.selectOption(`#wArrangements select[aria-label
     `Write shows the shape of each chord in the chart, once, in order: ${s.join(' ')}`);
   ok(await p.$eval('#wShapes figure:nth-child(5) svg', (svg) => svg.querySelectorAll('rect').length === 1), 'Bm is drawn with its barre');
   // (v0.9.2) syllable counts in Write's preview, a writing aid: about how many in each line, remembered, never on stage
+  ok(await p.$eval('#wDraft', (x) => x.maxLength) === 250000, '(v0.9.5) The draft holds at most 250,000 characters, the most a backup can carry in one song');
   ok(await p.$$eval('#wPreview .ch-syl', (a) => a.length) === 0, 'Syllable counts are off at first');
   await p.check('#wSyl'); await p.waitForTimeout(200);
   const syl = await p.$$eval('#wPreview .ch-syl', (a) => a.map((x) => x.textContent + ':' + x.title));
