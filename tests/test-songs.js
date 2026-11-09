@@ -281,6 +281,66 @@ const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
     const seq = (style) => L.suggestChords(mn, { style, bpm: 100, beatsPerBar: 2 }).segments.map((x) => x.chord).join(' ');
     ok(seq('full') === 'Fm F F Ebm Bbm' && seq('folk') === 'Fm Bbm Fm Ebm Bbm', `In B flat minor, Every chord gives ${seq('full')} (as v0.8.2 did); only Folk leans on the minor v going home: ${seq('folk')}`);
   }
+  { // (SONG WRITERv1) the same melody under four moods, tempo choices, and what does not change
+    const prog = (r) => Object.fromEntries(r.moods.map((m) => [m.id, m.progression]));
+    const styles = ['simple', 'full', 'folk', 'blues'].map((st) => L.suggestChords(tune(MARY, 100), { key: 'C', style: st }).segments.map((x) => x.chord).join(' '));
+    ok(styles.join(' / ') === ['simple', 'full', 'folk', 'blues'].map((st) => L.suggestChords(tune(MARY, 100), { key: 'C', style: st, mood: '' }).segments.map((x) => x.chord).join(' ')).join(' / ') && L.suggestChords(tune(MARY, 100), { mood: 'nonsense' }).mood === '',
+      'Without a mood (or with an unknown one) the four chord styles give exactly what they gave before: ' + styles.join(' / '));
+    const m = L.moodArrangements(tune(MARY, 100)), mp = prog(m);
+    const inKey = (p, ok2) => p.split(' ').every((c) => ok2.includes(c));
+    ok(m.key === 'C' && m.bpm === 100 && m.distinct === 4 && m.moods.map((x) => x.id).join(' ') === 'warm melancholy dark americana' && m.moods.every((x) => x.segments.length === 8 && x.segments[0].start === m.moods[0].segments[0].start) &&
+      inKey(mp.warm, ['C', 'Dm', 'F', 'G', 'Am']) && mp.warm.endsWith('C') && /Am/.test(mp.melancholy) && mp.melancholy.endsWith('Am') && /Bb|Fm|Ab/.test(mp.dark) && /F|Bb/.test(mp.americana) && mp.americana.endsWith('C') && !m.note,
+      `Four moods, four different progressions for "Mary", same key, tempo and bars: ${Object.entries(mp).map(([k, v]) => k + ': ' + v).join(' | ')}`);
+    const bbIn = L.suggestChords(tune(MARY, 100), { key: 'C', mood: 'dark' }).segments.filter((x) => x.chord === 'Bb');
+    ok(bbIn.length && bbIn.every((x) => x.roman === 'bVII' && x.fit >= 0.75) && !L.suggestChords(tune(MARY, 100), { key: 'C', mood: 'dark' }).segments.some((x) => x.chord === 'A#'),
+      `A borrowed chord is spelled as it is read (B♭ in C, not A#) and goes only where most of the bar's melody is in it (fit ${bbIn.map((x) => x.fit).join(', ')})`);
+    const ARP = [[60, 1], [64, 1], [67, 1], [72, 1], [65, 1], [69, 1], [72, 1], [77, 1], [67, 1], [71, 1], [74, 1], [79, 1], [72, 1], [67, 1], [64, 1], [60, 1]];
+    const arp = L.moodArrangements(tune(ARP, 100));
+    ok(arp.distinct === 1 && arp.moods.every((x) => x.progression === 'C F G C') && /spells out these chords/.test(arp.note),
+      `A melody that spells out its chords (C E G C, F A C F, G B D G, C G E C) rightly gets the same chords in every mood, and says why: ${arp.moods[0].progression}`);
+    const G7 = L.moodArrangements(tune(MARY.map(([n, b]) => [n + 7, b]), 100)), C7 = prog(m);
+    const up = (c) => { const r = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B']; const mm = /^([A-G][#b]?)(.*)$/.exec(c); const fl = { 'C#': 'Db', Db: 'C#', 'D#': 'Eb', 'F#': 'F#', 'G#': 'Ab', 'A#': 'Bb' }; const i = r.indexOf(fl[mm[1]] && !r.includes(mm[1]) ? fl[mm[1]] : mm[1]); return r[(i + 7) % 12] + mm[2]; };
+    ok(G7.key === 'G' && G7.moods.every((x) => x.progression === C7[x.id].split(' ').map(up).join(' ')),
+      `Moved up a fifth, the melody gets the same moods moved up a fifth (dark in G: ${prog(G7).dark})`);
+    const FOLKm = L.moodArrangements(tune(FOLK, 90, 0), { beatsPerBar: 3 });
+    ok(FOLKm.key === 'Am' && FOLKm.moods.every((x) => x.progression.startsWith('Am') && x.progression.endsWith('Am')) && FOLKm.distinct >= 3 && /Some moods agree/.test(FOLKm.note),
+      `A minor tune: every mood starts and ends at home on Am, ${FOLKm.distinct} different progressions, and it says where they agree: ${Object.entries(prog(FOLKm)).map(([k, v]) => k + ': ' + v).join(' | ')}`);
+    const chosen = L.moodArrangements(tune(MARY, 100), { key: 'G', bpm: 50 });
+    ok(chosen.key === 'G' && chosen.moods.every((x) => x.segments.length === 4) && L.suggestChords(tune(MARY, 100), { key: 'G', bpm: 50, mood: 'dark' }).bpm === 50,
+      'A key and tempo you choose are kept by every mood (in G at 50 BPM: 4 bars each)');
+    const CHROM = Array.from({ length: 24 }, (_, i) => [60 + (i % 12), 1]), ch = L.suggestChords(tune(CHROM, 100)), chm = L.moodArrangements(tune(CHROM, 100));
+    ok(ch.keyUncertain && chm.moods.every((x) => x.segments.length === ch.segments.length && x.segments.every((s2) => s2.chord)),
+      `A chromatic run is called uncertain about its key (${ch.key}, others fit too), and every mood still gives one chord per bar without failing`);
+    const rep = L.moodArrangements(tune(Array.from({ length: 16 }, () => [64, 1]), 100));
+    ok(rep.moods.every((x) => x.segments.length === 4 && x.segments.every((s2) => s2.pcs.includes(4))) && rep.distinct >= 2,
+      `One note sung sixteen times: every chord in every mood contains that note (${Object.values(prog(rep)).join(' | ')})`);
+    const three = L.moodArrangements(tune([[60, 1], [62, 1], [64, 1]], 100)), none = L.moodArrangements([]);
+    ok(three.moods.length === 0 && /few more notes/.test(three.note) && none.moods.length === 0 && none.note === 'No notes yet.', 'Three notes or none: no moods, and it says so');
+    const pickN = tune([[67, 1], [72, 2], [76, 1], [74, 1], [72, 4], [67, 1], [72, 2], [76, 1], [79, 1], [77, 4]], 100, 1.8);
+    const pm = L.moodArrangements(pickN, { key: 'C', bpm: 100, beatsPerBar: 4, origin: 0 });
+    ok(pm.moods.every((x) => x.segments[0].start === 0 && x.segments[1].start === 2.4), 'With the beat that was sung to, a pickup stays a pickup in every mood (bar 2 starts at 2.4 s)');
+    const longN = []; for (let k = 0; k < 18; k++) longN.push(...MARY);
+    const ln = tune(longN, 100); const t0 = Date.now(); const lm = L.moodArrangements(ln); const ms = Date.now() - t0;
+    ok(ln[ln.length - 1].end > 240 && lm.moods.every((x) => x.segments.length === 144) && ms < 3000, `A melody almost six minutes long (${ln.length} notes): four moods of 144 bars in ${ms} ms`);
+    // tempo choices
+    const tc = L.tempoChoices(tune(MARY, 100)), tr = L.tempoChoices(tune(MARY, 100), { bpm: 96, beats: 4 });
+    ok(tc.bpm === 100 && !tc.free && /measured from the notes/.test(tc.words) && tc.choices.map((c) => c.label + ' ' + c.bpm).join(', ') === 'Measured 100, Half-time 50, Double-time 200',
+      `Tempo in words: "${tc.words}", with half-time and double-time to choose`);
+    ok(tr.bpm === 96 && tr.recorded && tr.choices[0].label === 'Recorded beat' && /sang to/.test(tr.words), `The beat sung to while recording is the tempo: "${tr.words}"`);
+    const fast = L.tempoChoices(tune(MARY, 140)), slowT = L.tempoChoices([{ midi: 60, start: 0, end: 1 }, { midi: 62, start: 1.9, end: 2.5 }, { midi: 64, start: 3.8, end: 4.5 }, { midi: 65, start: 5.7, end: 6.2 }, { midi: 67, start: 7.6, end: 8 }]);
+    ok(!fast.choices.some((c) => c.label === 'Double-time') && fast.choices.every((c) => c.bpm >= 30 && c.bpm <= 260) && slowT.choices.every((c) => c.bpm >= 30 && c.bpm <= 260),
+      `Half-time and double-time are offered only between 30 and 260 BPM (at 140: ${fast.choices.map((c) => c.label + ' ' + c.bpm).join(', ')}; slow: ${slowT.choices.map((c) => c.label + ' ' + c.bpm).join(', ')})`);
+    const amb = L.tempoChoices(tune(MARY, 50));
+    ok(amb.choices.some((c) => c.bpm === 50) && amb.choices.some((c) => c.bpm === 100), `Sung at 50 BPM, it may be heard at ${amb.bpm}: both 50 and 100 are among the choices (${amb.choices.map((c) => c.bpm).join(', ')})`);
+    const freeT = L.tempoChoices([0, 0.7, 1.1, 2.4, 2.9, 4.6, 5.0, 6.9].map((t, i) => ({ midi: 60 + (i % 3) * 2, start: t, end: t + 0.3 }))), noT = L.tempoChoices([]);
+    ok(freeT.free && /free time/.test(freeT.words) && /only a guide/.test(freeT.words) && noT.bpm === null && noT.free && noT.choices.length === 0,
+      `Free time is not called a steady beat: "${freeT.words}"; no notes: "${noT.words}"`);
+    const rub = L.tempoChoices(tune(MARY, 100, 0.3, 0.06));
+    ok(rub.bpm >= 95 && rub.bpm <= 105, `Rubato (±60 ms wobble) still finds about 100 BPM (${rub.bpm}): "${rub.words}"`);
+    const before = JSON.stringify(tune(MARY, 100)), notesT = tune(MARY, 100);
+    L.moodArrangements(notesT, { bpm: 200 }); L.tempoChoices(notesT); L.suggestChords(notesT, { mood: 'dark', bpm: 50 });
+    ok(JSON.stringify(notesT) === before, 'Moods and tempo choices never change the notes they are given');
+  }
   const chordTones = mary.segments.every((x) => x.pcs.length === 3 && x.fit >= 0 && x.fit <= 1);
   ok(chordTones, 'Each bar says which notes the chord has and how much of the melody in that bar belongs to it');
 

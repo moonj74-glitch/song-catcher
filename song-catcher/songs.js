@@ -909,8 +909,11 @@
     }
     c.sort((a, b) => b.score - a.score);
     const top = c.slice(0, 3).map((x) => ({ key: x.key, score: +x.score.toFixed(2) }));
-    const uncertain = n < 8 || top[0].score < 0.6 || top[0].score - top[1].score < 0.08;
-    return { candidates: top, uncertain, reason: n < 8 ? 'short melody' : uncertain ? 'several keys fit about equally' : '' };
+    // a melody that uses the twelve notes about equally (a chromatic run) has no key; a correlation would still
+    // pick one from tiny differences in length, so it is called uncertain whatever the scores say
+    const mean = h.reduce((a, b) => a + b, 0) / 12, flat = h.every((v) => v > 0) && Math.sqrt(h.reduce((a, v) => a + (v - mean) * (v - mean), 0) / 12) < 0.25 * mean;
+    const uncertain = n < 8 || flat || top[0].score < 0.6 || top[0].score - top[1].score < 0.08;
+    return { candidates: top, uncertain, reason: n < 8 ? 'short melody' : flat ? 'the melody uses every note about equally (chromatic)' : uncertain ? 'several keys fit about equally' : '' };
   };
   /* ---------- chord shapes (diagrams) ---------- */
   /* The notes of a chord quality, as half steps above the root: the ones a shape must have, and
@@ -1091,9 +1094,32 @@
     return { bpm: best.bpm, beat: best.beat, phase: best.phase, fit: +best.fit.toFixed(2), uncertain: best.fit < 0.75 || on.length < 8, reason: best.fit < 0.75 ? 'the notes do not keep a steady beat' : on.length < 8 ? 'short melody' : '' };
   };
   const DEG = {
-    major: [['I', 0, 'maj'], ['ii', 2, 'min'], ['iii', 4, 'min'], ['IV', 5, 'maj'], ['V', 7, 'maj'], ['vi', 9, 'min'], ['bVII', 10, 'maj'], ['I7', 0, '7'], ['IV7', 5, '7'], ['V7', 7, '7']],
-    minor: [['i', 0, 'min'], ['III', 3, 'maj'], ['iv', 5, 'min'], ['v', 7, 'min'], ['V', 7, 'maj'], ['VI', 8, 'maj'], ['VII', 10, 'maj'], ['i7', 0, 'm7'], ['iv7', 5, 'm7'], ['v7', 7, 'm7']],
+    major: [['I', 0, 'maj'], ['ii', 2, 'min'], ['iii', 4, 'min'], ['IV', 5, 'maj'], ['V', 7, 'maj'], ['vi', 9, 'min'], ['bVII', 10, 'maj'], ['I7', 0, '7'], ['IV7', 5, '7'], ['V7', 7, '7'],
+      ['iv', 5, 'min'], ['bVI', 8, 'maj'], ['bIII', 3, 'maj']], // (borrowed from the minor key: used only by the moods)
+    minor: [['i', 0, 'min'], ['III', 3, 'maj'], ['iv', 5, 'min'], ['v', 7, 'min'], ['V', 7, 'maj'], ['VI', 8, 'maj'], ['VII', 10, 'maj'], ['i7', 0, 'm7'], ['iv7', 5, 'm7'], ['v7', 7, 'm7'],
+      ['IV', 5, 'maj']], // (the Dorian major four: used only by the moods)
   };
+  /* Four moods for the same melody (creative possibilities, not rules). Each mood has its own family of chords
+     for a major and a minor key, how much it leans on each chord, the moves it likes and where it likes to end.
+     The melody still decides: every chord is scored on how many of the sung notes in its bar belong to it, and a
+     chord that clashes with the melody loses whatever the mood prefers, so a melody that spells out its chords
+     gets the same chords in every mood (and the app says so). Triads only, so shapes, playback, copy and
+     parsing all work as they do for the other styles. */
+  const MOODS = {
+    warm: { label: 'Warm / hopeful', words: 'major chords and gentle homecomings (IV to I, V to I)',
+      major: { chords: ['I', 'ii', 'IV', 'V', 'vi'], prior: { I: 0.2, IV: 0.16, V: 0.12, vi: 0.12, ii: 0.06 }, move: { 'I>V': 0.12, 'V>vi': 0.16, 'vi>IV': 0.16, 'IV>I': 0.14, 'V>I': 0.2, 'ii>V': 0.12, 'IV>V': 0.08 }, end: { I: 0.45 } },
+      minor: { chords: ['i', 'III', 'iv', 'VI', 'VII', 'V'], prior: { III: 0.2, VI: 0.2, VII: 0.15, i: 0.08, iv: 0.04, V: 0.05 }, move: { 'VI>VII': 0.15, 'VII>III': 0.15, 'iv>i': 0.1, 'VII>i': 0.1, 'III>VI': 0.1, 'V>i': 0.15 }, end: { i: 0.25, III: 0.25 } } },
+    melancholy: { label: 'Melancholy / intimate', words: 'minor chords in a major key, a soft landing',
+      major: { chords: ['I', 'ii', 'iii', 'IV', 'V', 'vi'], prior: { vi: 0.25, ii: 0.12, iii: 0.1, IV: 0.12, I: 0.06, V: 0.02 }, move: { 'IV>vi': 0.12, 'iii>vi': 0.15, 'vi>ii': 0.1, 'ii>IV': 0.08, 'vi>IV': 0.1, 'IV>I': 0.1 }, end: { vi: 0.35, I: 0.3, IV: 0.1 } },
+      minor: { chords: ['i', 'III', 'iv', 'v', 'VI'], prior: { i: 0.12, iv: 0.15, VI: 0.15, v: 0.1, III: 0.06 }, move: { 'iv>i': 0.15, 'VI>iv': 0.12, 'i>VI': 0.12, 'v>i': 0.1, 'i>iv': 0.1, 'III>VI': 0.08 }, end: { i: 0.45 } } },
+    dark: { label: 'Dark / tense', words: 'chords borrowed from the minor key (iv, ♭VI, ♭VII), or the minor key\'s tense major V',
+      major: { chords: ['I', 'iv', 'bVI', 'bVII', 'vi', 'iii', 'V', 'IV'], prior: { I: 0.12, iv: 0.15, bVI: 0.15, vi: 0.1, bVII: 0.06, iii: 0.06, V: 0.04, IV: 0 }, move: { 'iv>I': 0.2, 'bVI>bVII': 0.12, 'bVII>I': 0.1, 'bVI>iv': 0.1, 'vi>iv': 0.1, 'I>bVI': 0.08 }, end: { I: 0.3, vi: 0.2 } },
+      minor: { chords: ['i', 'iv', 'V', 'VI', 'v', 'VII'], prior: { i: 0.25, iv: 0.15, V: 0.12, VI: 0.1, v: 0.05, VII: 0.02 }, move: { 'V>i': 0.3, 'VI>V': 0.12, 'iv>V': 0.12, 'i>iv': 0.08, 'iv>i': 0.1 }, end: { i: 0.45, V: 0.1 } } },
+    americana: { label: 'Open road / Americana', words: 'I, IV and V with the flat-seven chord',
+      major: { chords: ['I', 'IV', 'V', 'bVII', 'ii', 'vi'], prior: { I: 0.22, IV: 0.22, V: 0.14, bVII: 0.12, ii: 0.03, vi: 0.02 }, move: { 'I>IV': 0.18, 'IV>I': 0.2, 'V>I': 0.2, 'bVII>IV': 0.15, 'bVII>I': 0.12, 'I>bVII': 0.1, 'IV>V': 0.1, 'V>IV': 0.08 }, end: { I: 0.45 } },
+      minor: { chords: ['i', 'VII', 'VI', 'IV', 'III', 'iv'], prior: { i: 0.22, VII: 0.18, VI: 0.1, IV: 0.08, III: 0.06, iv: 0.03 }, move: { 'VII>i': 0.18, 'i>VII': 0.1, 'VI>VII': 0.12, 'IV>i': 0.1, 'i>IV': 0.08 }, end: { i: 0.45 } } },
+  };
+  L.MOODS = Object.freeze(Object.keys(MOODS).map((id) => ({ id, label: MOODS[id].label, words: MOODS[id].words })));
   // Which chords each style picks from. Folk adds the flat seventh chord (G C D F in G, the
   // Mixolydian sound of much Americana); blues uses seventh chords, with blue notes counted as fitting.
   const STYLES = {
@@ -1132,10 +1158,13 @@
     const mode = k.minor ? 'minor' : 'major', flats = L.prefersFlats(k.name);
     const names = flats ? FLAT : SHARP;
     const style = STYLES[opts.style] ? opts.style : 'simple';
-    const use = STYLES[style][mode].map((r) => DEG[mode].find((d) => d[0] === r));
+    const mood = MOODS[opts.mood] ? MOODS[opts.mood][mode] : null; // a mood replaces the style's chords, weights and moves
+    const use = (mood ? mood.chords : STYLES[style][mode]).map((r) => DEG[mode].find((d) => d[0] === r));
+    const prior = (r) => (mood ? mood.prior[r] || 0 : PRIOR[r] || 0);
     const chords = use.map(([roman, deg, q]) => {
       const root = (k.root + deg) % 12;
-      return { roman, root, pcs: [root].concat(QUAL[q][0].map((iv) => (root + iv) % 12)), name: names[root] + QUAL[q][1] };
+      // a chord borrowed a flat degree down (♭III, ♭VI, ♭VII) is spelled with a flat: B♭ in C, never A#
+      return { roman, root, pcs: [root].concat(QUAL[q][0].map((iv) => (root + iv) % 12)), name: (roman[0] === 'b' ? FLAT : names)[root] + QUAL[q][1] };
     });
     const scale = (style === 'blues' ? BLUES_SCALE : SCALE)[mode].map((d) => (k.root + d) % 12);
     // the grid: bars from the tempo (estimated unless given), the first note taken as a downbeat
@@ -1163,7 +1192,10 @@
         const w = ov * (n.start >= sg.start && n.start < sg.start + len * 0.25 ? 1.3 : 1), pc = ((Math.round(n.midi) % 12) + 12) % 12;
         tw += w;
         chords.forEach((c, j) => {
-          const t = pc === c.root ? 1.15 : c.pcs.includes(pc) ? 1 : scale.includes(pc) ? -0.1 : -0.7;
+          // with a mood, a note that rubs against the chord (a half step above one of its notes, as F over C, or a
+          // tritone from its root, as E over B♭) counts nearly as badly as a note outside the key, so the borrowed
+          // colours go only where the melody lets them
+          const t = pc === c.root ? 1.15 : c.pcs.includes(pc) ? 1 : mood && (c.pcs.includes((pc + 11) % 12) || (pc - c.root + 12) % 12 === 6) ? -0.55 : scale.includes(pc) ? -0.1 : -0.7;
           sc[j] += w * t; if (c.pcs.includes(pc)) inTone[j] += w;
         });
       }
@@ -1171,13 +1203,14 @@
     });
     // the whole sequence at once (Viterbi): fit in each bar, how common each chord is, and the moves
     const N = segs.length, C = chords.length, isHome = (c) => HOME.includes(c.roman);
-    const score = (i, j) => local[i].sc[j] + (PRIOR[chords[j].roman] || 0) + (i === 0 && isHome(chords[j]) ? 0.25 : 0) + (i === N - 1 ? (isHome(chords[j]) ? 0.35 : chords[j].roman === 'V' || chords[j].roman === 'V7' ? 0.1 : 0) : 0);
+    const ending = (c) => (mood ? mood.end[c.roman] || 0 : isHome(c) ? 0.35 : c.roman === 'V' || c.roman === 'V7' ? 0.1 : 0);
+    const score = (i, j) => local[i].sc[j] + prior(chords[j].roman) + (i === 0 && isHome(chords[j]) ? 0.25 : 0) + (i === N - 1 ? ending(chords[j]) : 0);
     let best = chords.map((_, j) => score(0, j)); const back = [];
     for (let i = 1; i < N; i++) {
       const nb = [], bk = [];
       for (let j = 0; j < C; j++) {
         let m = -Infinity, arg = 0;
-        for (let a = 0; a < C; a++) { const mv = chords[a].roman + '>' + chords[j].roman, v = best[a] + (MOVE[mv] || 0) + (style === 'folk' ? FOLK_MOVE[mv] || 0 : 0); if (v > m) { m = v; arg = a; } }
+        for (let a = 0; a < C; a++) { const mv = chords[a].roman + '>' + chords[j].roman, v = best[a] + (mood ? mood.move[mv] || 0 : (MOVE[mv] || 0) + (style === 'folk' ? FOLK_MOVE[mv] || 0 : 0)); if (v > m) { m = v; arg = a; } }
         nb.push(m + score(i, j)); bk.push(arg);
       }
       best = nb; back.push(bk);
@@ -1186,10 +1219,47 @@
     for (let i = N - 1; i > 0; i--) pick[i - 1] = back[i - 1][pick[i]];
     const out = segs.map((sg, i) => {
       const c = chords[pick[i]];
-      const alts = chords.map((x, j) => ({ x, v: local[i].sc[j] + (PRIOR[x.roman] || 0) })).filter((a) => a.x !== c).sort((a, b) => b.v - a.v).slice(0, 3).map((a) => a.x.name);
+      const alts = chords.map((x, j) => ({ x, v: local[i].sc[j] + prior(x.roman) })).filter((a) => a.x !== c).sort((a, b) => b.v - a.v).slice(0, 3).map((a) => a.x.name);
       return Object.assign(sg, { chord: c.name, roman: c.roman, pcs: c.pcs, alts, fit: local[i].fit[pick[i]] == null ? null : +local[i].fit[pick[i]].toFixed(2) });
     });
-    return { key: k.name, keyUncertain: !opts.key && kc.uncertain, keyByEnding: !opts.key && !!home && home !== kc.candidates[0], autoKey: ((home || kc.candidates[0]) || {}).key || '', keyCandidates: kc, mode, bpm, bpmUncertain: !(opts.bpm > 0) && (est.uncertain || !bpm), tempoReason: est.reason || '', beatsPerChord: beats, segments: out, chords: chords.map((c) => ({ name: c.name, roman: c.roman, pcs: c.pcs })) };
+    return { key: k.name, keyUncertain: !opts.key && kc.uncertain, keyByEnding: !opts.key && !!home && home !== kc.candidates[0], autoKey: ((home || kc.candidates[0]) || {}).key || '', keyCandidates: kc, mode, bpm, bpmUncertain: !(opts.bpm > 0) && (est.uncertain || !bpm), tempoReason: est.reason || '', tempoFit: est.fit == null ? null : est.fit, mood: mood ? opts.mood : '', beatsPerChord: beats, segments: out, chords: chords.map((c) => ({ name: c.name, roman: c.roman, pcs: c.pcs })) };
+  };
+  /* The same melody under all four moods, with the same key, tempo, bars and start: what each mood gives, and
+     how far they differ. When the melody's own notes leave no room (they spell out the chords), the moods agree
+     and `note` says so instead of pretending otherwise. opts: as for suggestChords (key, bpm, beatsPerBar, per,
+     origin). Bounded: one Viterbi pass per mood over the bars. */
+  L.moodArrangements = function (notes, opts) {
+    const o = Object.assign({}, opts || {});
+    if ((notes || []).length < 4) return { key: '', moods: [], distinct: 0, note: notes && notes.length ? 'A few more notes are needed before chords can be suggested.' : 'No notes yet.' };
+    const first = L.suggestChords(notes, Object.assign({}, o, { mood: 'warm' }));
+    if (!first.segments.length) return { key: first.key, moods: [], distinct: 0, note: first.reason === 'no notes' ? 'No notes yet.' : 'No key could be found.' };
+    o.key = o.key || first.key; // every mood uses the same key (and tempo) as the first
+    if (!(o.bpm > 0) && first.bpm) o.bpm = first.bpm;
+    const moods = L.MOODS.map((m) => {
+      const r = m.id === 'warm' ? first : L.suggestChords(notes, Object.assign({}, o, { mood: m.id }));
+      return { id: m.id, label: m.label, words: m.words, segments: r.segments, progression: r.segments.map((x) => x.chord).join(' ') };
+    });
+    const uniq = new Set(moods.map((m) => m.progression));
+    const note = uniq.size === 1 ? 'The melody spells out these chords clearly, so all four moods agree here: the notes leave little room for a different colour.'
+      : uniq.size < moods.length ? 'Some moods agree: where the melody’s notes outline a chord, every mood has to use it.' : '';
+    return { key: first.key, bpm: first.bpm, moods, distinct: uniq.size, note };
+  };
+  /* Tempo choices for the chord card, in plain words. The beat sung to while recording is the tempo when there is
+     one; otherwise the measured guess, with how steady the notes were. Half-time and double-time are offered when
+     they stay between 30 and 260 BPM. Choosing one changes only the bars and chord timing, never the audio or
+     the notes. */
+  L.tempoChoices = function (notes, recorded) {
+    const est = L.estimateTempo(notes || []);
+    const base = recorded && recorded.bpm ? recorded.bpm : est.bpm;
+    if (!base) return { bpm: null, free: true, words: 'Free time: no steady beat could be found in these notes, so the bars are only a guide.', choices: [] };
+    const free = !recorded && est.fit != null && est.fit < 0.6;
+    const words = recorded ? `${base} BPM: the beat you sang to while recording.`
+      : free ? `About ${base} BPM, but the notes do not keep a steady beat (free time), so the bars are only a guide.`
+      : est.uncertain ? `About ${base} BPM (a guess: ${est.reason || 'the beat is not clear'}).` : `About ${base} BPM, measured from the notes.`;
+    const choices = [{ bpm: base, label: recorded ? 'Recorded beat' : 'Measured' }];
+    if (Math.round(base / 2) >= 30) choices.push({ bpm: Math.round(base / 2), label: 'Half-time' });
+    if (base * 2 <= 260) choices.push({ bpm: base * 2, label: 'Double-time' });
+    return { bpm: base, free, recorded: !!recorded, words, choices, fit: est.fit == null ? null : est.fit };
   };
   // A chord chart line for them: "| G | C | D | G |", or "| G C | D G |" with two chords a bar, four bars a line
   L.chordChartText = function (segments, perBar) {

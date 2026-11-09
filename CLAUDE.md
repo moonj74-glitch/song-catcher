@@ -151,6 +151,27 @@ The deploy is only the `song-catcher/` folder: code, styles, icons and the offli
 5. Jason's song lists (March 2025, 307 entries; 2026, 104 entries) still need a private, reviewed import when he makes them available to a session; chart layout still needs his approval on a real chart.
 6. Resume the completion matrix only after those release checks. The unfinished Stage 2–5 items remain unfinished; do not describe this core release as completion of the entire pitch.
 
+## SONG WRITERv1 (issue #4, draft PR from `claude/songwriter-insights-v1` into `vibe/consecutive-recordings-969dc2`)
+
+Phase 1 only, not released, no version or service-worker change. All of it is a preview worked out from the notes:
+it never changes the recording, the notes or stored data, and only a confirmed "Add to the song" (or Copy) keeps chords.
+
+- `SongLib.MOODS` / `suggestChords(notes, { mood })`: four moods (warm, melancholy, dark, americana), each with its own
+  chord list, prior, moves and ending per mode, inside the same Viterbi pass as the styles. Melody fit still dominates,
+  and with a mood a note a half step above a chord tone or a tritone from its root counts as a clash (-0.55), so
+  borrowed chords (iv, bVI, bVII in major; IV in minor) go only where the melody allows. Without a mood the four
+  styles are exactly as before (test-songs checks this). Borrowed chords are named with flats (B♭ in C).
+- `SongLib.moodArrangements` (same key, tempo, bars for all four; says when the melody leaves no room),
+  `SongLib.tempoChoices` (recorded beat first; measured with fit; half/double within 30-260; free time never shown
+  as a steady beat). Tap tempo reuses the existing `SongLib.tapTempo`. `keyCandidates` now calls a melody that uses
+  all twelve notes about equally uncertain.
+- app.js `renderSongwriting`: the summary under "The notes you sang" (`#swSummary`), mood buttons (`#swMoods`, one tap
+  plays through the existing `startPlayback`, a second tap stops), `#swHear` (synth notes or the recording),
+  tempo words/chips/tap. Moods are never stored; the existing `#chToSong` tap is the only save and adds the
+  shown arrangement (mood named) to the song's spare lines only. Choosing a list in "Choose from" returns to Standard.
+- Tests: mood/tempo fixtures in `tests/test-songs.js`; `tests/e2e-songwriter.js` (port 8786, 390x844).
+- Phase 2 (range, capo, phrases, motifs, prompts) not started.
+
 ## Review history
 
 - **Jason, Nov 1 ("keep improving it") → v0.8.1, v0.8.2, v0.9.0, v0.9.1, v0.9.2:** bars and chords on the note grid; joining two ideas; keeping part of an idea as a new one (found while testing it: Return did nothing in a dialog with two text boxes, because browsers submit such a form only when it has a submit button; fixed for every dialog); fingering preferences and the other positions of the chosen note (rules chosen by measurement on random melodies: a first "stay in one place" made only from heavier hand-move costs barely differed from Easiest, so One position chooses a four-fret window for the whole melody instead); syllable counts in Write. An independent review of the v0.9.0–0.9.2 changes found 10 issues, all fixed with checks that fail on the earlier code: the beat lights ran on the clock and got ahead of the recording after a ridden-out interruption (now anchored to the samples received, `Rec.samplesIn`); a recording saved from the rescue panel lost its beat; keepPart dropped the protected time of a corrected note left out of the part (now added to `cleared`), could cut past the decoded end (empty notes a restore would refuse), and did not carry the fingering; keepPart and joinIdeas built new, freshly checked recordings from a stored recording without checking it against its own check value (now `recordingOk`); sheet music of 1–3 notes used 100 BPM with the sung beat's bars; the invisible submit button let Return on a checkbox save a dialog (now only from a text box); the Folk-only `v>i` pull leaked into Every chord in minor keys (now `FOLK_MOVE`; Simple and Every chord match v0.8.2 on 600 random melodies); `fmtTime` printed 9.96 s as 0:010.0 and the From/To boxes used a keypad without a colon on iPhone. Folk and Blues chord styles; a silent beat to sing to while recording, kept with the idea and used to count bars from the start of the recording (so a pickup is not moved onto beat one). Each with checks (`e2e-chords`, `e2e-join`, `test-songs`, `e2e-guitar-tab` for a damaged beat on restore). The recording-safety suites still pass with the beat lights in place.
