@@ -447,16 +447,20 @@
         while (hi < turns.length - 1 && link(turns[hi], turns[hi + 1])) hi++;
         if (hi - lo >= 2) vib.add(p);
       }
-      // A step at the very start of a freshly attacked note (after silence or a dip in loudness), up
-      // to 2 1/2 semitones below it, is a scoop into the note: a scoop and a vibrato swing can
-      // cancel out into a flat moment. (A quick note reached without a new attack is not a scoop.)
-      let fresh = sg.a === 0 || isNaN(mf[sg.a - 1]);
-      for (let k = Math.max(1, sg.a - 3); k <= Math.min(n - 2, sg.a + 3) && !fresh; k++) fresh = dipDepth(k, Math.max(0, k - span), Math.min(n - 1, k + span)) > 0;
+      // A step near the start of a freshly attacked note (after silence or a dip in loudness), up to
+      // 2 1/2 semitones below it and before the note's own pitch is first reached, is a scoop into
+      // the note: a scoop and a vibrato swing can cancel out into a flat moment. In the same way a
+      // step just below the note at its very end, where the sound stops or is attacked again, is a
+      // fall-off. (A quick note reached or left without a new attack is neither.)
+      const attackNear = (k0) => { for (let k = Math.max(1, k0 - 3); k <= Math.min(n - 2, k0 + 3); k++) if (dipDepth(k, Math.max(0, k - span), Math.min(n - 1, k + span)) > 0) return true; return false; };
+      const fresh = sg.a === 0 || isNaN(mf[sg.a - 1]) || attackNear(sg.a), endsHere = sg.b === n - 1 || isNaN(mf[sg.b + 1]) || attackNear(sg.b + 1);
+      let reached = sg.b; for (let k = sg.a; k <= sg.b; k++) if (!isNaN(mf[k]) && Math.abs(mf[k] - centre) <= 0.35) { reached = k; break; }
+      const scoopEnd = sg.a + Math.round(0.15 / hop), below = (p) => p.level < centre && centre - p.level <= 2.5;
       // A step at either edge within a semitone of the neighbouring piece it touches is that
       // neighbour's last (or first) moment, read through the window: it stays where step 3 put it.
       const prevL = segs[si - 1] && segs[si - 1].b >= sg.a - 3 ? edgeLevel(segs[si - 1], true) : [];
       const nextL = segs[si + 1] && segs[si + 1].a <= sg.b + 3 ? edgeLevel(segs[si + 1], false) : [];
-      pls = pls.filter((p) => !vib.has(p) && !(fresh && p.s - sg.a <= 2 && p.level < centre && centre - p.level <= 2.5) &&
+      pls = pls.filter((p) => !vib.has(p) && !(fresh && below(p) && (p.s - sg.a <= 2 || (p.s <= scoopEnd && p.e < reached))) && !(endsHere && below(p) && sg.b - p.e <= 2) &&
         !(p.s - sg.a <= 2 && nearAny(p.level, prevL)) && !(sg.b - p.e <= 2 && nearAny(p.level, nextL)));
       if (!pls.length) { withQuick.push(sg); continue; }
       const anchors = [];
