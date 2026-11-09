@@ -161,7 +161,9 @@ pieces, because a tracker's octave misreading looks the same (`tests/test-voice.
 (27 checks; 13 fail on `07a4f5e`), `tests/e2e-runs.js` (port 8787). The recorder is unchanged. Not established: Penny's
 own performance (no audio from her yet; use Export, Original recording, privately; never commit it). Known limits: a
 trill of 80 ms notes still reads as one wobbling note; a run over vibrato on the held note, or with more than about 10
-cents of wobble, needs the option.
+cents of wobble, needs the option. Benchmark (`N=120`, against `07a4f5e`): with the option off, identical on every style
+for `SEED=777` except wide vibrato 0.026 -> 0.025 errors per note, and identical on every style for `SEED=4242`; with
+the option on (`SEED=777`), scoops unchanged and 4 of 120 wide-vibrato (70-90 cent) melodies gain a note.
 
 ## Review history
 
