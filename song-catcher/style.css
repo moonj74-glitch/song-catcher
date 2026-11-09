@@ -367,3 +367,24 @@ dialog:not([open]) { display: none; }
 /* Syllable counts in Write's preview: at the end of each lyric line, out of the way */
 .ch-line.counted { position: relative; padding-right: 2.4em; }
 .ch-syl { position: absolute; right: 0; bottom: 0.1em; min-width: 1.6em; text-align: center; font-size: 0.72em; font-weight: 700; color: var(--muted); background: var(--card); border: 1px solid var(--line); border-radius: 999px; padding: 0 0.35em; font-variant-numeric: tabular-nums; }
+
+/* Songwriting: the summary under the notes, moods, tempo choices (SONG WRITERv1) */
+.sw-summary { display: flex; flex-wrap: wrap; gap: 6px 14px; width: 100%; margin-top: 10px; padding: 10px 12px; border-radius: 12px; text-align: left; background: var(--accent-soft); border: 1px solid var(--line); color: var(--ink); cursor: pointer; }
+.sw-summary .sw-item { display: flex; flex-direction: column; min-width: 0; }
+.sw-summary small { font-size: .72rem; color: var(--muted); }
+.sw-summary b { font-size: 1.05rem; }
+.sw-summary .sw-prog { flex: 1 1 180px; }
+.sw-summary .sw-prog b { color: var(--accent); white-space: normal; word-break: break-word; }
+.sw-moods { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 6px; }
+.sw-mood { display: inline-flex; flex-direction: column; align-items: center; min-width: 74px; min-height: 48px; padding: 6px 10px; border-radius: 12px; line-height: 1.15; }
+.sw-mood small { font-size: .72rem; color: var(--muted); }
+.sw-mood.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.sw-mood.on small { color: inherit; opacity: .85; }
+.sw-mood.playing { box-shadow: 0 0 0 3px var(--accent-soft); }
+.sw-hear { margin: 2px 0 6px; }
+.sw-hear label { display: block; font-size: 0.9rem; }
+.sw-hear select { display: block; width: 100%; max-width: 22rem; margin-top: 4px; }
+.sw-tempo { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 6px 0; }
+.sw-chips { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.sw-chips button, .sw-tap { min-height: 40px; padding: 4px 10px; border-radius: 10px; font-size: .9rem; }
+.sw-chips button.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
