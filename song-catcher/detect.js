@@ -344,6 +344,149 @@
       }
       segs.push({ a: start, b: b, why: 'end' });
     }
+    // 3b. Quick notes inside one sound: runs, turns and riffs. Step 3 judges moves over about one
+    //     vibrato cycle, so notes of 80-100 ms sung without a break are averaged away. A quick note
+    //     still holds its pitch flat for a moment; vibrato never does (it swings smoothly, so a
+    //     5 Hz vibrato even 90 cents wide stays within 0.15 of a semitone for under 4 readings).
+    //     So a stretch that holds within 0.15 of a semitone for 4 readings (about 46 ms), clearly
+    //     voiced, at least 3/4 of a semitone from the note around it, is a note of its own.
+    //     Brief jumps of exactly an octave are left alone here (the tracker's octave mistakes look
+    //     the same), unless the "fast runs and ornaments" option is on: then they are kept, and
+    //     shorter, slightly less steady steps (3 readings within a quarter semitone) count too.
+    const orn = !!opts.ornaments, PL = orn ? 3 : 4, SPREAD = orn ? 0.25 : 0.15, CLEAR = orn ? 0.25 : 0.2;
+    const isOctave = (d) => Math.abs(Math.abs(d) - 12) < 0.5 || Math.abs(Math.abs(d) - 24) < 0.5;
+    // every stretch from a to b that holds its pitch (steady, clearly voiced, long enough), judged on
+    // the readings themselves: the median filter flattens the tip of a vibrato swing and the start
+    // of a scoop into short false plateaus
+    const steadyStretches = (a, b, whole) => { // (whole: a b is a piece of its own, cut where the pitch moved, so no move inside it is needed)
+      const out = [];
+      for (let k = a; k <= b;) {
+        if (isNaN(m[k]) || isNaN(mf[k])) { k++; continue; }
+        let lo = m[k], hi = m[k], e = k, apSum = ap[k], c = 1;
+        for (let j = k + 1; j <= b && !isNaN(m[j]) && !isNaN(mf[j]); j++) {
+          const l2 = Math.min(lo, m[j]), h2 = Math.max(hi, m[j]);
+          if (h2 - l2 > SPREAD) break;
+          lo = l2; hi = h2; e = j; apSum += ap[j]; c++;
+        }
+        // and the pitch must arrive or leave faster than it moves inside: a slide passes through
+        // every pitch at one speed, so it never holds one (no note for every semitone of a slide)
+        const inside = Math.abs(m[e] - m[k]) / Math.max(1, e - k);
+        // (a jump through a reading or two with no pitch is an abrupt move too, but only
+        //  when the pitch comes back on the other side of the gap; the end of the sound is not)
+        const voicedNear = (from, to) => { for (let j = Math.max(a, Math.min(from, to)); j <= Math.min(b, Math.max(from, to)); j++) if (!isNaN(m[j])) return true; return false; };
+        const moveIn = k - 1 >= a && (isNaN(m[k - 1]) || isNaN(m[k - 2])) ? (voicedNear(k - 4, k - 1) ? 1 : 0) : k - 3 >= a && !isNaN(m[k - 3]) ? Math.abs(m[k] - m[k - 3]) / 3 : 0;
+        const moveOut = e + 1 <= b && (isNaN(m[e + 1]) || isNaN(m[e + 2])) ? (voicedNear(e + 1, e + 4) ? 1 : 0) : e + 3 <= b && !isNaN(m[e + 3]) ? Math.abs(m[e + 3] - m[e]) / 3 : 0;
+        const outside = Math.max(moveIn, moveOut);
+        if (c >= PL && apSum / c <= CLEAR && (whole || (outside >= 0.1 && outside >= 3 * inside))) { out.push({ s: k, e, level: (lo + hi) / 2 }); k = e + 1; } else k++;
+      }
+      return out;
+    };
+    const withQuick = [];
+    // the pitch where a neighbouring piece meets this one (its last or first few readings)
+    const edgeLevel = (sg, last) => {
+      if (!sg) return [];
+      const v = [], all = []; for (let k = last ? sg.b : sg.a; last ? k >= sg.a : k <= sg.b; k += last ? -1 : 1) if (!isNaN(mf[k])) { if (v.length < 6) v.push(mf[k]); all.push(mf[k]); }
+      return [median(v), median(all)]; // where it meets this piece, and its own pitch (vibrato may swing its edge away)
+    };
+    const nearAny = (x, levels) => levels.some((l) => Math.abs(x - l) < 1);
+    for (let si = 0; si < segs.length; si++) {
+      const sg = segs[si];
+      const v = []; for (let k = sg.a; k <= sg.b; k++) if (!isNaN(mf[k])) v.push(mf[k]);
+      const steady = v.length >= 2 * PL ? steadyStretches(sg.a, sg.b) : [];
+      // the note's own level: the middle of its readings, leaving out the quick notes found (two
+      // quick notes may share a piece, and then the middle falls on the move between them)
+      // (judged on the middle 70 % of the piece, so a glide into or out of it does not pull the level)
+      const ca = sg.a + Math.floor(0.15 * (sg.b - sg.a)), cb = sg.b - Math.floor(0.15 * (sg.b - sg.a));
+      const core = (skip) => { const w = []; for (let k = ca; k <= cb; k++) if (!isNaN(mf[k]) && !(skip && skip(k))) w.push(mf[k]); return w; };
+      let centre = median(core()), pls = [];
+      for (let round = 0; round < 3 && steady.length; round++) {
+        pls = steady.filter((p) => { const d = p.level - centre; return Math.abs(d) >= 0.75 && Math.abs(d) <= 24.5 && (orn || !isOctave(d)); });
+        const rest = core((k) => pls.some((p) => k >= p.s && k <= p.e));
+        const c2 = rest.length >= PL ? median(rest) : centre;
+        if (Math.abs(c2 - centre) < 0.05) break;
+        centre = c2;
+      }
+      // Vibrato read through the tracker's 46 ms window can look flat at the tips of a wide swing,
+      // even on both sides of the note at a slow 4-5 Hz. But vibrato keeps turning back and forth:
+      // three or more turns in a row, each 45-160 ms after the last, swinging 0.5 to 1.9 semitones.
+      // A run turns once (C D E D C turns only at E, and its neighbours are 4 semitones away). A
+      // step that is one of such a chain of turns is a vibrato tip, not a note.
+      const turns = []; // turning points of the readings (moves of at least 0.3 of a semitone)
+      {
+        let hiK = -1, loK = -1, dir = 0;
+        for (let k = sg.a; k <= sg.b; k++) {
+          if (isNaN(m[k])) continue;
+          if (hiK < 0) { hiK = loK = k; continue; }
+          if (m[k] > m[hiK]) hiK = k;
+          if (m[k] < m[loK]) loK = k;
+          if (dir <= 0 && m[k] >= m[loK] + 0.3) { if (dir < 0 || loK > sg.a + 1) turns.push(loK); dir = 1; hiK = k; }
+          else if (dir >= 0 && m[k] <= m[hiK] - 0.3) { if (dir > 0 || hiK > sg.a + 1) turns.push(hiK); dir = -1; loK = k; }
+        }
+        // the last swing before the piece ends (cut off by the next note, so never confirmed)
+        const lastK = dir > 0 ? hiK : dir < 0 ? loK : -1;
+        if (lastK >= 0 && (!turns.length || lastK > turns[turns.length - 1])) turns.push(lastK);
+      }
+      const link = (x, y) => { const dt = Math.abs(t[y] - t[x]), dv = Math.abs(m[y] - m[x]); return dt >= 0.045 && dt <= 0.16 && dv >= 0.5 && dv <= (orn ? 1.75 : 2.2); }; // (with ornaments on, a whole-tone trill is not vibrato)
+      const vib = new Set();
+      // and, more simply: within 150 ms a vibrato tip swings to the other side of the note without
+      // settling on the note in between
+      const swing = Math.round(0.15 / hop), atCentre = steady.filter((p) => Math.abs(p.level - centre) < 0.35);
+      for (const p of pls) {
+        const d = p.level - centre;
+        for (let j = Math.max(sg.a, p.s - swing); j <= Math.min(sg.b, p.e + swing) && !vib.has(p); j++) {
+          if (isNaN(m[j]) || (m[j] - centre) * Math.sign(d) > -0.35 * Math.abs(d)) continue;
+          const lo = Math.min(j, p.s), hi = Math.max(j, p.e);
+          if (!atCentre.some((c) => c.s > lo && c.e < hi)) vib.add(p);
+        }
+      }
+      for (const p of pls) {
+        const i0 = turns.findIndex((k) => k >= p.s - 1 && k <= p.e + 1);
+        if (i0 < 0) continue; // the pitch passes through this step (C D E): never vibrato
+        let lo = i0, hi = i0;
+        while (lo > 0 && link(turns[lo - 1], turns[lo])) lo--;
+        while (hi < turns.length - 1 && link(turns[hi], turns[hi + 1])) hi++;
+        if (hi - lo >= 2) vib.add(p);
+      }
+      // A step near the start of a freshly attacked note (after silence or a dip in loudness), up to
+      // 2 1/2 semitones below it and before the note's own pitch is first reached, is a scoop into
+      // the note: a scoop and a vibrato swing can cancel out into a flat moment. In the same way a
+      // step just below the note at its very end, where the sound stops or is attacked again, is a
+      // fall-off. (A quick note reached or left without a new attack is neither.)
+      const attackNear = (k0) => { for (let k = Math.max(1, k0 - 3); k <= Math.min(n - 2, k0 + 3); k++) if (dipDepth(k, Math.max(0, k - span), Math.min(n - 1, k + span)) > 0) return true; return false; };
+      const fresh = sg.a === 0 || isNaN(mf[sg.a - 1]) || attackNear(sg.a), endsHere = sg.b === n - 1 || isNaN(mf[sg.b + 1]) || attackNear(sg.b + 1);
+      let reached = sg.b; for (let k = sg.a; k <= sg.b; k++) if (!isNaN(mf[k]) && Math.abs(mf[k] - centre) <= 0.35) { reached = k; break; }
+      const scoopEnd = sg.a + Math.round(0.15 / hop), below = (p) => p.level < centre && centre - p.level <= 2.5;
+      // A step at either edge within a semitone of the neighbouring piece it touches is that
+      // neighbour's last (or first) moment, read through the window: it stays where step 3 put it.
+      const prevL = segs[si - 1] && segs[si - 1].b >= sg.a - 3 ? edgeLevel(segs[si - 1], true) : [];
+      const nextL = segs[si + 1] && segs[si + 1].a <= sg.b + 3 ? edgeLevel(segs[si + 1], false) : [];
+      pls = pls.filter((p) => !vib.has(p) && !(fresh && below(p) && (p.s - sg.a <= 2 || (p.s <= scoopEnd && p.e < reached))) && !(endsHere && below(p) && sg.b - p.e <= 2) &&
+        !(p.s - sg.a <= 2 && nearAny(p.level, prevL)) && !(sg.b - p.e <= 2 && nearAny(p.level, nextL)));
+      if (!pls.length) { withQuick.push(sg); continue; }
+      const anchors = [];
+      // between quick notes: the note's own pitch held again (a piece of its own), or only the move
+      // (a return to the note's own pitch needs one reading less, but must hold still: a slide that
+      //  only passes through it does not count)
+      const between = (s, e) => {
+        let f = -1, l = -1, c = 0, lo = Infinity, hi = -Infinity;
+        for (let j = s; j <= e; j++) if (!isNaN(mf[j]) && !isNaN(m[j]) && Math.abs(mf[j] - centre) <= 0.35) { if (f < 0) f = j; l = j; c++; lo = Math.min(lo, m[j]); hi = Math.max(hi, m[j]); }
+        if (c >= Math.max(2, PL - 1) && (hi - lo <= 2 * SPREAD || steady.some((p) => p.s <= l && p.e >= f && Math.abs(p.level - centre) < 0.35))) anchors.push({ s: f, e: l, level: centre });
+      };
+      let from = sg.a;
+      for (const p of pls) { if (p.s > from) between(from, p.s - 1); anchors.push(Object.assign(p, { quick: true })); from = p.e + 1; }
+      if (from <= sg.b) between(from, sg.b);
+      // cut each move where the pitch comes nearer the next level than the last
+      let pieceStart = sg.a;
+      for (let i = 0; i < anchors.length - 1; i++) {
+        const A = anchors[i], B = anchors[i + 1];
+        let cut = B.s;
+        for (let j = A.e + 1; j < B.s; j++) if (!isNaN(mf[j]) && Math.abs(mf[j] - B.level) < Math.abs(mf[j] - A.level)) { cut = j; break; }
+        withQuick.push({ a: pieceStart, b: cut - 1, why: 'pitch', quick: true }); // (every piece here holds its pitch)
+        pieceStart = cut;
+      }
+      withQuick.push({ a: pieceStart, b: sg.b, why: sg.why, quick: true });
+    }
+    segs = withQuick;
     // 4. split repeated notes at clear dips in loudness
     const split2 = [];
     for (const sg of segs) {
@@ -355,7 +498,7 @@
           cur = k + 1;
         }
       }
-      split2.push({ a: cur, b: sg.b, why: sg.why });
+      split2.push({ a: cur, b: sg.b, why: sg.why, quick: sg.quick });
     }
     segs = split2;
     // 5. describe each segment
@@ -372,7 +515,7 @@
         for (let j = k + 1; j < k + minFrames; j++) if (Math.abs(vals[j] - vals[k]) > 0.2) { held = false; break; }
       }
       return {
-        a: sg.a, b: sg.b, why: sg.why,
+        a: sg.a, b: sg.b, why: sg.why, quick: !!sg.quick,
         start: t[sg.a] - hop / 2, end: t[sg.b] + hop / 2,
         raw: median(core), conf: cn ? conf / cn : 0, nv: vals.length, held,
         first: median(vals.slice(0, 3)), last: median(vals.slice(-3)),
@@ -384,7 +527,7 @@
     //     glides into (a scoop, even with a fresh attack after it) or away from (a fall-off).
     for (let i = 0; i < notes.length; i++) {
       const g = notes[i], prev = notes[i - 1], next = notes[i + 1];
-      if (g.held || g.end - g.start > 0.25) continue;
+      if (g.held || g.quick || g.end - g.start > 0.25) continue;
       const move = Math.abs(g.last - g.first);
       if (move < 0.4 || g.hi - g.lo > move + 0.3) continue; // not a steady glide
       const close = (o, gap) => o && gap < 0.08 + 1e-6;
@@ -400,7 +543,7 @@
       changed = false;
       for (let i = 0; i < notes.length; i++) {
         const nt = notes[i];
-        if (nt.end - nt.start >= minDur) continue;
+        if (nt.end - nt.start >= minDur || nt.quick) continue; // (a quick note held its pitch: it stays)
         const prev = notes[i - 1], next = notes[i + 1];
         const near = (o) => o && Math.abs(o.start - nt.end) < 3 * hop + 0.001 || (o && Math.abs(nt.start - o.end) < 3 * hop + 0.001);
         let target = null;
@@ -435,6 +578,9 @@
       const inside = touching(a, b) && touching(b, c) && a.midi === c.midi && octaveFrom(a);
       const atStart = !touching(a, b) && touching(b, c) && octaveFrom(c) && b.end - b.start < 0.15 && c.end - c.start > b.end - b.start;
       const atEnd = touching(a, b) && !touching(b, c) && octaveFrom(a) && b.end - b.start < 0.15 && a.end - a.start > b.end - b.start;
+      // With "fast runs and ornaments" on, a jump inside a note that holds its new pitch steadily
+      // (a yodel-like flip up and back) is taken as sung: the singer asked for ornaments to be kept.
+      if (inside && orn && steadyStretches(b.a, b.b, true).length) continue;
       // Only the pitch is corrected. Whether pieces then join is left to step 8, which joins
       // only across pitch changes, never across a re-attack, so repeated notes stay separate.
       if (inside || atEnd) b.midi = a.midi;
@@ -535,7 +681,7 @@
     const x = SC.resample(samples, sr, SC.ANALYSIS_RATE);
     const sens = opts.sensitivity == null ? 0.5 : opts.sensitivity; // 0..1
     const meas = await SC.measure(x, SC.ANALYSIS_RATE, { voicing: 0.18 + sens * 0.24, gate: 0.11 - sens * 0.08, shouldCancel:opts.shouldCancel }, onProgress);
-    const seg = SC.segment(meas, {});
+    const seg = SC.segment(meas, { ornaments: !!opts.ornaments });
     let id = 1;
     seg.notes.forEach((nt) => { nt.id = 'n' + (id++) + '_' + Math.random().toString(36).slice(2, 7); nt.span = [nt.start, nt.end]; });
     const line = [];
