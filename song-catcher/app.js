@@ -1550,6 +1550,9 @@
   let analysisSerial = 0;
   async function analyze(mode) {
     const editor = cur; if (!editor) return;
+    // Detect again and Start over replace the notes: a preview still playing the old notes and chords would no
+    // longer match the screen, so it stops first, as the Stop button would (found when integrating SONG WRITERv1/v3)
+    if ((mode === 'keep' || mode === 'fresh') && play.on) stopPlayback();
     const idea = editor.idea, job = ++analysisSerial;
     const current = () => cur === editor && job === analysisSerial;
     const pr = $('#progress'); pr.hidden = false; $('#pfill').style.width = '0%';
