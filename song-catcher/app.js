@@ -98,7 +98,7 @@
       exportRequestedAt: 0, exportRequestedKey: '', verifiedAt: 0, verifiedKey: '',
     }, o);
   }
-  const errName = (e) => (e && (e.name || e.message)) || 'unknown error';
+  const errName = (e) => (e && e.name && e.name !== 'Error' ? e.name : e && e.message) || 'unknown error';
   const defaultTitle = (ms) => 'Idea – ' + new Date(ms).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 
   /* ================= notices ================= */
@@ -452,14 +452,16 @@
     const silentTake = Rec.captured > 0 && Rec.peak === 0;
     let idea = null, finalErr = null;
     try {
-      idea = await finalizeSession(session, Rec.held);
+      // The half-second pieces stay stored until the readback below has verified the saved file,
+      // so a failed verification still leaves the audio recoverable on this device after a reload.
+      idea = await finalizeSession(session, Rec.held, true);
       // A take is never reported as saved before the stored recording has been read back and matches.
       if (idea) {
         const back = await storedAudio(idea.id, idea.audioCrc, idea.audioSize);
         if (back.state !== 'ok') {
           try { await txn(['ideas', 'audio'], (t) => { t.objectStore('ideas').delete(idea.id); t.objectStore('audio').delete(idea.id); }); } catch (x) {}
           idea = null; finalErr = new Error('the saved recording did not match when read back');
-        }
+        } else await dropPieces(session);
       }
     } catch (e) { finalErr = e; }
     const why = {
@@ -585,8 +587,11 @@
   }
 
   /* Turns saved half-second pieces (plus any still in memory) into one WAV file and a new idea.
-     Safe to run after a crash. Throws if the device cannot store the result; nothing is lost then. */
-  async function finalizeSession(sessionId, extra) {
+     Safe to run after a crash. Throws if the device cannot store the result; nothing is lost then.
+     With keepPieces, the half-second pieces and the session stay stored: the caller removes them
+     only after the saved recording has been read back and verified, so a failed verification still
+     leaves the recoverable audio on the device (across a reload, even). */
+  async function finalizeSession(sessionId, extra, keepPieces) {
     const sess = await store.get('sessions', sessionId);
     const lo = sessionId + '|', hi = sessionId + '|~';
     const keys = await store.rangeKeys('chunks', lo, hi);
@@ -596,20 +601,26 @@
     for (const p of extra || []) if (!keys.includes(p.key)) pieces.push(p);
     pieces.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
     let n = 0; for (const p of pieces) n += p.pcm.length;
-    if (n === 0) { await txn(['sessions', 'chunks'], (t) => { t.objectStore('sessions').delete(sessionId); keys.forEach((k) => t.objectStore('chunks').delete(k)); }); return null; }
+    if (n === 0) { await dropPieces(sessionId); return null; }
     const pcm = new Int16Array(n);
     let o = 0; for (const p of pieces) { pcm.set(p.pcm, o); o += p.pcm.length; }
     const wav = SC.encodeWav(pcm, sess.sampleRate);
     const title = sess.title || defaultTitle(sess.startedAt);
     const idea = newIdea({ title, createdAt: sess.startedAt, source: 'recording', audioName: safeName(title) + '.wav', audioMime: 'audio/wav', audioSize: wav.byteLength, audioCrc: SC.crc32(new Uint8Array(wav)), duration: n / sess.sampleRate });
     if (validBeat(sess.beat)) idea.beat = { bpm: sess.beat.bpm, beats: sess.beat.beats };
-    await txn(['ideas', 'audio', 'chunks', 'sessions'], (t) => {
+    await txn(['ideas', 'audio'], (t) => {
       t.objectStore('audio').put({ buf: wav, mime: 'audio/wav', name: idea.audioName }, idea.id);
       t.objectStore('ideas').put(idea);
-      keys.forEach((k) => t.objectStore('chunks').delete(k));
-      t.objectStore('sessions').delete(sessionId);
     });
+    if (!keepPieces) await dropPieces(sessionId, keys);
     return idea;
+  }
+  /* Removes a session and its stored half-second pieces. */
+  async function dropPieces(sessionId, keys) {
+    try {
+      const ks = keys || await store.rangeKeys('chunks', sessionId + '|', sessionId + '|~');
+      await txn(['sessions', 'chunks'], (t) => { t.objectStore('sessions').delete(sessionId); ks.forEach((k) => t.objectStore('chunks').delete(k)); });
+    } catch (e) {}
   }
 
   async function checkRecovery() {
@@ -1727,6 +1738,8 @@
           s += `<text x="${x + 3}" y="${yD(STAFF_HI) + 4}" font-size="9" fill="${muted}">${i + 1}</text>`;
         });
       }
+      let lastLblX = -Infinity, lblBelow = false;
+      const seenAcc = new Set(); // staff positions that already got a sharp in this melody
       ns.forEach((n, i) => {
         const x = left + n.start * z, yy = y(n.midi), d = dOf(n.midi);
         let led = '';
@@ -1734,11 +1747,21 @@
         if (d > STAFF_HI) for (let p = STAFF_HI + 2; p <= d; p += 2) led += `<line x1="${x - L * 0.8}" y1="${yD(p)}" x2="${x + L * 0.8}" y2="${yD(p)}" stroke="${ink}" stroke-width="1.3"/>`;
         const up = d < 41; // below the middle line: stem up
         const sx = up ? x + L * 0.42 : x - L * 0.42, sy = up ? yy - L * 2.6 : yy + L * 2.6;
-        const ly = Math.max(10, yy - L * 0.95);
-        s += `<g data-i="${i}">${led}` +
+        // the accidental, written before the head like on paper (no key signature is drawn, so a
+        // natural sign is only shown when it cancels a sharp/flat earlier in the melody)
+        const pc = n.midi % 12;
+        let acc = '';
+        if ([1, 3, 6, 8, 10].includes(pc)) { acc = '♯'; seenAcc.add(d); }
+        else if (seenAcc.has(d)) acc = '♮'; // a natural cancelling the earlier sharp at this staff position
+        const accEl = acc ? `<text class="acc" x="${(x - L * 1.05).toFixed(1)}" y="${(yy + L * 0.28).toFixed(1)}" font-size="${Math.round(L * 1.05)}" text-anchor="middle" fill="${ink}">${acc}</text>` : '';
+        // the note name above the head, moved below it when notes sit close together, so labels never overlap
+        let lblEl = '';
+        if (x - lastLblX > 30) { lblEl = `<text class="lbl" x="${x}" y="${Math.max(10, yy - L * 0.95).toFixed(1)}" font-size="10" text-anchor="middle" fill="${muted}">${SC.midiName(n.midi)}</text>`; lastLblX = x + 14; lblBelow = false; }
+        else if (!lblBelow) { lblEl = `<text class="lbl" x="${x}" y="${(yy + L * 1.15).toFixed(1)}" font-size="10" text-anchor="middle" fill="${muted}">${SC.midiName(n.midi)}</text>`; lblBelow = true; }
+        s += `<g data-i="${i}">${led}${accEl}` +
           `<ellipse class="head" cx="${x}" cy="${yy}" rx="${(L * 0.62).toFixed(1)}" ry="${(L * 0.45).toFixed(1)}" transform="rotate(-18 ${x} ${yy})" fill="${ink}"/>` +
           `<line class="stem" x1="${sx.toFixed(1)}" y1="${yy.toFixed(1)}" x2="${sx.toFixed(1)}" y2="${sy.toFixed(1)}" stroke="${ink}" stroke-width="1.4"/>` +
-          `<text class="lbl" x="${x}" y="${ly.toFixed(1)}" font-size="10" text-anchor="middle" fill="${muted}">${SC.midiName(n.midi)}</text>` +
+          lblEl +
           `<rect data-i="${i}" x="${x - L}" y="0" width="${L * 2}" height="${h}" fill="transparent" style="cursor:pointer"><title>${SC.midiName(n.midi)} · ${fmtTime(n.start)}–${fmtTime(n.end)} · ${n.edited ? 'checked by you' : 'detected'} — tap to select and hear</title></rect></g>`;
       });
       svg.innerHTML = s;
@@ -2536,23 +2559,21 @@
       v.connect(vg); oscs.forEach((o) => vg.connect(o.frequency));
       v.start(when); v.stop(end + 0.08); oscs.push(v);
     };
-    switch (instrument) {
-      case 'piano': // a struck string: a few partials, quick decay
-        tone('triangle', f, peak, 0.2); tone('sine', f * 2, peak * 0.32, 0.1); tone('sine', f * 3.01, peak * 0.12, 0.05); tone('sine', f * 4.2, peak * 0.05, 0.03);
-        break;
-      case 'guitar': // a plucked string: detuned partials, decaying
-        tone('triangle', f, peak, 0.32); tone('triangle', f * 2.01, peak * 0.38, 0.18); tone('sine', f * 3.02, peak * 0.16, 0.1); tone('sine', f * 4.05, peak * 0.07, 0.05);
-        break;
-      case 'trumpet': // reedy: sawtooth partials with a slower attack and a slight vibrato
-        tone('sawtooth', f, peak * 0.5, 0.75); tone('sawtooth', f * 2, peak * 0.12, 0.5); vibrato(5.5, 0.006);
-        break;
-      case 'flute': // breathy sine with a soft attack and vibrato
-        tone('sine', f, peak * 0.85, 0.85); tone('sine', f * 2, peak * 0.08, 0.3); vibrato(5, 0.004);
-        break;
-      default: // the original basic sound
-        tone('triangle', f, peak);
-        tone('sine', f * 2, peak * 0.18);
-    }
+    /* Each instrument's partials [oscillator type, frequency multiple, relative level, decay].
+       Levels are normalized below so every instrument plays at the same peak loudness and none
+       clips when its partials sum. */
+    const PARTS = {
+      piano: [['triangle', 1, 1, 0.2], ['sine', 2, 0.32, 0.1], ['sine', 3.01, 0.12, 0.05], ['sine', 4.2, 0.05, 0.03]],
+      guitar: [['triangle', 1, 1, 0.32], ['triangle', 2.01, 0.38, 0.18], ['sine', 3.02, 0.16, 0.1], ['sine', 4.05, 0.07, 0.05]],
+      trumpet: [['sawtooth', 1, 1, 0.75], ['sawtooth', 2, 0.24, 0.5]],
+      flute: [['sine', 1, 1, 0.85], ['sine', 2, 0.09, 0.3]],
+      basic: [['triangle', 1, 1, 0.9], ['sine', 2, 0.18, 0.9]],
+    };
+    const parts = PARTS[instrument] || PARTS.basic;
+    const sum = parts.reduce((a, p) => a + p[2], 0);
+    for (const [type, mult, rel, decayTo] of parts) tone(type, f * mult, peak * rel / sum, decayTo);
+    if (instrument === 'trumpet') vibrato(5.5, 0.006);
+    else if (instrument === 'flute') vibrato(5, 0.004);
     return oscs;
   }
   // A soft strummed chord: the root low, the three chord notes above it

@@ -35,6 +35,21 @@ const INIT = () => {
   window.__addModuleCalls = 0;
   const am = AudioWorklet.prototype.addModule;
   AudioWorklet.prototype.addModule = function (...a) { window.__addModuleCalls++; return am.apply(this, a); };
+  // when set, the next read of the 'audio' store returns a damaged copy, simulating a recording
+  // that does not match its check value when read back after saving
+  window.__corruptAudioRead = false;
+  const get = IDBObjectStore.prototype.get;
+  IDBObjectStore.prototype.get = function (k) {
+    const r = get.call(this, k);
+    if (this.name !== 'audio' || !window.__corruptAudioRead) return r;
+    window.__corruptAudioRead = false;
+    return r.then((v) => {
+      if (!v || !v.buf) return v;
+      const c = v.buf.slice(0);
+      new Uint8Array(c)[100] ^= 0xff;
+      return Object.assign({}, v, { buf: c });
+    });
+  };
 };
 async function openApp(browser, opts) {
   const context = await browser.newContext(Object.assign({ permissions: ['microphone'], acceptDownloads: true, viewport: { width: 1200, height: 900 } }, opts || {}));
@@ -194,6 +209,41 @@ async function take(p, ms, label) {
   ok(p.errors.length === 0, 'No script errors in the silence test' + (p.errors.length ? ': ' + p.errors.join(' | ') : ''));
   await context.close();
   await browser2.close();
+
+  /* ---------------- 5. a failed readback after saving keeps the audio recoverable across a reload ---------------- */
+  section('5. Failed readback: rescue panel in the page, and the stored pieces survive a reload');
+  ({ context, page: p } = await openApp(browser));
+  await p.click('#btnRecord');
+  await p.waitForFunction(() => SongCatcher.rec.active, null, { timeout: 10000 });
+  await p.waitForTimeout(2200);
+  await p.evaluate(() => (window.__corruptAudioRead = true)); // the next audio read comes back damaged
+  await p.click('#btnStop');
+  await p.waitForFunction(() => !document.querySelector('#rescue').hidden, null, { timeout: 15000 });
+  msg = await noticeText(p);
+  ok(/could not save the finished recording/.test(msg) && /did not match when read back/.test(msg), 'The message says the readback did not match: "' + msg.slice(0, 150) + '…"');
+  ok(/kept as an unfinished recording you can recover/.test(msg), 'It says the stored part stays recoverable: "' + ((msg.match(/Only [^.]*\./) || ['(sentence missing)'])[0]) + '"');
+  const kept = await idb(p, async (d, a, all, get) => {
+    const sessions = await all('sessions');
+    const ideas = await all('ideas');
+    const chunks = await all('chunks');
+    return { sessions: sessions.length, ideas: ideas.length, chunks: chunks.length };
+  });
+  ok(kept.ideas === 0 && kept.sessions === 1 && kept.chunks > 0, `The damaged idea/audio were not kept, but the session and ${kept.chunks} stored pieces remain on the device`);
+  ok(await p.isVisible('#rescue [data-act="download"]'), 'The full recording is held in the page\'s red rescue panel meanwhile');
+  await p.reload();
+  await p.waitForFunction(() => window.SCCore && SCCore.view === 'home' && SCCore.db, null, { timeout: 15000 });
+  await p.waitForSelector('#recovery:not([hidden])', { timeout: 10000 });
+  const recText = await p.textContent('#recovery');
+  ok(/unfinished recording/.test(recText) && /stored on this device/.test(recText), 'After the reload the unfinished recording is offered for recovery: "' + recText.split('.')[0] + '."');
+  await p.click('#recovery button.primary');
+  await ready(p);
+  const rbId = await p.evaluate(() => SongCatcher.cur.idea.id);
+  const rc = await storedCheck(p, rbId);
+  ok(rc.ok && rc.peak > 100 && rc.dur > 1.5, `Recovering after the reload yields the stored audio intact and verified (${rc.dur.toFixed(2)} s, peak ${rc.peak}, crc ok)`);
+  const after = await idb(p, async (d, a, all) => ({ sessions: (await all('sessions')).length, chunks: (await all('chunks')).length }));
+  ok(after.sessions === 0 && after.chunks === 0, 'After a successful recovery the pieces are cleaned up');
+  ok(p.errors.length === 0, 'No script errors in the readback-failure test' + (p.errors.length ? ': ' + p.errors.join(' | ') : ''));
+  await context.close();
 
   await browser.close();
   server.close();

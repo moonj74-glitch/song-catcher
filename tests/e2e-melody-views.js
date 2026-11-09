@@ -138,6 +138,8 @@ async function grab(p, click, name) {
   ok(after.midi === before.midi + 1 && after.edited, 'The half-step button corrects the note (+1 semitone, marked edited)');
   ok(after.chip.startsWith(SC.midiName(before.midi + 1)) && /\bchk\b/.test(after.chip), `The strip shows the corrected name and "checked by you": ${after.chip}`);
   ok(after.staff === SC.midiName(before.midi + 1), 'The staff label follows the correction');
+  const acc = await p.evaluate(() => { const g = document.querySelector('#sheet g[data-i="2"]'); const a = g && g.querySelector('.acc'); return a ? a.textContent : ''; });
+  ok(acc === '♯', `The corrected note (${SC.midiName(before.midi + 1)}) gets its sharp sign written before the head on the staff ("${acc}")`);
   ok(after.selInfo.includes('checked by you'), 'The note bar says "checked by you"');
   ok(JSON.stringify(after.span) === JSON.stringify(before.span) && after.crc === before.crc, 'The original detection span and the recording are untouched by the correction');
 
@@ -181,6 +183,22 @@ async function grab(p, click, name) {
       return seen;
     });
     ok(test(types), `Sound "${name}" synthesizes its own voice (${types.length} oscillator${types.length > 1 ? 's' : ''}: ${[...new Set(types)].join(',')})`);
+  }
+  // gains are normalized: a note's partials sum to the same peak for every instrument (equal loudness, no clipping)
+  for (const name of ['trumpet', 'flute', 'piano', 'guitar', 'basic']) {
+    await p.selectOption('#instr', name);
+    const g = await p.evaluate(() => {
+      window.__gains = [];
+      const ap = AudioParam.prototype;
+      const orig = ap.setValueAtTime;
+      ap.setValueAtTime = function (v, t) { if (v > 0.001) window.__gains.push(v); return orig.call(this, v, t); };
+      document.querySelector('#melodyStrip .mchip[data-i="0"]').click();
+      ap.setValueAtTime = orig;
+      return window.__gains;
+    });
+    // captured: the partials' gains (which must sum to the 0.20 peak) plus the one envelope hold at 0.20
+    const sum = g.reduce((a, b) => a + b, 0);
+    ok(Math.abs(sum - 0.4) < 0.03 && Math.max(...g) <= 0.2 + 1e-6, `Sound "${name}" peaks at the same level as the others (partials sum ${(sum - 0.2).toFixed(3)} of 0.20, max ${Math.max(...g).toFixed(3)})`);
   }
   // the chosen sound is kept on this device
   await p.selectOption('#instr', 'trumpet');
