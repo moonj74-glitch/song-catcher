@@ -358,7 +358,7 @@
     // every stretch from a to b that holds its pitch (steady, clearly voiced, long enough), judged on
     // the readings themselves: the median filter flattens the tip of a vibrato swing and the start
     // of a scoop into short false plateaus
-    const steadyStretches = (a, b) => {
+    const steadyStretches = (a, b, whole) => { // (whole: a b is a piece of its own, cut where the pitch moved, so no move inside it is needed)
       const out = [];
       for (let k = a; k <= b;) {
         if (isNaN(m[k]) || isNaN(mf[k])) { k++; continue; }
@@ -377,7 +377,7 @@
         const moveIn = k - 1 >= a && (isNaN(m[k - 1]) || isNaN(m[k - 2])) ? (voicedNear(k - 4, k - 1) ? 1 : 0) : k - 3 >= a && !isNaN(m[k - 3]) ? Math.abs(m[k] - m[k - 3]) / 3 : 0;
         const moveOut = e + 1 <= b && (isNaN(m[e + 1]) || isNaN(m[e + 2])) ? (voicedNear(e + 1, e + 4) ? 1 : 0) : e + 3 <= b && !isNaN(m[e + 3]) ? Math.abs(m[e + 3] - m[e]) / 3 : 0;
         const outside = Math.max(moveIn, moveOut);
-        if (c >= PL && apSum / c <= CLEAR && outside >= 0.1 && outside >= 3 * inside) { out.push({ s: k, e, level: (lo + hi) / 2 }); k = e + 1; } else k++;
+        if (c >= PL && apSum / c <= CLEAR && (whole || (outside >= 0.1 && outside >= 3 * inside))) { out.push({ s: k, e, level: (lo + hi) / 2 }); k = e + 1; } else k++;
       }
       return out;
     };
@@ -580,7 +580,7 @@
       const atEnd = touching(a, b) && !touching(b, c) && octaveFrom(a) && b.end - b.start < 0.15 && a.end - a.start > b.end - b.start;
       // With "fast runs and ornaments" on, a jump inside a note that holds its new pitch steadily
       // (a yodel-like flip up and back) is taken as sung: the singer asked for ornaments to be kept.
-      if (inside && orn && steadyStretches(b.a, b.b).length) continue;
+      if (inside && orn && steadyStretches(b.a, b.b, true).length) continue;
       // Only the pitch is corrected. Whether pieces then join is left to step 8, which joins
       // only across pitch changes, never across a re-attack, so repeated notes stay separate.
       if (inside || atEnd) b.midi = a.midi;

@@ -85,6 +85,15 @@ const wobble = (cents) => { const v = []; for (let i = 0; i < 400; i++) v.push((
   ok(d.split(' ').length <= 2 && o === d, `A one-second siren up an octave never gets a note for each semitone it passes (${d}, as before)`);
   [d, o] = await both([[57, 0.5], [69, 0.12], [57, 0.58]]);
   ok(d === 'A3' && o === 'A3 A4 A3', `The cost of the option, said plainly: a 120 ms octave misreading inside a held note looks the same as a sung flip, so it is folded only without the option (${d} / ${o})`);
+  { // (from Vibe's review) an upper-register flip, 44.1 kHz with an instant jump: the main step already cuts it off as its
+    // own piece, and the option must still keep it (it failed before: the steadiness check wanted a move inside the piece)
+    const SR2 = 44100, flip = (lo, dur) => { const steps = [[lo, 0.5], [lo + 12, dur], [lo, 0.5]], tot = 0.5 + dur + 0.5, x = new Float32Array(Math.round((tot + 0.3) * SR2)); let ph = 0;
+      for (let i = 0; i < Math.round(tot * SR2); i++) { const t = i / SR2, mm = t < 0.5 ? lo : t < 0.5 + dur ? lo + 12 : lo; ph += 2 * Math.PI * 440 * Math.pow(2, (mm - 69) / 12) / SR2;
+        x[i] = 0.25 * Math.min(1, t / 0.03, (tot - t) / 0.03) * (Math.sin(ph) + 0.5 * Math.sin(2 * ph) + 0.3 * Math.sin(3 * ph) + 0.15 * Math.sin(4 * ph)); }
+      return x; };
+    const got = []; for (const [lo, dur] of [[81, 0.12], [72, 0.12], [81, 0.2]]) { const x = flip(lo, dur); got.push([names(await SC.analyze(x, SR2, {})), names(await SC.analyze(x, SR2, { ornaments: true }))]); }
+    ok(got[0][1] === 'A5 A6 A5' && got[1][1] === 'C5 C6 C5' && got[2][1] === 'A5 A6 A5' && got.every((g) => g[0].split(' ').length === 1),
+      `Upper-register octave flips (A5 to A6 and C5 to C6, 120 and 200 ms, instant jump at 44.1 kHz) are kept with the option (${got.map((g) => g[1]).join(' / ')}) and folded without it, as before`); }
   [d, o] = await both([[52, 0.1], [64, 0.6]]);
   const [d2, o2] = await both([[62, 0.6], [74, 0.1]]);
   ok(d === 'E4' && o === 'E4' && d2 === 'D4' && o2 === 'D4', 'An octave misreading at the start or end of a note is folded in either way');

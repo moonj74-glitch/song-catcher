@@ -158,10 +158,16 @@ octave flip C4 C5 C4 each came out as one C4, although the pitch readings were r
 about 170 ms (one vibrato cycle). Fix: step 3b (see rule 7) and the per-idea option `#ornaments` (Detection card, used by
 Detect again; carried by Keep part and Join; validated on restore). Default detection keeps folding brief octave
 pieces, because a tracker's octave misreading looks the same (`tests/test-voice.js` case 6). Tests: `tests/test-runs.js`
-(27 checks; 13 fail on `07a4f5e`), `tests/e2e-runs.js` (port 8787). The recorder is unchanged. Not established: Penny's
-own performance (no audio from her yet; use Export, Original recording, privately; never commit it). Known limits: a
-trill of 80 ms notes still reads as one wobbling note; a run over vibrato on the held note, or with more than about 10
-cents of wobble, needs the option. Benchmark (`N=120`, against `07a4f5e`): with the option off, identical on every style
+(28 checks; 14 fail on `07a4f5e`), `tests/e2e-runs.js` (13 checks, port 8787, including restore of the option: true kept,
+false read as off, anything else refused). The recorder is unchanged. Not established: Penny's own performance (no
+audio from her yet; use Export, Original recording, privately; never commit it). Known limits (several confirmed by
+Vibe's review): an 80 ms trill still reads as one wobbling note; with the option off, a run over vibrato on the held
+note, or with more than about 10 cents of wobble, is missed (the option catches mild cases, about 20 cents, not a short
+note right after a wide-vibrato hold); with instant pitch jumps (no glide at all) 80 ms runs can lose their first or
+last note and 60 ms runs are missed even with the option; same-pitch repeats under about 100 ms still merge (a separate,
+older problem). Vibe found that upper-register octave flips (A5 to A6) were folded even with the option: step 3 had already
+cut the flip off as its own piece, and the option's steadiness check still wanted a move inside it; fixed
+(`steadyStretches(a, b, whole)`), with a 44.1 kHz instant-jump check in `test-runs`. Benchmark (`N=120`, against `07a4f5e`): with the option off, identical on every style
 for `SEED=777` except wide vibrato 0.026 -> 0.025 errors per note, and identical on every style for `SEED=4242`; with
 the option on (`SEED=777`), scoops unchanged and 4 of 120 wide-vibrato (70-90 cent) melodies gain a note.
 
