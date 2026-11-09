@@ -166,6 +166,12 @@ async function check(label, x, expect, extra) {
       SC.wavInfo(new Uint8Array(64).buffer) === null && SC.wavSlice(new Uint8Array([82, 73, 70, 70]).buffer, 0, 1) === null,
       'Keep part cuts a WAV from its own bytes: the same samples, mono and stereo, stopping at the end; other files are left to the decoder');
   }
+  {
+    // MIDI export can carry a General MIDI instrument (the app's playback sound choice); default stays 25
+    const progAt = (m) => { const i = m.indexOf(0xc0); return i > 0 ? m[i + 1] : -1; };
+    ok(progAt(SC.midiFile([{ start: 0, end: 0.5, midi: 60 }])) === 25 && progAt(SC.midiFile([{ start: 0, end: 0.5, midi: 60 }], 0, 73)) === 73 && progAt(SC.midiFile([{ start: 0, end: 0.5, midi: 60 }], 0, 0)) === 0 && progAt(SC.midiFile([{ start: 0, end: 0.5, midi: 60 }], 0, 999)) === 127,
+      'MIDI export writes the chosen General MIDI program (default 25, clamped to 0–127)');
+  }
   console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
   process.exit(fails ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(2); });

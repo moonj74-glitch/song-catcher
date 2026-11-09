@@ -122,6 +122,8 @@ select { max-width: 100%; }
 @media (prefers-reduced-motion: reduce) { .rec-light { animation: none; } }
 .rec-label { color: var(--rec); font-weight: 800; letter-spacing: .18em; }
 .rec-time { font-size: 3rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.rec-warn { color: var(--rec); font-weight: 700; max-width: 480px; margin: 6px auto; }
+.rec-box.warn .rec-light { background: var(--checked); box-shadow: 0 0 0 6px color-mix(in srgb, var(--checked) 35%, transparent); }
 .meter { height: 12px; max-width: 360px; margin: 8px auto; background: var(--line); border-radius: 6px; overflow: hidden; }
 .meter div { height: 100%; width: 0; background: var(--accent); transition: width .08s; }
 .rec-note { font-size: 2.6rem; font-weight: 800; color: var(--rec); margin-top: 10px; min-height: 1.2em; font-variant-numeric: tabular-nums; }
@@ -157,6 +159,22 @@ select { max-width: 100%; }
 .tab-scroll, .fret-scroll { overflow-x: auto; margin-top: 8px; }
 #tab, #fret { display: block; }
 #octave { max-width: min(17em, 62vw); text-overflow: ellipsis; } #gTuning { max-width: min(12em, 46vw); text-overflow: ellipsis; } /* a long choice ("… would not fit") must not widen the page */
+.melody-strip { display: flex; flex-wrap: nowrap; gap: 8px; overflow-x: auto; padding: 8px 2px; margin: 4px 0; -webkit-overflow-scrolling: touch; }
+.mchip { flex: 0 0 auto; min-width: 58px; padding: 10px 12px; font-size: 1.5rem; font-weight: 800; line-height: 1.1; border-radius: 12px; border: 2px solid var(--line); background: var(--card); color: var(--ink); font-variant-numeric: tabular-nums; }
+.mchip.det { border-color: var(--accent); }
+.mchip.chk { border-color: var(--checked); background: color-mix(in srgb, var(--checked) 16%, var(--card)); }
+.mchip.sel { outline: 3px solid var(--ink); outline-offset: 1px; }
+.mchip.playing { background: var(--rec); border-color: var(--rec); color: #fff; }
+.sheet-scroll, .keys-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 8px 0; border: 1px solid var(--line); border-radius: 10px; background: var(--card); }
+#sheet, #keys { display: block; }
+#sheet g[data-i] { cursor: pointer; }
+#keys g[data-m] { cursor: pointer; }
+#keys g.has .wk { fill: var(--accent-soft); }
+#keys g.has .bk { fill: var(--accent); }
+#keys g.sel .wk { stroke: var(--ink); stroke-width: 2.5; }
+#keys g.sel .bk { stroke: var(--ink); stroke-width: 2; }
+#keys g.playing .wk { fill: var(--rec); }
+#keys g.playing .bk { fill: var(--rec); }
 .chord-strip { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
 .chord-strip .chip { display: inline-flex; flex-direction: column; align-items: center; min-width: 58px; padding: 6px 10px; border-radius: 10px; line-height: 1.15; }
 .chord-strip .chip b { font-size: 1.15rem; color: var(--accent); }
