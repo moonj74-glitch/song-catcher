@@ -452,17 +452,9 @@
     const silentTake = Rec.captured > 0 && Rec.peak === 0;
     let idea = null, finalErr = null;
     try {
-      // The half-second pieces stay stored until the readback below has verified the saved file,
-      // so a failed verification still leaves the audio recoverable on this device after a reload.
-      idea = await finalizeSession(session, Rec.held, true);
-      // A take is never reported as saved before the stored recording has been read back and matches.
-      if (idea) {
-        const back = await storedAudio(idea.id, idea.audioCrc, idea.audioSize);
-        if (back.state !== 'ok') {
-          try { await txn(['ideas', 'audio'], (t) => { t.objectStore('ideas').delete(idea.id); t.objectStore('audio').delete(idea.id); }); } catch (x) {}
-          idea = null; finalErr = new Error('the saved recording did not match when read back');
-        } else await dropPieces(session);
-      }
+      // finalizeSession reads the saved file back and checks it before it removes the stored pieces; if the check
+      // fails it throws and the pieces stay, so the take is still recoverable on this device after a reload.
+      idea = await finalizeSession(session, Rec.held);
     } catch (e) { finalErr = e; }
     const why = {
       interrupted: 'The recording stopped because the device paused audio (a call, the screen locking, or another app using the microphone).',
@@ -591,7 +583,13 @@
      With keepPieces, the half-second pieces and the session stay stored: the caller removes them
      only after the saved recording has been read back and verified, so a failed verification still
      leaves the recoverable audio on the device (across a reload, even). */
-  async function finalizeSession(sessionId, extra, keepPieces) {
+  /* Turns a session's stored pieces into a finished recording. Every caller (Stop, "Recover it", the backup's
+     offer to recover) goes through here, so the order is always: write the finished recording, read it back and
+     check it (size, CRC-32, SHA-256), and only then remove the pieces. If the check fails, the bad copy is removed,
+     the pieces and session stay (so "Recover it" still works after a reload) and an error is thrown. The idea's
+     identity comes from the session, so finishing the same session again (say after the pieces could not be
+     removed) finds the recording already made instead of adding a second one. */
+  async function finalizeSession(sessionId, extra) {
     const sess = await store.get('sessions', sessionId);
     const lo = sessionId + '|', hi = sessionId + '|~';
     const keys = await store.rangeKeys('chunks', lo, hi);
@@ -606,13 +604,21 @@
     let o = 0; for (const p of pieces) { pcm.set(p.pcm, o); o += p.pcm.length; }
     const wav = SC.encodeWav(pcm, sess.sampleRate);
     const title = sess.title || defaultTitle(sess.startedAt);
-    const idea = newIdea({ title, createdAt: sess.startedAt, source: 'recording', audioName: safeName(title) + '.wav', audioMime: 'audio/wav', audioSize: wav.byteLength, audioCrc: SC.crc32(new Uint8Array(wav)), duration: n / sess.sampleRate });
+    const ideaId = 'idea_' + sessionId, crc = SC.crc32(new Uint8Array(wav)), sha = SC.sha256(new Uint8Array(wav));
+    const already = await store.get('ideas', ideaId);
+    if (already && (await storedAudio(ideaId, crc, wav.byteLength, sha)).state === 'ok') { await dropPieces(sessionId, keys); return already; }
+    const idea = newIdea({ id: ideaId, audioSha256: sha, title, createdAt: sess.startedAt, source: 'recording', audioName: safeName(title) + '.wav', audioMime: 'audio/wav', audioSize: wav.byteLength, audioCrc: crc, duration: n / sess.sampleRate });
     if (validBeat(sess.beat)) idea.beat = { bpm: sess.beat.bpm, beats: sess.beat.beats };
     await txn(['ideas', 'audio'], (t) => {
       t.objectStore('audio').put({ buf: wav, mime: 'audio/wav', name: idea.audioName }, idea.id);
       t.objectStore('ideas').put(idea);
     });
-    if (!keepPieces) await dropPieces(sessionId, keys);
+    const back = await storedAudio(idea.id, idea.audioCrc, idea.audioSize, sha);
+    if (back.state !== 'ok') {
+      try { await txn(['ideas', 'audio'], (t) => { t.objectStore('ideas').delete(idea.id); t.objectStore('audio').delete(idea.id); }); } catch (x) {}
+      throw new Error('the saved recording did not match when read back');
+    }
+    await dropPieces(sessionId, keys);
     return idea;
   }
   /* Removes a session and its stored half-second pieces. */
@@ -640,7 +646,7 @@
       rb.onclick = async () => {
         let idea = null;
         try { idea = await finalizeSession(s.id); } catch (e) {
-          notice('Song Catcher could not finish recovering this recording yet (' + errName(e) + '). Its pieces are still kept on this device. Free up some space and try again.', true);
+          notice('Song Catcher could not finish recovering this recording yet (' + errName(e) + '). Its pieces are still kept on this device; nothing was lost. Free up some space and try again.', true);
           return;
         }
         if (idea) openIdea(idea.id, true); else checkRecovery();
@@ -1717,9 +1723,12 @@
     if (!svg || !keys || !cur) return;
     const ns = cur.idea.notes, z = zoom(), { full } = rollView();
     const L = touchDevice ? 18 : 16, pad = 18;
-    const yD = (d) => pad + (dOf(range.hi) - d) * (L / 2);
+    // The picture always holds the five staff lines (E4 to F5), and grows above or below for the melody's notes
+    // with room for ledger lines, stems and names: a low or a high melody never pushes the staff out of view.
+    const dTop = Math.max(dOf(range.hi), STAFF_HI) + 3, dBot = Math.min(dOf(range.lo), STAFF_LO) - 3;
+    const yD = (d) => pad + (dTop - d) * (L / 2);
     const y = (m) => yD(dOf(m));
-    const h = pad + (dOf(range.hi) - dOf(range.lo)) * (L / 2) + 10;
+    const h = pad + (dTop - dBot) * (L / 2) + 10;
     const ink = css('--ink'), muted = css('--muted'), accent = css('--accent'), line = css('--line'), rec = css('--rec'), card = css('--card');
     const bars = $('#showBars').checked && ns.length >= 4 ? chordResult() : null;
     const sig = [ns.length, range.lo, range.hi, z, full, cur.idea.duration, ns.map((n) => n.start + ':' + n.end + ':' + n.midi).join(','), bars ? bars.segments.map((s) => s.start.toFixed(2) + ':' + s.chord).join(',') : ''].join('|');
@@ -1739,7 +1748,10 @@
         });
       }
       let lastLblX = -Infinity, lblBelow = false;
-      const seenAcc = new Set(); // staff positions that already got a sharp in this melody
+      // The sign each staff position carries now: an accidental is drawn only when it changes (first sharp, or a
+      // natural after a sharp), and every position starts fresh at each bar line when bars are shown.
+      const accNow = new Map(); let accBar = -1;
+      const barOf = (t) => { if (!bars || !bars.segments.length) return 0; let k = 0; bars.segments.forEach((sg, j) => { if (sg.start <= t + 1e-6) k = j; }); return k; };
       ns.forEach((n, i) => {
         const x = left + n.start * z, yy = y(n.midi), d = dOf(n.midi);
         let led = '';
@@ -1751,8 +1763,10 @@
         // natural sign is only shown when it cancels a sharp/flat earlier in the melody)
         const pc = n.midi % 12;
         let acc = '';
-        if ([1, 3, 6, 8, 10].includes(pc)) { acc = '♯'; seenAcc.add(d); }
-        else if (seenAcc.has(d)) acc = '♮'; // a natural cancelling the earlier sharp at this staff position
+        const bk = barOf(n.start); if (bk !== accBar) { accBar = bk; accNow.clear(); }
+        const want = [1, 3, 6, 8, 10].includes(pc) ? '♯' : '♮', had = accNow.get(d) || '♮';
+        if (want !== had) acc = want; // (a plain note on a fresh position needs no sign)
+        accNow.set(d, want);
         const accEl = acc ? `<text class="acc" x="${(x - L * 1.05).toFixed(1)}" y="${(yy + L * 0.28).toFixed(1)}" font-size="${Math.round(L * 1.05)}" text-anchor="middle" fill="${ink}">${acc}</text>` : '';
         // the note name above the head, moved below it when notes sit close together, so labels never overlap
         let lblEl = '';
@@ -2571,7 +2585,8 @@
     };
     const parts = PARTS[instrument] || PARTS.basic;
     const sum = parts.reduce((a, p) => a + p[2], 0);
-    for (const [type, mult, rel, decayTo] of parts) tone(type, f * mult, peak * rel / sum, decayTo);
+    // The partials share out a level of 1; the envelope above applies the note's peak, once.
+    for (const [type, mult, rel, decayTo] of parts) tone(type, f * mult, rel / sum, decayTo);
     if (instrument === 'trumpet') vibrato(5.5, 0.006);
     else if (instrument === 'flute') vibrato(5, 0.004);
     return oscs;
@@ -3067,7 +3082,7 @@
     get updateReady() { return updateReady; }, showUpdate,
   }));
   window.SongCatcher = {
-    get cur() { return cur; }, get rec() { return Rec; }, get rescues() { return rescues; }, get audio() { return actx; }, get rowHeight() { return ROW; }, act, startPlayback, stopPlayback, contentKey, exportStatus,
+    get cur() { return cur; }, get rec() { return Rec; }, get rescues() { return rescues; }, get audio() { return actx; }, get rowHeight() { return ROW; }, act, startPlayback, stopPlayback, contentKey, exportStatus, voiceNote,
     // where a note sits on screen (used by automated tests)
     noteBox(i) { const n = cur.idea.notes[i]; const s = $('#rollSpace').getBoundingClientRect(), r = $('#roll').getBoundingClientRect(); return { x0: s.left + n.start * zoom(), x1: s.left + n.end * zoom(), y: r.top + yOf(n.midi) }; },
   };

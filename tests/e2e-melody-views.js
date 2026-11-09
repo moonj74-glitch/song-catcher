@@ -8,7 +8,7 @@ const http = require('http'), path = require('path'), fs = require('fs'), os = r
 const SC = require('../song-catcher/detect.js');
 const OUT = process.env.SHOTS || path.join(os.tmpdir(), 'sc-views');
 fs.mkdirSync(OUT, { recursive: true });
-const ROOT = path.join(__dirname, '..', 'song-catcher');
+const ROOT = path.resolve(process.env.SC_ROOT || path.join(__dirname, '..', 'song-catcher'));
 const PORT = 8785, URL = `http://localhost:${PORT}/`;
 const MARY = path.join(__dirname, 'mary.wav');
 let fails = 0;
@@ -184,22 +184,41 @@ async function grab(p, click, name) {
     });
     ok(test(types), `Sound "${name}" synthesizes its own voice (${types.length} oscillator${types.length > 1 ? 's' : ''}: ${[...new Set(types)].join(',')})`);
   }
-  // gains are normalized: a note's partials sum to the same peak for every instrument (equal loudness, no clipping)
-  for (const name of ['trumpet', 'flute', 'piano', 'guitar', 'basic']) {
-    await p.selectOption('#instr', name);
-    const g = await p.evaluate(() => {
-      window.__gains = [];
-      const ap = AudioParam.prototype;
-      const orig = ap.setValueAtTime;
-      ap.setValueAtTime = function (v, t) { if (v > 0.001) window.__gains.push(v); return orig.call(this, v, t); };
-      document.querySelector('#melodyStrip .mchip[data-i="0"]').click();
-      ap.setValueAtTime = orig;
-      return window.__gains;
-    });
-    // captured: the partials' gains (which must sum to the 0.20 peak) plus the one envelope hold at 0.20
-    const sum = g.reduce((a, b) => a + b, 0);
-    ok(Math.abs(sum - 0.4) < 0.03 && Math.max(...g) <= 0.2 + 1e-6, `Sound "${name}" peaks at the same level as the others (partials sum ${(sum - 0.2).toFixed(3)} of 0.20, max ${Math.max(...g).toFixed(3)})`);
+  // (Claude, SONG REVIEWv3) the sound actually produced: each instrument rendered offline through Web Audio, peak measured.
+  // The note's level (0.20) must be applied once: the output peaks near 0.20 (the partials share out a level of 1),
+  // not near 0.04 (0.20 squared, the level applied twice). Every instrument within a factor of two of the others.
+  const peaks = await p.evaluate(async () => {
+    const out = {};
+    for (const name of ['basic', 'piano', 'guitar', 'trumpet', 'flute']) {
+      const oc = new OfflineAudioContext(1, 48000, 48000);
+      SongCatcher.voiceNote(oc, 69, 0.05, 0.6, 0.2, name);
+      const buf = await oc.startRendering(), d = buf.getChannelData(0);
+      let pk = 0; for (let i = 0; i < d.length; i++) { const v = Math.abs(d[i]); if (v > pk) pk = v; }
+      out[name] = +pk.toFixed(4);
+    }
+    return out;
+  });
+  const pv = Object.values(peaks);
+  ok(pv.every((v) => v > 0.1 && v <= 0.21) && Math.max(...pv) / Math.min(...pv) < 2, `Each sound plays at the note's level, applied once (rendered peaks for a 0.20 note: ${JSON.stringify(peaks)})`);
+  // (Claude, SONG REVIEWv3) the five staff lines stay inside the picture for low, middle and high melodies
+  const staffFor = async (midis) => p.evaluate(async (ms) => {
+    const i = SongCatcher.cur.idea, keep = i.notes;
+    i.notes = ms.map((m, k) => ({ id: 'st' + k, start: 0.3 + k * 0.5, end: 0.7 + k * 0.5, midi: m, span: [0.3 + k * 0.5, 0.7 + k * 0.5] }));
+    const z = document.querySelector('#zoom'); z.dispatchEvent(new Event('input'));
+    await new Promise((r) => requestAnimationFrame(() => r()));
+    const svg = document.querySelector('#sheet'), h = +svg.getAttribute('height');
+    const lines = [...svg.querySelectorAll('line[stroke-width="1.1"]')].map((l) => +l.getAttribute('y1'));
+    const accs = [...svg.querySelectorAll('text.acc')].map((t) => t.textContent).join('');
+    i.notes = keep; z.dispatchEvent(new Event('input'));
+    return { h, lines, accs };
+  }, midis);
+  for (const [label, ms] of [['around C3', [48, 50, 52, 50, 48]], ['around G3', [55, 57, 59, 57, 55]], ['around C4', [60, 62, 64, 62, 60]], ['high, around C6', [84, 86, 88, 86, 84]]]) {
+    const st = await staffFor(ms);
+    ok(st.lines.length === 5 && st.lines.every((yv) => yv >= 0 && yv <= st.h), `A melody ${label}: all five staff lines are inside the picture (lines at ${st.lines.map((v) => Math.round(v)).join(', ')} of ${st.h})`);
   }
+  // accidentals only when a staff position changes: C C# C# C C (one sharp, then one natural)
+  const accSt = await staffFor([60, 61, 61, 60, 60]);
+  ok(accSt.accs === "♯♮", `Accidentals are drawn only when they change, not repeated (C C♯ C♯ C C gives "${accSt.accs}")`);
   // the chosen sound is kept on this device
   await p.selectOption('#instr', 'trumpet');
   await p.reload();

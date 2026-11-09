@@ -10,7 +10,7 @@ const http = require('http'), path = require('path'), fs = require('fs'), os = r
 const SC = require('../song-catcher/detect.js');
 const OUT = process.env.SHOTS || path.join(os.tmpdir(), 'sc-consec');
 fs.mkdirSync(OUT, { recursive: true });
-const ROOT = path.join(__dirname, '..', 'song-catcher');
+const ROOT = path.resolve(process.env.SC_ROOT || path.join(__dirname, '..', 'song-catcher'));
 const PORT = 8784, URL = `http://localhost:${PORT}/`;
 const MARY = path.join(__dirname, 'mary.wav');
 const SILENT = path.join(OUT, 'silence.wav');
@@ -219,6 +219,7 @@ async function take(p, ms, label) {
   await p.evaluate(() => (window.__corruptAudioRead = true)); // the next audio read comes back damaged
   await p.click('#btnStop');
   await p.waitForFunction(() => !document.querySelector('#rescue').hidden, null, { timeout: 15000 });
+  await p.waitForFunction(() => /could not save the finished recording/.test(document.querySelector('#notice').textContent), null, { timeout: 15000 }).catch(() => {}); // (the message follows the panel)
   msg = await noticeText(p);
   ok(/could not save the finished recording/.test(msg) && /did not match when read back/.test(msg), 'The message says the readback did not match: "' + msg.slice(0, 150) + '…"');
   ok(/kept as an unfinished recording you can recover/.test(msg), 'It says the stored part stays recoverable: "' + ((msg.match(/Only [^.]*\./) || ['(sentence missing)'])[0]) + '"');
@@ -245,6 +246,57 @@ async function take(p, ms, label) {
   ok(p.errors.length === 0, 'No script errors in the readback-failure test' + (p.errors.length ? ': ' + p.errors.join(' | ') : ''));
   await context.close();
 
+  /* ---------------- 6. (Claude, SONG REVIEWv3) the Recover it button checks too, and never makes a second copy ---------------- */
+  section('6. Recover it: a failed readback keeps the pieces; recovering twice adds nothing');
+  ({ context, page: p } = await openApp(browser));
+  await p.click('#btnRecord');
+  await p.waitForFunction(() => SongCatcher.rec.active, null, { timeout: 10000 });
+  await p.waitForTimeout(2200);
+  await p.evaluate(() => (window.__corruptAudioRead = true));
+  await p.click('#btnStop');
+  await p.waitForFunction(() => !document.querySelector('#rescue').hidden, null, { timeout: 15000 });
+  await p.reload(); await home(p);
+  await p.waitForSelector('#recovery:not([hidden])', { timeout: 10000 });
+  const sess6 = (await idb(p, async (d, a, all) => (await all('sessions'))[0].id));
+  await p.evaluate(() => (window.__corruptAudioRead = true)); // the readback after "Recover it" comes back damaged
+  await p.click('#recovery button.primary');
+  await p.waitForFunction(() => /could not finish recovering/.test(document.querySelector('#notice').textContent), null, { timeout: 15000 }).catch(() => {});
+  msg = await noticeText(p);
+  const k6 = await idb(p, async (d, a, all) => ({ ideas: (await all('ideas')).length, sessions: (await all('sessions')).length, chunks: (await all('chunks')).length }));
+  ok(/could not finish recovering/.test(msg) && /did not match when read back/.test(msg) && /nothing was lost/.test(msg) && k6.ideas === 0 && k6.sessions === 1 && k6.chunks > 0,
+    `Recover it with a damaged readback reports failure, keeps no bad copy, and leaves the session and its ${k6.chunks} pieces: "${msg.slice(0, 120)}…"`);
+  await p.reload(); await home(p);
+  await p.waitForSelector('#recovery:not([hidden])', { timeout: 10000 });
+  // keep a copy of the stored pieces, to put back later as if their removal had failed
+  await p.evaluate(async () => {
+    const d = await new Promise((r) => { const q = indexedDB.open('song-catcher'); q.onsuccess = () => r(q.result); });
+    const R = (q) => new Promise((res) => { q.onsuccess = () => res(q.result); });
+    const t = d.transaction(['sessions', 'chunks']);
+    window.__snap = { sessions: await R(t.objectStore('sessions').getAll()), keys: await R(t.objectStore('chunks').getAllKeys()), vals: await R(t.objectStore('chunks').getAll()) };
+    d.close();
+  });
+  await p.click('#recovery button.primary');
+  await ready(p);
+  const rid6 = await p.evaluate(() => SongCatcher.cur.idea.id), rc6 = await storedCheck(p, rid6);
+  const a6 = await idb(p, async (d, a, all) => ({ ideas: (await all('ideas')).length, sessions: (await all('sessions')).length, chunks: (await all('chunks')).length }));
+  ok(rc6.ok && rc6.dur > 1.5 && rid6 === 'idea_' + sess6 && a6.ideas === 1 && a6.sessions === 0 && a6.chunks === 0,
+    `After a reload, Recover it makes the recording, verified (${rc6.dur.toFixed(2)} s), and only then removes the pieces`);
+  await p.evaluate(async () => { // the pieces back, as if removing them had failed after the recording was saved
+    const d = await new Promise((r) => { const q = indexedDB.open('song-catcher'); q.onsuccess = () => r(q.result); });
+    const t = d.transaction(['sessions', 'chunks'], 'readwrite');
+    for (const x of window.__snap.sessions) t.objectStore('sessions').put(x);
+    window.__snap.keys.forEach((k, i) => t.objectStore('chunks').put(window.__snap.vals[i], k));
+    await new Promise((r) => { t.oncomplete = r; }); d.close();
+  });
+  await p.click('#nav [data-tab="capture"]').catch(() => {});
+  await p.reload(); await home(p);
+  await p.waitForSelector('#recovery:not([hidden])', { timeout: 10000 });
+  await p.click('#recovery button.primary');
+  await p.waitForFunction((id) => SongCatcher.cur && SongCatcher.cur.idea.id === id, rid6, { timeout: 20000 }).catch(() => {});
+  const d6 = await idb(p, async (d, a, all) => ({ ideas: (await all('ideas')).map((i) => i.id), sessions: (await all('sessions')).length, chunks: (await all('chunks')).length }));
+  ok(d6.ideas.length === 1 && d6.ideas[0] === rid6 && d6.sessions === 0 && d6.chunks === 0, 'Recovering the same session again finds the recording already made: no second copy, and the leftover pieces are removed');
+  ok(p.errors.length === 0, 'No script errors in the Recover it test' + (p.errors.length ? ': ' + p.errors.join(' | ') : ''));
+  await context.close();
   await browser.close();
   server.close();
   console.log('\nNOTE: these run in Chromium with a fake microphone. Real iPhone Safari capture of consecutive takes remains the open acceptance step.');
