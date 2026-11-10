@@ -2,8 +2,8 @@
 const fs = require('fs'), path = require('path'), os = require('os'), http = require('http');
 const { spawn } = require('child_process');
 const root = path.resolve(__dirname, '..'), app = path.join(root, 'song-catcher');
-const units = ['test-detect', 'test-merge', 'test-legacy', 'test-voice', 'test-singing', 'test-songs', 'test-tuner', 'test-security'];
-const browsers = ['e2e', 'e2e-v2', 'e2e-v3', 'e2e-v4', 'e2e-v5', 'e2e-v6', 'e2e-v7', 'e2e-v8', 'e2e-phone-layout', 'e2e-final-pass', 'e2e-release-workflow', 'e2e-guitar-tab', 'e2e-chords', 'e2e-shapes', 'e2e-practice', 'e2e-look', 'e2e-join', 'e2e-touch', 'e2e-consecutive', 'e2e-melody-views', 'file-test'];
+const units = ['test-detect', 'test-merge', 'test-legacy', 'test-voice', 'test-singing', 'test-songs', 'test-tuner', 'test-security', 'test-runs'];
+const browsers = ['e2e', 'e2e-v2', 'e2e-v3', 'e2e-v4', 'e2e-v5', 'e2e-v6', 'e2e-v7', 'e2e-v8', 'e2e-phone-layout', 'e2e-final-pass', 'e2e-release-workflow', 'e2e-guitar-tab', 'e2e-chords', 'e2e-shapes', 'e2e-practice', 'e2e-look', 'e2e-join', 'e2e-touch', 'e2e-consecutive', 'e2e-melody-views', 'e2e-songwriter', 'e2e-runs', 'e2e-integration', 'file-test'];
 const out = process.env.SHOTS || fs.mkdtempSync(path.join(os.tmpdir(), 'song-catcher-tests-'));
 let failed = 0, checks = 0;
 async function run(name) {

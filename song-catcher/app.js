@@ -1059,6 +1059,8 @@
     inc.octaveMode = String(inc.octaveMode);
     if (inc.beat != null && !validBeat(inc.beat)) return bad('its recording beat is damaged');
     if (inc.fingering != null && !(typeof inc.fingering === 'string' && SC.FINGERINGS.includes(inc.fingering))) return bad('its fingering preference is damaged');
+    if (inc.ornaments === false) delete inc.ornaments; // (off is stored as absent)
+    if (inc.ornaments != null && inc.ornaments !== true) return bad('its detection option is damaged');
     if (inc.guitar != null && (typeof inc.guitar !== 'object' || (inc.guitar.tuning != null && !isTuning(inc.guitar.tuning)) ||
       (inc.guitar.capo != null && !(Number.isInteger(inc.guitar.capo) && inc.guitar.capo >= 0 && inc.guitar.capo <= 11)))) return bad('its guitar tuning or capo setting is damaged');
     SC.ensureSpans(inc.notes); // copies made by version 0.1.0 have no spans; give them the same ones a migrated library gets
@@ -1513,6 +1515,7 @@
     }
     $('#title').value = idea.title;
     $('#sens').value = idea.sensitivity;
+    $('#ornaments').checked = idea.ornaments === true;
     $('#zoom').value = idea.view.zoom;
     $('#spacing').value = idea.spacing;
     $('#gFinger').value = SC.FINGERINGS.includes(idea.fingering) ? idea.fingering : 'easy';
@@ -1547,13 +1550,16 @@
   let analysisSerial = 0;
   async function analyze(mode) {
     const editor = cur; if (!editor) return;
+    // Detect again and Start over replace the notes: a preview still playing the old notes and chords would no
+    // longer match the screen, so it stops first, as the Stop button would (found when integrating SONG WRITERv1/v3)
+    if ((mode === 'keep' || mode === 'fresh') && play.on) stopPlayback();
     const idea = editor.idea, job = ++analysisSerial;
     const current = () => cur === editor && job === analysisSerial;
     const pr = $('#progress'); pr.hidden = false; $('#pfill').style.width = '0%';
     try {
       const a = await decodeAudio(idea.id);
       if (!current()) return;
-      const r = await SC.analyze(a.mono, a.sr, { sensitivity: +idea.sensitivity, shouldCancel:()=>!current() }, (p) => { if (current()) $('#pfill').style.width = Math.round(p * 100) + '%'; });
+      const r = await SC.analyze(a.mono, a.sr, { sensitivity: +idea.sensitivity, ornaments: idea.ornaments === true, shouldCancel:()=>!current() }, (p) => { if (current()) $('#pfill').style.width = Math.round(p * 100) + '%'; });
       if (!current()) return; // navigation or a newer detection owns the screen now
       if (mode === 'keep' || mode === 'fresh') pushUndo();
       if (mode === 'keep') idea.notes = SC.mergeKeepingEdits(r.notes, idea.notes, idea.cleared);
@@ -2207,7 +2213,8 @@
   function ensureChordOpts() {
     if (chordOpts.id !== cur.idea.id) {
       const b = validBeat(cur.idea.beat) ? cur.idea.beat : null; // recorded to a beat: its tempo and bar length, bars from its first beat
-      chordOpts = { id: cur.idea.id, key: 'auto', beats: b ? b.beats : 4, per: 'bar', bpm: b ? String(b.bpm) : '', style: 'simple', picks: {}, notesSig: '' };
+      chordOpts = { id: cur.idea.id, key: 'auto', beats: b ? b.beats : 4, per: 'bar', bpm: b ? String(b.bpm) : '', style: 'simple', mood: '', picks: {}, notesSig: '' };
+      swTaps = []; // (a mood, like every choice here, is only a preview until it is added to a song or copied)
     }
     const ns = cur.idea.notes.map((n) => n.start + ':' + n.end + ':' + n.midi).join(',');
     if (chordOpts.notesSig !== ns) { chordOpts.notesSig = ns; chordOpts.picks = {}; }
@@ -2215,8 +2222,8 @@
   }
   function chordResult() {
     const ns = ensureChordOpts();
-    const o = chordOpts, sig = [cur.idea.id, o.key, o.beats, o.per, o.bpm, o.style, ns].join('|');
-    if (chordMemo.sig !== sig) chordMemo = { sig, r: window.SongLib.suggestChords(cur.idea.notes, { key: o.key === 'auto' ? '' : o.key, beatsPerBar: +o.beats, per: o.per, bpm: +o.bpm || 0, style: o.style, origin: sungBeat() ? 0 : null }) };
+    const o = chordOpts, sig = [cur.idea.id, o.key, o.beats, o.per, o.bpm, o.style, o.mood, ns].join('|');
+    if (chordMemo.sig !== sig) chordMemo = { sig, r: window.SongLib.suggestChords(cur.idea.notes, { key: o.key === 'auto' ? '' : o.key, beatsPerBar: +o.beats, per: o.per, bpm: +o.bpm || 0, style: o.style, mood: o.mood, origin: sungBeat() ? 0 : null }) };
     const r = chordMemo.r;
     const segments = r.segments.map((sg, i) => {
       const p = o.picks[i], c = p && r.chords.find((x) => x.name === p);
@@ -2246,6 +2253,7 @@
     for (const id of ['#chPlayNotes', '#chToSong', '#chCopy']) $(id).disabled = !enough;
     $('#chPlayRec').disabled = !enough || !cur.audioEl;
     const strip = $('#chStrip'); strip.innerHTML = '';
+    renderSongwriting(r);
     if (!enough) { $('#chInfo').textContent = 'Chord suggestions need at least four notes.'; return; }
     const ends = SC.pitchClass(notes[notes.length - 1].midi);
     $('#chInfo').textContent = `Key ${r.key.endsWith('m') ? r.key.slice(0, -1) + ' minor' : r.key + ' major'}` +
@@ -2267,7 +2275,58 @@
       strip.appendChild(b);
     });
   }
+  /* ---------- songwriting: summary, moods, tempo choices (SONG WRITERv1) ----------
+     Everything here is a preview worked out from the notes: it never changes the recording or the notes, and only
+     "Add to the song" or "Copy as text" keeps a choice. */
+  let swTaps = [], swPlaying = null, moodMemo = { sig: '', r: null };
+  const moodLabel = (id) => (window.SongLib.MOODS.find((m) => m.id === id) || {}).label || '';
+  function tempoInfo() {
+    const b = validBeat(cur.idea.beat) ? cur.idea.beat : null;
+    return window.SongLib.tempoChoices(cur.idea.notes, b);
+  }
+  function renderSongwriting(r) {
+    const sum = $('#swSummary'), enough = !!r;
+    sum.hidden = !enough;
+    for (const b of document.querySelectorAll('#swMoods .sw-mood')) {
+      b.classList.toggle('on', (b.dataset.mood || '') === (chordOpts.mood || ''));
+      b.setAttribute('aria-pressed', String((b.dataset.mood || '') === (chordOpts.mood || '')));
+      b.disabled = !enough;
+      b.classList.toggle('playing', play.on && swPlaying === (b.dataset.mood || ''));
+    }
+    $('#swTap').disabled = !enough;
+    $('#swHear').querySelector('option[value="orig"]').disabled = !cur.audioEl;
+    if (!enough) { $('#swMoodNote').hidden = true; $('#swTempoWords').textContent = ''; $('#swTempoChips').innerHTML = ''; return; }
+    // the summary under the notes: tempo, key and the chords now chosen
+    const ti = tempoInfo(), manual = +chordOpts.bpm > 0 && !(ti.recorded && +chordOpts.bpm === ti.bpm);
+    // free time is never shown as a steady beat: it leads with "Free time", and the number is only "about"
+    $('#swTempo').textContent = !r.bpm ? 'Free time' : manual ? `${r.bpm} BPM (your choice)` : ti.recorded ? `${r.bpm} BPM (your beat)` : ti.free ? `Free time (about ${r.bpm})` : `${r.bpm} BPM${r.bpmUncertain ? ' (a guess)' : ''}`;
+    $('#swKey').textContent = (r.key.endsWith('m') ? r.key.slice(0, -1) + ' minor' : r.key + ' major') + (chordOpts.key === 'auto' && r.keyUncertain ? ' (others fit too)' : '');
+    $('#swProgLabel').textContent = chordOpts.mood ? `Chords · ${moodLabel(chordOpts.mood)}` : 'Chords';
+    const prog = r.segments.map((x) => x.chord), shown = prog.slice(0, 12).join(' ') + (prog.length > 12 ? ' …' : '');
+    $('#swProg').textContent = shown;
+    // what the chosen mood does, and whether the melody leaves it room
+    const note = $('#swMoodNote');
+    if (chordOpts.mood) {
+      const o = chordOpts, sig = [cur.idea.id, o.key, o.beats, o.per, r.bpm, chordOpts.notesSig].join('|');
+      if (moodMemo.sig !== sig) moodMemo = { sig, r: window.SongLib.moodArrangements(cur.idea.notes, { key: r.key, beatsPerBar: +o.beats, per: o.per, bpm: r.bpm || 0, origin: sungBeat() ? 0 : null }) };
+      const mm = moodMemo.r, me = mm.moods.find((m) => m.id === chordOpts.mood), same = mm.moods.filter((m) => m.id !== chordOpts.mood && me && m.progression === me.progression).map((m) => m.label);
+      note.textContent = `${moodLabel(chordOpts.mood)}: ${(window.SongLib.MOODS.find((m) => m.id === chordOpts.mood) || {}).words}. A creative possibility, not a rule. A mood uses its own chords; tap Standard to use the list in “Choose from”.` +
+        (mm.distinct === 1 ? ' ' + mm.note : same.length ? ` Here it gives the same chords as ${same.join(' and ')}: the melody’s notes outline them.` : '');
+      note.hidden = false;
+    } else note.hidden = true;
+    // tempo: the measured (or recorded) tempo, half-time and double-time, your own, tap tempo
+    $('#swTempoWords').textContent = ti.words + (manual ? ` Now using ${chordOpts.bpm} BPM, your choice.` : '');
+    const chips = $('#swTempoChips'); chips.innerHTML = '';
+    const now = +chordOpts.bpm || ti.bpm;
+    for (const c of ti.choices) {
+      const b = document.createElement('button'); b.type = 'button'; b.textContent = `${c.label} ${c.bpm}`;
+      b.classList.toggle('on', now === c.bpm); b.setAttribute('aria-pressed', String(now === c.bpm));
+      b.onclick = () => { chordOpts.bpm = c.label === 'Measured' ? '' : String(c.bpm); chordOpts.picks = {}; renderChords(); renderTab(); drawRoll(); };
+      chips.appendChild(b);
+    }
+  }
   function chordNow(t) {
+    if (t == null) { swPlaying = null; for (const b of document.querySelectorAll('#swMoods .sw-mood')) b.classList.remove('playing'); }
     for (const b of document.querySelectorAll('#chStrip .chip')) {
       const sg = t != null && play.chords && play.chords[+b.dataset.seg];
       b.classList.toggle('now', !!(sg && t >= sg.start && t < sg.end));
@@ -2751,7 +2810,7 @@
       title: `${a.title} + ${b.title}`.slice(0, 80), source: 'join', joinedFrom: [a.id, b.id], audioName: safeName(a.title) + ' + ' + safeName(b.title) + '.wav', audioMime: 'audio/wav',
       audioSize: wav.byteLength, audioCrc: crc, audioSha256: SC.sha256(new Uint8Array(wav)), duration: pcm.length / sr, notes: a.notes.map((n) => move(n, 0)).concat(b.notes.map((n) => move(n, offset))),
       cleared: (a.cleared || []).concat((b.cleared || []).map((c) => [+(c[0] + offset).toFixed(3), +(c[1] + offset).toFixed(3)])), line,
-      tuningCents: a.tuningCents, sensitivity: a.sensitivity, octaveMode: a.octaveMode, analyzedAt: a.analyzedAt && b.analyzedAt ? Date.now() : 0,
+      tuningCents: a.tuningCents, sensitivity: a.sensitivity, octaveMode: a.octaveMode, ...(a.ornaments === true ? { ornaments: true } : {}), analyzedAt: a.analyzedAt && b.analyzedAt ? Date.now() : 0,
     });
     if (a.guitar) idea.guitar = Object.assign({}, a.guitar);
     if (a.fingering) idea.fingering = a.fingering;
@@ -2833,7 +2892,7 @@
     const idea = newIdea({
       title: `${a.title} (${span})`.slice(0, 80), source: 'part', partOf: { id: a.id, from: +A.toFixed(3), to: +B.toFixed(3) }, audioName: safeName(a.title) + ' part.wav', audioMime: 'audio/wav',
       audioSize: wav.byteLength, audioCrc: crc, audioSha256: SC.sha256(new Uint8Array(wav)), duration: len, notes, cleared, line,
-      tuningCents: a.tuningCents, sensitivity: a.sensitivity, octaveMode: a.octaveMode, analyzedAt: a.analyzedAt ? Date.now() : 0, // (never analysed, e.g. too long: the part is analysed when it opens)
+      tuningCents: a.tuningCents, sensitivity: a.sensitivity, octaveMode: a.octaveMode, ...(a.ornaments === true ? { ornaments: true } : {}), analyzedAt: a.analyzedAt ? Date.now() : 0, // (never analysed, e.g. too long: the part is analysed when it opens)
     });
     if (a.guitar) idea.guitar = Object.assign({}, a.guitar);
     if (a.fingering) idea.fingering = a.fingering;
@@ -2914,12 +2973,34 @@
     $('#welcomeDone').onclick = async () => { core.showWelcome = false; try { await store.put('settings', { key: 'welcomeSeen', value: Date.now() }); } catch (e) {} await renderHome(); };
     $('#welcomeAgain').onclick = async () => { core.showWelcome = true; await renderHome(); $('#welcome').scrollIntoView({ block: 'start', behavior: 'smooth' }); };
     $('#chKey').onchange = chordChange('key'); $('#chBeats').onchange = chordChange('beats'); $('#chPer').onchange = chordChange('per');
-    $('#chStyle').onchange = chordChange('style'); $('#chBpm').onchange = chordChange('bpm');
+    $('#chStyle').onchange = (e) => { chordOpts.mood = ''; chordChange('style')(e); }; $('#chBpm').onchange = chordChange('bpm'); // (a chord list chosen here is Standard: a mood has its own)
     $('#chPlayNotes').onclick = () => startPlayback('notes', { chords: chordResult().segments });
     $('#chPlayRec').onclick = () => startPlayback('orig', { chords: chordResult().segments });
     $('#chStop').onclick = () => stopPlayback();
-    const chordLabel = () => { const r = chordResult(); return `Chords suggested for “${cur.idea.title}” (key ${r.key}, ${chordOpts.per === 'half' ? 'two chords' : 'one chord'} a bar of ${chordOpts.beats} beats${r.bpm ? `, about ${r.bpm} BPM` : ''}):\n` + chordText(r); };
+    const chordLabel = () => { const r = chordResult(); return `Chords suggested for “${cur.idea.title}” (${chordOpts.mood ? `mood: ${moodLabel(chordOpts.mood)}, ` : ''}key ${r.key}, ${chordOpts.per === 'half' ? 'two chords' : 'one chord'} a bar of ${chordOpts.beats} beats${r.bpm ? `, about ${r.bpm} BPM` : ''}):\n` + chordText(r); };
+    // the one way a mood (or any chord choice) is kept: this tap, which adds the chords as shown, with the mood
+    // named, to the song's spare lines (never its lyrics); previews and mood choices are never stored
     $('#chToSong').onclick = async () => { await saveNow(); await core.lib.addChordsToSong(cur.idea, chordLabel()); };
+    // Moods: one tap chooses a mood and plays it (with the notes or your recording); a tap on the one playing stops it
+    for (const b of document.querySelectorAll('#swMoods .sw-mood')) b.onclick = () => {
+      const m = b.dataset.mood || '';
+      if (play.on && swPlaying === m) { stopPlayback(); return; }
+      if (chordOpts.mood !== m) { chordOpts.mood = m; chordOpts.picks = {}; }
+      renderChords(); renderTab(); drawRoll();
+      if (cur.idea.notes.length < 4) return;
+      const src = $('#swHear').value === 'orig' && cur.audioEl ? 'orig' : 'notes';
+      startPlayback(src, { chords: chordResult().segments }); // (stops whatever was playing first, inside the tap for iPhone)
+      swPlaying = m; renderSongwriting(chordResult());
+    };
+    $('#swSummary').onclick = () => $('#chordCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    $('#swTap').onclick = () => {
+      const t = performance.now();
+      if (swTaps.length && t - swTaps[swTaps.length - 1] > 3000) swTaps = [];
+      swTaps.push(t);
+      const bpm = window.SongLib.tapTempo(swTaps);
+      $('#swTap').textContent = bpm ? `Tap tempo: ${bpm}` : `Tap tempo (${swTaps.length}/3)`;
+      if (bpm && bpm >= 30 && bpm <= 260) { chordOpts.bpm = String(bpm); chordOpts.picks = {}; renderChords(); renderTab(); drawRoll(); }
+    };
     $('#chCopy').onclick = async () => {
       const text = chordLabel();
       try { await navigator.clipboard.writeText(text); notice('Chords copied: paste them wherever you like.'); }
@@ -2940,6 +3021,8 @@
     $('#spacing').onchange = (e) => { cur.idea.spacing = e.target.value; renderTab(); changed(); };
     $('#gFinger').onchange = (e) => { if (e.target.value === 'easy') delete cur.idea.fingering; else cur.idea.fingering = e.target.value; renderTab(); changed(); };
     $('#sens').onchange = (e) => { cur.idea.sensitivity = +e.target.value; changed(); };
+    // a detection setting like the slider: used the next time the notes are detected (absent = off)
+    $('#ornaments').onchange = (e) => { if (e.target.checked) cur.idea.ornaments = true; else delete cur.idea.ornaments; changed(); };
     $('#btnReanalyze').onclick = () => analyze('keep');
     $('#btnStartOver').onclick = () => {
       if (confirm('Start over? This detects the notes from scratch and discards every correction you made to this idea\u2019s notes. Your recording is not touched, and Undo can bring your corrections back.')) analyze('fresh');
