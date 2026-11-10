@@ -221,6 +221,9 @@ async function grab(p, click, name) {
   ok(accSt.accs === "♯♮", `Accidentals are drawn only when they change, not repeated (C C♯ C♯ C C gives "${accSt.accs}")`);
   // the chosen sound is kept on this device
   await p.selectOption('#instr', 'trumpet');
+  // (the choice is saved in the background: wait until it is stored before reloading, or a busy machine can reload
+  //  first; found by Vibe's review of PR #7, where it failed once under full-suite load)
+  await p.waitForFunction(async () => ((await SCCore.store.get('settings', 'instr')) || {}).value === 'trumpet', null, { timeout: 10000 });
   await p.reload();
   await p.waitForFunction(() => window.SCCore && SCCore.view === 'home' && SCCore.db, null, { timeout: 15000 });
   ok(await p.evaluate(() => document.querySelector('#instr').value) === 'trumpet', 'The chosen sound is remembered after a reload');
