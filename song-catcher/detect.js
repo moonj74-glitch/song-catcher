@@ -137,13 +137,93 @@
 
   const tick = () => new Promise((r) => setTimeout(r, 0));
 
+  /* ---------- the whole range of the voice (SONG WRITERv11) ----------
+     The main reading (YIN at 22,050 Hz, a 46 ms window, 60-3400 Hz) is right for most singing, but measured at the
+     ends it lost notes: nothing below about 62 Hz (its lowest period), octave-down readings and nothing at all for
+     high notes (at 22,050 Hz a 3 kHz period is only 7 samples, too coarse to dip below YIN's threshold), and quiet
+     low or high notes (a phone microphone weakens the lowest notes) fell under the loudness gate. So two more readings
+     are taken where they are needed, from the same moment:
+       - a low reading on a copy filtered and slowed to about 5.5 kHz, with a window of about 104 ms (two periods of
+         the lowest note), for 28-160 Hz;
+       - a high reading on the original 44.1 / 48 kHz sound, with a window of about 11.6 ms, for 550-4600 Hz.
+     A band's reading replaces the main one only when it is clearly more certain (see voiceChoice), so a low note is
+     not turned into its harmonic and a high note is not read an octave low. */
+  SC.VOICE_RANGE = Object.freeze({ low: 28, high: 4600 });
+  // (the low reading searches periods up to 400 Hz but keeps only 28-160 Hz: searching no higher than it keeps, it read
+  //  a note just above its top, such as a fading E3, at a multiple of its period, several octaves low)
+  const LOW_BAND = { min: 28, max: 160, search: 400, win: 0.104 }, HIGH_BAND = { min: 550, max: 4600, win: 0.0116 }, CLEAR = 0.15;
+  // a low-pass (Blackman-windowed sinc) then every q-th sample: a slow copy without folding high sounds into it
+  SC.decimate = function (x, q) {
+    const taps = 8 * q + 1, h = new Float32Array(taps), fc = 0.45 / q, mid = (taps - 1) / 2;
+    let sum = 0;
+    for (let k = 0; k < taps; k++) { const u = k - mid, w = 0.42 - 0.5 * Math.cos(2 * Math.PI * k / (taps - 1)) + 0.08 * Math.cos(4 * Math.PI * k / (taps - 1)); h[k] = w * (u === 0 ? 2 * fc : Math.sin(2 * Math.PI * fc * u) / (Math.PI * u)); sum += h[k]; }
+    for (let k = 0; k < taps; k++) h[k] /= sum;
+    const n = Math.floor(x.length / q), out = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const c = i * q; let acc = 0;
+      for (let k = 0; k < taps; k++) { const j = c + k - mid; if (j >= 0 && j < x.length) { const v = x[j]; if (v === v) acc += h[k] * v; } }
+      out[i] = acc;
+    }
+    return out;
+  };
+  // The bands for one recording (or one live moment): the main reading's signal and rate, and the low and high
+  // copies. hi: the original sound and its rate (optional; without it the high band reads the main signal).
+  SC.voiceBands = function (x, sr, hi) {
+    const q = Math.max(1, Math.round(sr / 5512.5)), xl = SC.decimate(x, q), srl = sr / q;
+    let xh = hi && hi.x ? hi.x : x, srh = hi && hi.sr ? hi.sr : sr;
+    return {
+      main: { x, sr },
+      low: { x: xl, sr: srl, N: Math.round(LOW_BAND.win * srl), tauMin: Math.floor(srl / LOW_BAND.search), tauMax: Math.ceil(srl / LOW_BAND.min) },
+      high: { x: xh, sr: srh, N: Math.max(64, Math.round(HIGH_BAND.win * srh)), tauMin: Math.max(2, Math.floor(srh / HIGH_BAND.max)), tauMax: Math.ceil(srh / HIGH_BAND.min) },
+    };
+  };
+  // one band's reading centred on time tc (seconds): { f, ap } or null when its window does not fit
+  function bandRead(b, tc, d) {
+    const off = Math.round(tc * b.sr - b.N / 2);
+    if (off < 0 || off + b.N > b.x.length || b.tauMax >= b.N - 8) return null;
+    for (let j = off; j < off + b.N; j++) if (b.x[j] !== b.x[j]) return null; // (a damaged sample: no reading here)
+    const r = yinFrame(b.x, off, b.N, b.tauMin, b.tauMax, d, CLEAR);
+    return r.tau > 0 ? { f: b.sr / r.tau, ap: r.ap } : null;
+  }
+  /* The choice for one moment. main: the main reading { f, ap } (f NaN when it found no pitch), voicing: how clear a
+     reading must be (as the "More notes" slider sets it), quiet: true when the moment is below the loudness gate
+     (then only a clearly pitched low or high note counts, never the middle of the range, which the gate has always
+     ruled). Returns { f, ap } or null. */
+  function voiceChoice(bands, tc, main, voicing, quiet, dl, dh) {
+    let f = main && main.f > 0 ? main.f : NaN, ap = main ? main.ap : 1;
+    if (!(ap < voicing)) f = NaN;
+    if (quiet && !(ap < CLEAR)) f = NaN;
+    // high: a finer reading, taken when the main one is high or found nothing
+    if (bands.high && (isNaN(f) || f >= HIGH_BAND.min)) {
+      const h = bandRead(bands.high, tc, dh);
+      // (above 1500 Hz the main reading cannot resolve the period and may settle on twice or three times it, which
+      //  fits almost perfectly: a clear high reading at a whole multiple of it is then the note)
+      const k = h && f > 0 ? h.f / f : 0, multiple = k > 1.5 && Math.abs(k - Math.round(k)) < 0.03 * Math.round(k) && Math.round(k) <= 4 && h.f >= 1500;
+      // (a clear main reading below 2 kHz is already exact to a few cents and is kept: the high reading's short window
+      //  follows a slow, wide vibrato so closely that the swings would look like new notes)
+      const refine = isNaN(f) || ap >= CLEAR || f >= 2000;
+      if (h && h.ap < CLEAR && h.f >= HIGH_BAND.min && h.f <= HIGH_BAND.max && (isNaN(f) || (refine && (h.ap <= ap + 0.05 || Math.abs(12 * Math.log2(h.f / f)) < 1)) || (multiple && h.ap <= ap + 0.15))) { f = h.f; ap = h.ap; }
+    }
+    // low: below the main reading's reach, or where the main reading is low and unsure (an octave too high?)
+    // (a main reading near its 60 Hz floor has met the edge of its window, so it is checked too)
+    let low = false;
+    if (bands.low && (isNaN(f) || (f < LOW_BAND.max && ap >= CLEAR) || f < 63.5)) {
+      const l = bandRead(bands.low, tc, dl);
+      if (l && l.ap < CLEAR && l.f >= LOW_BAND.min && l.f <= LOW_BAND.max && (isNaN(f) || l.f < f * 0.75 || Math.abs(12 * Math.log2(l.f / f)) < 1)) { f = l.f; ap = l.ap; low = true; }
+    }
+    if (isNaN(f)) return null;
+    if (quiet && !(ap < CLEAR && (f < 110 || f > 1000))) return null;
+    return { f, ap, low };
+  }
+
   /* Measure pitch over the whole recording.
-     Returns per-frame arrays: time, midi (NaN when unvoiced), rms, aperiodicity. */
+     Returns per-frame arrays: time, midi (NaN when unvoiced), rms, aperiodicity.
+     opts.hi: { x, sr } the original sound, for the high band (SC.analyze passes it). */
   SC.measure = async function (x, sr, opts, onProgress) {
     opts = opts || {};
     const N = opts.frame || 1024;
     const hop = opts.hop || 256;
-    const minF = opts.minF || 60, maxF = opts.maxF || 3400; // up to a high whistle (G#7)
+    const minF = opts.minF || 60, maxF = opts.maxF || 3400; // the main reading; the bands reach further (above)
     const tauMin = Math.max(2, Math.floor(sr / maxF));
     const tauMax = Math.min(N - 64, Math.ceil(sr / minF));
     const nFrames = Math.max(0, Math.floor((x.length - N) / hop) + 1);
@@ -162,22 +242,81 @@
       rms[i] = Math.sqrt(s / N);
       t[i] = (off + N / 2) / sr;
     }
-    const ref = (function () { const s = Array.from(rms).sort((a, b) => a - b); return s.length ? s[Math.floor(s.length * 0.95)] : 0; })();
+    const sorted = Array.from(rms).sort((a, b) => a - b);
+    const ref = sorted.length ? sorted[Math.floor(sorted.length * 0.95)] : 0;
     const gate = Math.max(0.0015, ref * (opts.gate || 0.07));
-    const d = new Float32Array(tauMax + 1);
+    // Below the gate, a clearly pitched low or high note still counts when it stands well above the recording's own
+    // background (four times its quietest tenth), so steady hum or hiss is never taken for singing.
+    const floor = sorted.length ? sorted[Math.floor(sorted.length * 0.1)] : 0, quietGate = Math.max(0.0015, 4 * floor);
+    // the recording's background: its quietest twentieth (a phrase sung without breaks may be silent for under a tenth)
+    const background20 = sorted.length ? sorted[Math.floor(sorted.length * 0.05)] : 0;
+    const bands = opts.bands === false ? null : SC.voiceBands(x, sr, opts.hi);
+    const d = new Float32Array(tauMax + 1), dl = bands ? new Float32Array(bands.low.tauMax + 2) : null, dh = bands ? new Float32Array(bands.high.tauMax + 2) : null;
+    const voicing = opts.voicing || 0.3;
+    // Steady background hum (mains, 50 or 60 Hz, and the like) is pitched too, and now within reach. When most of the
+    // recording's quietest fifth, well below its singing, holds one steady low pitch, that pitch is background:
+    // moments at it count only when they are much louder than that background.
+    let humMidi = NaN, humRms = 0;
+    if (bands && nFrames >= 40) {
+      const order = Array.from(rms.keys()).sort((a, b) => rms[a] - rms[b]).slice(0, Math.floor(nFrames * 0.2));
+      const pick = []; for (let k = 0; k < 40; k++) pick.push(order[Math.floor(k * order.length / 40)]);
+      const bg = median(pick.map((i) => rms[i])), hs = [];
+      if (bg >= 0.0015 && bg <= 0.25 * ref) {
+        for (const i of pick) { const l = bandRead(bands.low, t[i], dl); if (l && l.ap < CLEAR && l.f <= 130) hs.push(69 + 12 * Math.log2(l.f / 440)); }
+        const med = median(hs);
+        if (hs.length >= 24 && hs.filter((h) => Math.abs(h - med) < 0.3).length >= 0.8 * hs.length) { humMidi = med; humRms = bg; }
+      }
+    }
     for (let i = 0; i < nFrames; i++) {
       if(opts.shouldCancel && opts.shouldCancel()) throw new Error('Analysis cancelled');
-      if (rms[i] >= gate) {
+      const loud = rms[i] >= gate;
+      if (loud || (bands && rms[i] >= quietGate)) {
         const r = yinFrame(x, i * hop, N, tauMin, tauMax, d, 0.15);
-        ap[i] = r.ap;
-        if (r.ap < (opts.voicing || 0.3) && r.tau > 0) {
-          const f = sr / r.tau;
-          if (f >= minF && f <= maxF) m[i] = 69 + 12 * Math.log2(f / 440);
+        const f0 = r.tau > 0 ? sr / r.tau : NaN, main = { f: f0 >= minF && f0 <= maxF ? f0 : NaN, ap: r.ap };
+        if (!bands) { ap[i] = r.ap; if (loud && r.ap < voicing && main.f > 0) m[i] = 69 + 12 * Math.log2(main.f / 440); }
+        else {
+          const c = voiceChoice(bands, t[i], main, voicing, !loud, dl, dh);
+          const cm = c ? 69 + 12 * Math.log2(c.f / 440) : NaN;
+          // (SONG WRITERv15) A pitch that only the low reading found counts only when the moment stands clearly above
+          // the recording's own background (three times its quietest twentieth, about 10 dB), when the recording has quiet and loud parts:
+          // its long window can find a pitch in steady background noise after the singing (a false A2 after the
+          // last note, in Vibe's review). A quiet bass note louder than its background is kept.
+          const background = c && c.low && background20 <= 0.25 * ref && rms[i] < 3 * background20;
+          // (the hum window is 3/4 of a semitone: where a note's end overlaps the hum, the reading is pulled off it)
+          const hum = c && humMidi === humMidi && Math.abs(cm - humMidi) < 0.75 && rms[i] < 3 * humRms;
+          ap[i] = c && !hum && !background ? c.ap : r.ap;
+          if (c && !hum && !background) m[i] = cm;
         }
       }
       if (i % 150 === 149) { if (onProgress) onProgress(i / nFrames); await tick(); }
     }
+    // A recording that never changes loudness (its quietest tenth at least 60 % of its loudest moments) and holds
+    // only one perfectly steady low pitch (within a tenth of a semitone, below 130 Hz) is background hum, not a note:
+    // a sung note starts, swells and wavers. (A hum-only 50 Hz recording gave a G1 in Vibe's review.)
+    if (bands && nFrames >= 40 && floor >= 0.6 * ref) {
+      const v = []; for (let i = 0; i < nFrames; i++) if (m[i] === m[i]) v.push(m[i]);
+      const md = median(v);
+      if (v.length >= 0.8 * nFrames && md < 69 + 12 * Math.log2(130 / 440) && v.every((x) => Math.abs(x - md) < 0.1)) m.fill(NaN);
+    }
     return { t, m, rms, ap, hop: hop / sr, frameLen: N / sr, gate };
+  };
+
+  /* The live pitch line while recording: the same three readings as the analysis, on the last moment of sound
+     (tail: the newest samples at the microphone's rate sr; at least about 120 ms). Returns { midi, ap } or null. */
+  SC.livePitch = function (tail, sr, opts) {
+    opts = opts || {};
+    let s = 0; for (let i = 0; i < tail.length; i++) { const v = tail[i]; if (v === v) s += v * v; }
+    if (Math.sqrt(s / Math.max(1, tail.length)) < (opts.minRms || 0.004)) return null;
+    const q = Math.max(1, Math.round(sr / SC.ANALYSIS_RATE)), x = q > 1 ? SC.decimate(tail, q) : tail, msr = sr / q;
+    const bands = SC.voiceBands(x, msr, { x: tail, sr });
+    const tc = Math.min(x.length / msr - LOW_BAND.win / 2 - 0.002, x.length / msr - 0.0233); // the newest moment every reading can see
+    const N = 1024, off = Math.round(tc * msr - N / 2);
+    if (off < 0 || off + N > x.length) return null;
+    const tauMax = Math.min(N - 64, Math.ceil(msr / 60)), d = new Float32Array(tauMax + 1);
+    const r = yinFrame(x, off, N, Math.max(2, Math.floor(msr / 3400)), tauMax, d, 0.15);
+    const f0 = r.tau > 0 ? msr / r.tau : NaN;
+    const c = voiceChoice(bands, tc, { f: f0 >= 60 && f0 <= 3400 ? f0 : NaN, ap: r.ap }, opts.voicing || 0.3, false, new Float32Array(bands.low.tauMax + 2), new Float32Array(bands.high.tauMax + 2));
+    return c ? { midi: 69 + 12 * Math.log2(c.f / 440), ap: c.ap } : null;
   };
 
   /* ---------- turning pitch readings into notes ---------- */
@@ -398,10 +537,10 @@
       // (judged on the middle 70 % of the piece, so a glide into or out of it does not pull the level)
       const ca = sg.a + Math.floor(0.15 * (sg.b - sg.a)), cb = sg.b - Math.floor(0.15 * (sg.b - sg.a));
       const core = (skip) => { const w = []; for (let k = ca; k <= cb; k++) if (!isNaN(mf[k]) && !(skip && skip(k))) w.push(mf[k]); return w; };
-      let centre = median(core()), pls = [];
+      let centre = median(core()), pls = [], restLen = Infinity;
       for (let round = 0; round < 3 && steady.length; round++) {
         pls = steady.filter((p) => { const d = p.level - centre; return Math.abs(d) >= 0.75 && Math.abs(d) <= 24.5 && (orn || !isOctave(d)); });
-        const rest = core((k) => pls.some((p) => k >= p.s && k <= p.e));
+        const rest = core((k) => pls.some((p) => k >= p.s && k <= p.e)); restLen = rest.length;
         const c2 = rest.length >= PL ? median(rest) : centre;
         if (Math.abs(c2 - centre) < 0.05) break;
         centre = c2;
@@ -460,7 +599,13 @@
       // neighbour's last (or first) moment, read through the window: it stays where step 3 put it.
       const prevL = segs[si - 1] && segs[si - 1].b >= sg.a - 3 ? edgeLevel(segs[si - 1], true) : [];
       const nextL = segs[si + 1] && segs[si + 1].a <= sg.b + 3 ? edgeLevel(segs[si + 1], false) : [];
-      pls = pls.filter((p) => !vib.has(p) && !(fresh && below(p) && (p.s - sg.a <= 2 || (p.s <= scoopEnd && p.e < reached))) && !(endsHere && below(p) && sg.b - p.e <= 2) &&
+      // A piece made only of steady steps a clear interval apart (two quick notes that step 3 left together, with no
+      // note of their own around them) has no middle for the steps to swing about: the steps are the notes.
+      // (but steps lying close either side of the neighbouring note's pitch are that note's vibrato carried on into its
+      //  fading end, not quick notes: they stay with it)
+      const straddles = (levels) => levels.some((L) => L === L && pls.every((p) => Math.abs(p.level - L) < 1.3) && pls.some((p) => p.level > L + 0.4) && pls.some((p) => p.level < L - 0.4));
+      const onlySteps = pls.length >= 2 && restLen < PL && pls.every((p, j) => j === 0 || Math.abs(p.level - pls[j - 1].level) >= 0.75) && !straddles(prevL) && !straddles(nextL);
+      if (onlySteps) pls = pls.slice(); else pls = pls.filter((p) => !vib.has(p) && !(fresh && below(p) && (p.s - sg.a <= 2 || (p.s <= scoopEnd && p.e < reached))) && !(endsHere && below(p) && sg.b - p.e <= 2) &&
         !(p.s - sg.a <= 2 && nearAny(p.level, prevL)) && !(sg.b - p.e <= 2 && nearAny(p.level, nextL)));
       if (!pls.length) { withQuick.push(sg); continue; }
       const anchors = [];
@@ -680,7 +825,9 @@
     if(opts.shouldCancel && opts.shouldCancel()) throw new Error('Analysis cancelled');
     const x = SC.resample(samples, sr, SC.ANALYSIS_RATE);
     const sens = opts.sensitivity == null ? 0.5 : opts.sensitivity; // 0..1
-    const meas = await SC.measure(x, SC.ANALYSIS_RATE, { voicing: 0.18 + sens * 0.24, gate: 0.11 - sens * 0.08, shouldCancel:opts.shouldCancel }, onProgress);
+    // the original sound (at most 48 kHz) for the high band; a damaged sample there only skips that moment's reading
+    const hi = sr >= 32000 ? { x: sr > 50000 ? SC.resample(samples, sr, 48000) : samples, sr: sr > 50000 ? 48000 : sr } : null;
+    const meas = await SC.measure(x, SC.ANALYSIS_RATE, { voicing: 0.18 + sens * 0.24, gate: 0.11 - sens * 0.08, shouldCancel:opts.shouldCancel, hi }, onProgress);
     const seg = SC.segment(meas, { ornaments: !!opts.ornaments });
     let id = 1;
     seg.notes.forEach((nt) => { nt.id = 'n' + (id++) + '_' + Math.random().toString(36).slice(2, 7); nt.span = [nt.start, nt.end]; });
