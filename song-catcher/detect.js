@@ -149,7 +149,9 @@
      A band's reading replaces the main one only when it is clearly more certain (see voiceChoice), so a low note is
      not turned into its harmonic and a high note is not read an octave low. */
   SC.VOICE_RANGE = Object.freeze({ low: 28, high: 4600 });
-  const LOW_BAND = { min: 28, max: 160, win: 0.104 }, HIGH_BAND = { min: 550, max: 4600, win: 0.0116 }, CLEAR = 0.15;
+  // (the low reading searches periods up to 400 Hz but keeps only 28-160 Hz: searching no higher than it keeps, it read
+  //  a note just above its top, such as a fading E3, at a multiple of its period, several octaves low)
+  const LOW_BAND = { min: 28, max: 160, search: 400, win: 0.104 }, HIGH_BAND = { min: 550, max: 4600, win: 0.0116 }, CLEAR = 0.15;
   // a low-pass (Blackman-windowed sinc) then every q-th sample: a slow copy without folding high sounds into it
   SC.decimate = function (x, q) {
     const taps = 8 * q + 1, h = new Float32Array(taps), fc = 0.45 / q, mid = (taps - 1) / 2;
@@ -171,7 +173,7 @@
     let xh = hi && hi.x ? hi.x : x, srh = hi && hi.sr ? hi.sr : sr;
     return {
       main: { x, sr },
-      low: { x: xl, sr: srl, N: Math.round(LOW_BAND.win * srl), tauMin: Math.floor(srl / LOW_BAND.max), tauMax: Math.ceil(srl / LOW_BAND.min) },
+      low: { x: xl, sr: srl, N: Math.round(LOW_BAND.win * srl), tauMin: Math.floor(srl / LOW_BAND.search), tauMax: Math.ceil(srl / LOW_BAND.min) },
       high: { x: xh, sr: srh, N: Math.max(64, Math.round(HIGH_BAND.win * srh)), tauMin: Math.max(2, Math.floor(srh / HIGH_BAND.max)), tauMax: Math.ceil(srh / HIGH_BAND.min) },
     };
   };
@@ -197,7 +199,10 @@
       // (above 1500 Hz the main reading cannot resolve the period and may settle on twice or three times it, which
       //  fits almost perfectly: a clear high reading at a whole multiple of it is then the note)
       const k = h && f > 0 ? h.f / f : 0, multiple = k > 1.5 && Math.abs(k - Math.round(k)) < 0.03 * Math.round(k) && Math.round(k) <= 4 && h.f >= 1500;
-      if (h && h.ap < CLEAR && h.f >= HIGH_BAND.min && h.f <= HIGH_BAND.max && (isNaN(f) || h.ap <= ap + 0.05 || Math.abs(12 * Math.log2(h.f / f)) < 1 || (multiple && h.ap <= ap + 0.15))) { f = h.f; ap = h.ap; }
+      // (a clear main reading below 2 kHz is already exact to a few cents and is kept: the high reading's short window
+      //  follows a slow, wide vibrato so closely that the swings would look like new notes)
+      const refine = isNaN(f) || ap >= CLEAR || f >= 2000;
+      if (h && h.ap < CLEAR && h.f >= HIGH_BAND.min && h.f <= HIGH_BAND.max && (isNaN(f) || (refine && (h.ap <= ap + 0.05 || Math.abs(12 * Math.log2(h.f / f)) < 1)) || (multiple && h.ap <= ap + 0.15))) { f = h.f; ap = h.ap; }
     }
     // low: below the main reading's reach, or where the main reading is low and unsure (an octave too high?)
     // (a main reading near its 60 Hz floor has met the edge of its window, so it is checked too)
