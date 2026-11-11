@@ -218,7 +218,7 @@ guitar: the tab shows "?" for an E1.
 Supported range, from synthetic evidence only: every semitone C1 to C8 is one right note in the right octave for
 voice-like, whistle-like (sine) and phone-filtered tones at 44.1 and 48 kHz (sweeps reach A#0 29 Hz to C#8 4.4 kHz);
 weak-fundamental tones C1 to C7. Below 28 Hz nothing is reported; above about 4.6 kHz a note can come out an octave
-low. Tests: `tests/test-range.js` (31 checks; 26 fail on `2e9439b`), `tests/e2e-range.js` (8, port 8789; 6 fail on
+low. Tests: `tests/test-range.js` (30 checks; 26 fail on `2e9439b`), `tests/e2e-range.js` (8, port 8789; 6 fail on
 `2e9439b`). Benchmark against `2e9439b` (`N=120`): identical on all eight styles for `SEED=777`; for `SEED=4242`
 identical on seven, and noise and drift 100 % -> 71 % because the benchmark's noise generator repeats every 419 samples,
 making a 105 Hz buzz that the low reading now hears in the silence after the singing (with proper random noise that
