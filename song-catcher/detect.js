@@ -579,7 +579,10 @@
       const nextL = segs[si + 1] && segs[si + 1].a <= sg.b + 3 ? edgeLevel(segs[si + 1], false) : [];
       // A piece made only of steady steps a clear interval apart (two quick notes that step 3 left together, with no
       // note of their own around them) has no middle for the steps to swing about: the steps are the notes.
-      const onlySteps = pls.length >= 2 && restLen < PL && pls.every((p, j) => j === 0 || Math.abs(p.level - pls[j - 1].level) >= 0.75);
+      // (but steps lying close either side of the neighbouring note's pitch are that note's vibrato carried on into its
+      //  fading end, not quick notes: they stay with it)
+      const straddles = (levels) => levels.some((L) => L === L && pls.every((p) => Math.abs(p.level - L) < 1.3) && pls.some((p) => p.level > L + 0.4) && pls.some((p) => p.level < L - 0.4));
+      const onlySteps = pls.length >= 2 && restLen < PL && pls.every((p, j) => j === 0 || Math.abs(p.level - pls[j - 1].level) >= 0.75) && !straddles(prevL) && !straddles(nextL);
       if (onlySteps) pls = pls.slice(); else pls = pls.filter((p) => !vib.has(p) && !(fresh && below(p) && (p.s - sg.a <= 2 || (p.s <= scoopEnd && p.e < reached))) && !(endsHere && below(p) && sg.b - p.e <= 2) &&
         !(p.s - sg.a <= 2 && nearAny(p.level, prevL)) && !(sg.b - p.e <= 2 && nearAny(p.level, nextL)));
       if (!pls.length) { withQuick.push(sg); continue; }
