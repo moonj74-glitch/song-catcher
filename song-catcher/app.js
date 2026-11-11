@@ -226,7 +226,7 @@
       active: true, stream, startedAt, sr: c.sampleRate, session, parts: [], partLen: 0, idx: 0,
       captured: 0, saved: 0, held: [], memory: [], failed: false, failError: '', peak: 0, workletFailed: '',
       zeroRun: 0, lastData: performance.now(), writing: Promise.resolve(), level: 0, src: null, node: null, sink: null, wake: null,
-      gaps: 0, interruptTimer: null, tail: new Float32Array(4096), trace: [], live: 0, beat: recBeat(), firstAt: null, beatRaf: 0, samplesIn: 0,
+      gaps: 0, interruptTimer: null, tail: new Float32Array(8192), trace: [], live: 0, beat: recBeat(), firstAt: null, beatRaf: 0, samplesIn: 0,
     });
     try {
       const src = c.createMediaStreamSource(stream);
@@ -305,11 +305,11 @@
   function livePitch() {
     if (!Rec.active) return;
     try {
-      const t = Rec.tail, half = new Float32Array(t.length >> 1);
-      for (let i = 0; i < half.length; i++) half[i] = (t[2 * i] + t[2 * i + 1]) / 2;
-      const p = SC.pitchFrame(half, Rec.sr / 2, { minF: 70, maxF: 1500, threshold: 0.15, minRms: 0.01 });
+      // the same three readings as the analysis of the saved recording (SC.livePitch), so the live line and the notes
+      // found afterwards agree from the lowest to the highest notes (it used to stop at 70 and 1500 Hz)
+      const p = SC.livePitch(Rec.tail, Rec.sr);
       const now = (Date.now() - Rec.startedAt) / 1000;
-      const midi = p && p.clarity > 0.6 ? 69 + 12 * Math.log2(p.freq / 440) : null;
+      const midi = p ? p.midi : null;
       Rec.trace.push({ t: now, midi });
       while (Rec.trace.length && Rec.trace[0].t < now - 6) Rec.trace.shift();
       // the last note stays named through the short gaps between notes, then fades to a dash
@@ -324,11 +324,14 @@
     if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
     const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
     const sung = Rec.trace.filter((x) => x.midi != null).map((x) => x.midi);
-    const mid = sung.length ? sung.slice().sort((a, b) => a - b)[sung.length >> 1] : 60, lo = Math.round(mid) - 9, hi = Math.round(mid) + 9;
+    // nine semitones each side of the middle, widened to show the lowest and highest notes sung (with only C rows
+    // labelled when the span is wide)
+    const mid = sung.length ? sung.slice().sort((a, b) => a - b)[sung.length >> 1] : 60;
+    const lo = Math.min(Math.round(mid) - 9, Math.floor(Math.min(...sung, mid)) - 1), hi = Math.max(Math.round(mid) + 9, Math.ceil(Math.max(...sung, mid)) + 1);
     const y = (m) => h - 6 - ((m - lo) / (hi - lo)) * (h - 12), x = (t) => w - ((now - t) / 6) * w;
     g.font = '10px system-ui, sans-serif'; g.fillStyle = css('--muted'); g.strokeStyle = css('--roll-grid'); g.lineWidth = 1;
     for (let m = lo; m <= hi; m++) {
-      if (![0, 4, 7].includes(((m % 12) + 12) % 12)) continue; // C, E and G rows, to read the line against
+      if (![0, 4, 7].includes(((m % 12) + 12) % 12) || (hi - lo > 30 && ((m % 12) + 12) % 12 !== 0)) continue; // C, E and G rows (only C when wide)
       g.beginPath(); g.moveTo(0, y(m)); g.lineTo(w, y(m)); g.stroke(); g.fillText(SC.midiName(m), 3, y(m) - 2);
     }
     g.strokeStyle = css('--rec'); g.lineWidth = 3; g.lineCap = 'round'; g.lineJoin = 'round';
