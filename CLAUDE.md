@@ -215,17 +215,24 @@ guard in `SC.measure`, `SC.livePitch`; app.js: `livePitch` uses it, the tail is 
 the lowest and highest notes sung). The tuner keeps its own `SC.pitchFrame` settings. Notes are never moved to fit the
 guitar: the tab shows "?" for an E1.
 
+SONG WRITERv15 (Vibe's review of PR #8): a false low note (G#2/A2) after the last sung note over steady background noise
+(the benchmark's repeating noise, `SEED=4242` noise and drift 100 % -> 71 %), a 105 Hz buzz under singing giving A2s
+with "Fast runs and ornaments" on, and a hum-only 50 Hz recording giving G1. Fixed in `SC.measure`: a pitch only the
+low reading found must stand three times above the recording's quietest twentieth (when it has quiet and loud parts);
+the hum guard's window is 3/4 of a semitone; a recording of one unchanging steady pitch below 130 Hz at a constant
+loudness is hum. Four checks in `tests/test-range.js` (three fail on `08b6e0a`); quiet bass notes G2-A#2 at 12 % over
+background noise are still kept.
+
 Supported range, from synthetic evidence only: every semitone C1 to C8 is one right note in the right octave for
 voice-like, whistle-like (sine) and phone-filtered tones at 44.1 and 48 kHz (sweeps reach A#0 29 Hz to C#8 4.4 kHz);
 weak-fundamental tones C1 to C7. Below 28 Hz nothing is reported; above about 4.6 kHz a note can come out an octave
-low. Tests: `tests/test-range.js` (30 checks; 26 fail on `2e9439b`), `tests/e2e-range.js` (8, port 8789; 6 fail on
+low. Tests: `tests/test-range.js` (34 checks; 26 of the first 30 fail on `2e9439b`), `tests/e2e-range.js` (8, port 8789; 6 fail on
 `2e9439b`). Benchmark against `2e9439b` (`N=120`): identical on all eight styles for `SEED=777`; for `SEED=4242`
 identical on seven, and noise and drift 100 % -> 71 % because the benchmark's noise generator repeats every 419 samples,
 making a 105 Hz buzz that the low reading now hears in the silence after the singing (with proper random noise that
 style is 100 % on both). Three wide-vibrato extra notes found by the benchmark were fixed before this result (the low
 reading searches up to 400 Hz; a clear main reading under 2 kHz is kept). Known limits: a recording of nothing but steady
-hum still gives a note (it cannot be told from one held low note); a steady, partly pitched background buzz around 100 Hz,
-as loud as the benchmark's, can show as a low note where nobody sings (the hum guard catches clear hum, not that); the live line can show a wrong name for a moment as a note starts (seen once: A2 for A3); quick low notes are
+hum at a varying loudness, or a pitched background louder than a third of the singing, can still read as a note; the live line can show a wrong name for a moment as a note starts (seen once: A2 for A3); quick low notes are
 tested at 150 ms (A1) and 250 ms (E1), not faster; analysis takes about 5-20 % longer (4 minutes at 48 kHz: about
 10 s instead of 9-9.7 s in this container). Not established: a real voice, a real iPhone, Safari.
 

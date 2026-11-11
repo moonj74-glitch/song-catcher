@@ -206,13 +206,14 @@
     }
     // low: below the main reading's reach, or where the main reading is low and unsure (an octave too high?)
     // (a main reading near its 60 Hz floor has met the edge of its window, so it is checked too)
+    let low = false;
     if (bands.low && (isNaN(f) || (f < LOW_BAND.max && ap >= CLEAR) || f < 63.5)) {
       const l = bandRead(bands.low, tc, dl);
-      if (l && l.ap < CLEAR && l.f >= LOW_BAND.min && l.f <= LOW_BAND.max && (isNaN(f) || l.f < f * 0.75 || Math.abs(12 * Math.log2(l.f / f)) < 1)) { f = l.f; ap = l.ap; }
+      if (l && l.ap < CLEAR && l.f >= LOW_BAND.min && l.f <= LOW_BAND.max && (isNaN(f) || l.f < f * 0.75 || Math.abs(12 * Math.log2(l.f / f)) < 1)) { f = l.f; ap = l.ap; low = true; }
     }
     if (isNaN(f)) return null;
     if (quiet && !(ap < CLEAR && (f < 110 || f > 1000))) return null;
-    return { f, ap };
+    return { f, ap, low };
   }
 
   /* Measure pitch over the whole recording.
@@ -247,6 +248,8 @@
     // Below the gate, a clearly pitched low or high note still counts when it stands well above the recording's own
     // background (four times its quietest tenth), so steady hum or hiss is never taken for singing.
     const floor = sorted.length ? sorted[Math.floor(sorted.length * 0.1)] : 0, quietGate = Math.max(0.0015, 4 * floor);
+    // the recording's background: its quietest twentieth (a phrase sung without breaks may be silent for under a tenth)
+    const background20 = sorted.length ? sorted[Math.floor(sorted.length * 0.05)] : 0;
     const bands = opts.bands === false ? null : SC.voiceBands(x, sr, opts.hi);
     const d = new Float32Array(tauMax + 1), dl = bands ? new Float32Array(bands.low.tauMax + 2) : null, dh = bands ? new Float32Array(bands.high.tauMax + 2) : null;
     const voicing = opts.voicing || 0.3;
@@ -274,12 +277,26 @@
         else {
           const c = voiceChoice(bands, t[i], main, voicing, !loud, dl, dh);
           const cm = c ? 69 + 12 * Math.log2(c.f / 440) : NaN;
-          const hum = c && humMidi === humMidi && Math.abs(cm - humMidi) < 0.4 && rms[i] < 3 * humRms;
-          ap[i] = c && !hum ? c.ap : r.ap;
-          if (c && !hum) m[i] = cm;
+          // (SONG WRITERv15) A pitch that only the low reading found counts only when the moment stands clearly above
+          // the recording's own background (three times its quietest twentieth, about 10 dB), when the recording has quiet and loud parts:
+          // its long window can find a pitch in steady background noise after the singing (a false A2 after the
+          // last note, in Vibe's review). A quiet bass note louder than its background is kept.
+          const background = c && c.low && background20 <= 0.25 * ref && rms[i] < 3 * background20;
+          // (the hum window is 3/4 of a semitone: where a note's end overlaps the hum, the reading is pulled off it)
+          const hum = c && humMidi === humMidi && Math.abs(cm - humMidi) < 0.75 && rms[i] < 3 * humRms;
+          ap[i] = c && !hum && !background ? c.ap : r.ap;
+          if (c && !hum && !background) m[i] = cm;
         }
       }
       if (i % 150 === 149) { if (onProgress) onProgress(i / nFrames); await tick(); }
+    }
+    // A recording that never changes loudness (its quietest tenth at least 60 % of its loudest moments) and holds
+    // only one perfectly steady low pitch (within a tenth of a semitone, below 130 Hz) is background hum, not a note:
+    // a sung note starts, swells and wavers. (A hum-only 50 Hz recording gave a G1 in Vibe's review.)
+    if (bands && nFrames >= 40 && floor >= 0.6 * ref) {
+      const v = []; for (let i = 0; i < nFrames; i++) if (m[i] === m[i]) v.push(m[i]);
+      const md = median(v);
+      if (v.length >= 0.8 * nFrames && md < 69 + 12 * Math.log2(130 / 440) && v.every((x) => Math.abs(x - md) < 0.1)) m.fill(NaN);
     }
     return { t, m, rms, ap, hop: hop / sr, frameLen: N / sr, gate };
   };

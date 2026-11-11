@@ -124,6 +124,44 @@ const names = (ms) => ms.map(NAME).join(' ');
   { const g = await notesOf(voice(44100, [[31, 3, 0.2]]), 44100);
     ok(names(g) === 'G1', `One long low note alone (G1, 49 Hz) is a note, not hum (${names(g)})`); }
 
+  // ---------- (SONG WRITERv15, from Vibe's review) no false low note from steady background sound ----------
+  { // The singing benchmark's way of making a melody (tests/bench-singing.js render), with its noise generator, which
+    // repeats every 419 samples: a 105 Hz buzz at the level of the background. After the last sung note the low
+    // reading found a pitch in it and a false G#2 was added (35 of 120 "noise and drift" melodies at SEED=4242).
+    const SR = 44100; let seed = 4242; const rnd = () => ((seed = (seed * 1103515245 + 12345) >>> 0) / 4294967296);
+    const notes = [[66, 0.489], [63, 0.413], [62, 0.334], [66, 0.39], [64, 0.35], [68, 0.41]].map(([midi, dur]) => ({ midi, dur }));
+    const o = { join: 'gap', gap: 0.1, vib: 0.0966, vibRate: 5.5, drift: -0.249, noise: 0.0466 };
+    const starts = []; let T = 0; for (const nt of notes) { starts.push(T); T += nt.dur + o.gap; }
+    const n = Math.round((T + 0.3) * SR), x = new Float32Array(n), vibPh = rnd() * 6.28; let ph = 0;
+    for (let i = 0; i < n; i++) {
+      const t = i / SR; let k = starts.length - 1; while (k > 0 && t < starts[k]) k--;
+      const nt = notes[k], u = t - starts[k]; if (u > nt.dur) { ph = 0; continue; }
+      const m = nt.midi + o.vib * Math.sin(2 * Math.PI * o.vibRate * t + vibPh) + o.drift * (t / T);
+      ph += 2 * Math.PI * 440 * Math.pow(2, (m - 69) / 12) / SR;
+      x[i] = 0.25 * Math.min(1, u / 0.03, (nt.dur - u) / 0.03) * (Math.sin(ph) + 0.5 * Math.sin(2 * ph) + 0.3 * Math.sin(3 * ph) + 0.15 * Math.sin(4 * ph));
+    }
+    for (let i = 0; i < n; i++) x[i] += (rnd() * 2 - 1) * o.noise;
+    const off = await notesOf(x, SR), on = await notesOf(x, SR, { ornaments: true }), want = notes.map((nt) => nt.midi).join();
+    ok(off.join() === want && on.join() === want, `A benchmark melody over its repeating background noise gets no false low note after its last note: ${names(off)} / with ornaments ${names(on)}`);
+  }
+  { const sr = 44100, got = [];
+    for (const kind of ['sine', 'harmonics']) for (const orn of [false, true]) {
+      const v = voice(sr, [[60, 0.6, 0.2], [64, 0.6, 0.2], [67, 0.6, 0.2]]), y = new Float32Array(v.length + sr);
+      for (let i = 0; i < y.length; i++) { const ph = 2 * Math.PI * 105 * i / sr; y[i] = 0.05 * (kind === 'sine' ? Math.sin(ph) : Math.sin(ph) + 0.5 * Math.sin(2 * ph) + 0.33 * Math.sin(3 * ph)) + (i >= sr / 2 && i - sr / 2 < v.length ? v[i - sr / 2] : 0); }
+      got.push(names(await notesOf(y, sr, { ornaments: orn })));
+    }
+    ok(got.every((g) => g === 'C4 E4 G4'), `A steady 105 Hz buzz (a sine, and one with harmonics) under C4 E4 G4 gives only the sung notes, with "Fast runs and ornaments" off and on: ${got.join(' / ')}`); }
+  { const sr = 44100, got = [];
+    for (const f of [50, 60]) { const y = new Float32Array(sr * 4); for (let i = 0; i < y.length; i++) { const ph = 2 * Math.PI * f * i / sr; y[i] = 0.01 * (Math.sin(ph) + 0.5 * Math.sin(2 * ph) + 0.33 * Math.sin(3 * ph)); } got.push((await notesOf(y, sr)).length); }
+    ok(got.every((c) => c === 0), `A recording of nothing but mains hum (50 Hz, 60 Hz) gives no note (${got.join(', ')} notes)`); }
+  { const sr = 44100, bad = []; let s2 = 0x1234567; const xs = () => { s2 ^= s2 << 13; s2 ^= s2 >>> 17; s2 ^= s2 << 5; return (s2 >>> 0) / 4294967296; };
+    let ls = 4242; const lcg = () => ((ls = (ls * 1103515245 + 12345) >>> 0) / 4294967296);
+    for (const bg of [xs, lcg]) for (const m of [43, 45, 46]) {
+      const x = voice(sr, [[57, 0.5, 0.2], [m, 0.7, 0.024], [57, 0.5, 0.2]]); for (let i = 0; i < x.length; i++) x[i] += 0.005 * (bg() * 2 - 1);
+      const g = names(await notesOf(x, sr)); if (g !== `A3 ${NAME(m)} A3`) bad.push(`${NAME(m)}: ${g}`);
+    }
+    ok(!bad.length, 'A quiet bass note in that same band (G2, A2, A#2 at 12 % of the phrase) over background noise is still kept' + (bad.length ? ': ' + bad.join('; ') : '')); }
+
   // ---------- the live line agrees with the analysis ----------
   for (const sr of [44100, 48000]) {
     const bad = [];
