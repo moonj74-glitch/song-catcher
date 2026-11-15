@@ -226,7 +226,7 @@
       active: true, stream, startedAt, sr: c.sampleRate, session, parts: [], partLen: 0, idx: 0,
       captured: 0, saved: 0, held: [], memory: [], failed: false, failError: '', peak: 0, workletFailed: '',
       zeroRun: 0, lastData: performance.now(), writing: Promise.resolve(), level: 0, src: null, node: null, sink: null, wake: null,
-      gaps: 0, interruptTimer: null, tail: new Float32Array(8192), trace: [], live: 0, beat: recBeat(), firstAt: null, beatRaf: 0, samplesIn: 0,
+      gaps: 0, interruptTimer: null, tail: new Float32Array(8192), trace: [], levels: [], live: 0, beat: recBeat(), firstAt: null, beatRaf: 0, samplesIn: 0,
     });
     try {
       const src = c.createMediaStreamSource(stream);
@@ -307,7 +307,12 @@
     try {
       // the same three readings as the analysis of the saved recording (SC.livePitch), so the live line and the notes
       // found afterwards agree from the lowest to the highest notes (it used to stop at 70 and 1500 Hz)
-      const p = SC.livePitch(Rec.tail, Rec.sr);
+      // the recording's quiet and loud levels over the last ten seconds, so that steady background noise is not named
+      // as a low note (the same rule as the analysis of the saved recording)
+      const lv = Rec.levels || (Rec.levels = []);
+      lv.push(SC.tailLevel(Rec.tail, Rec.sr)); if (lv.length > 100) lv.shift();
+      const sorted = lv.slice().sort((a, b) => a - b);
+      const p = SC.livePitch(Rec.tail, Rec.sr, lv.length >= 20 ? { background: sorted[Math.floor(sorted.length * 0.05)], loud: sorted[Math.floor(sorted.length * 0.95)] } : {});
       const now = (Date.now() - Rec.startedAt) / 1000;
       const midi = p ? p.midi : null;
       Rec.trace.push({ t: now, midi });
@@ -1582,8 +1587,13 @@
   }
 
   const snap = () => JSON.stringify({ n: cur.idea.notes, c: cur.idea.cleared || [] });
-  function applySnap(t) { const o = JSON.parse(t); cur.idea.notes = o.n; cur.idea.cleared = o.c; }
+  // A preview that plays the notes, or chords worked out from them, goes out of date the moment the notes change: it
+  // stops, as the Stop button would. Your own recording playing alone is not out of date and keeps playing, so you can
+  // listen while you correct. (Every change to the notes passes through pushUndo, and Undo/Redo through applySnap.)
+  function stopStalePreview() { if (play.on && (play.mode !== 'orig' || play.chords)) stopPlayback(); }
+  function applySnap(t) { stopStalePreview(); const o = JSON.parse(t); cur.idea.notes = o.n; cur.idea.cleared = o.c; }
   function pushUndo() {
+    stopStalePreview();
     cur.undo.push(snap());
     if (cur.undo.length > 150) cur.undo.shift();
     cur.redo = [];
@@ -3168,7 +3178,7 @@
     get updateReady() { return updateReady; }, showUpdate,
   }));
   window.SongCatcher = {
-    get cur() { return cur; }, get rec() { return Rec; }, get rescues() { return rescues; }, get audio() { return actx; }, get rowHeight() { return ROW; }, act, startPlayback, stopPlayback, contentKey, exportStatus, voiceNote,
+    get cur() { return cur; }, get rec() { return Rec; }, get playing() { return play.on ? play.mode + (play.chords ? '+chords' : '') : ''; }, get rescues() { return rescues; }, get audio() { return actx; }, get rowHeight() { return ROW; }, act, startPlayback, stopPlayback, contentKey, exportStatus, voiceNote,
     // where a note sits on screen (used by automated tests)
     noteBox(i) { const n = cur.idea.notes[i]; const s = $('#rollSpace').getBoundingClientRect(), r = $('#roll').getBoundingClientRect(); return { x0: s.left + n.start * zoom(), x1: s.left + n.end * zoom(), y: r.top + yOf(n.midi) }; },
   };

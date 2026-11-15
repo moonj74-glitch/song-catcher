@@ -303,10 +303,17 @@
 
   /* The live pitch line while recording: the same three readings as the analysis, on the last moment of sound
      (tail: the newest samples at the microphone's rate sr; at least about 120 ms). Returns { midi, ap } or null. */
+  // The live line shows every reading as it comes, with no note-making after it to smooth a doubtful one away, so a
+  // reading must be as clear as the old live line asked (0.15, CLEAR), not the analysis's 0.3: in the short gaps
+  // between notes a steady buzz otherwise flashed up as a low note.
+  // opts.background / opts.loud: the recording's quiet and loud levels so far (the app keeps them while recording);
+  // with them, a pitch only the low reading found must stand three times above the background, as in the analysis.
+  // The result also gives the moment's loudness (rms), for the app to keep those levels.
   SC.livePitch = function (tail, sr, opts) {
     opts = opts || {};
     let s = 0; for (let i = 0; i < tail.length; i++) { const v = tail[i]; if (v === v) s += v * v; }
-    if (Math.sqrt(s / Math.max(1, tail.length)) < (opts.minRms || 0.004)) return null;
+    const level = Math.sqrt(s / Math.max(1, tail.length));
+    if (level < (opts.minRms || 0.004)) return null;
     const q = Math.max(1, Math.round(sr / SC.ANALYSIS_RATE)), x = q > 1 ? SC.decimate(tail, q) : tail, msr = sr / q;
     const bands = SC.voiceBands(x, msr, { x: tail, sr });
     const tc = Math.min(x.length / msr - LOW_BAND.win / 2 - 0.002, x.length / msr - 0.0233); // the newest moment every reading can see
@@ -315,8 +322,16 @@
     const tauMax = Math.min(N - 64, Math.ceil(msr / 60)), d = new Float32Array(tauMax + 1);
     const r = yinFrame(x, off, N, Math.max(2, Math.floor(msr / 3400)), tauMax, d, 0.15);
     const f0 = r.tau > 0 ? msr / r.tau : NaN;
-    const c = voiceChoice(bands, tc, { f: f0 >= 60 && f0 <= 3400 ? f0 : NaN, ap: r.ap }, opts.voicing || 0.3, false, new Float32Array(bands.low.tauMax + 2), new Float32Array(bands.high.tauMax + 2));
-    return c ? { midi: 69 + 12 * Math.log2(c.f / 440), ap: c.ap } : null;
+    const c = voiceChoice(bands, tc, { f: f0 >= 60 && f0 <= 3400 ? f0 : NaN, ap: r.ap }, opts.voicing || CLEAR, false, new Float32Array(bands.low.tauMax + 2), new Float32Array(bands.high.tauMax + 2));
+    // (judged on the stretch the low reading listened to: the last 104 ms, which in a gap between notes is background)
+    if (c && c.low && opts.background > 0 && opts.loud > 0 && opts.background <= 0.25 * opts.loud && SC.tailLevel(tail, sr, LOW_BAND.win) < 3 * opts.background) return null;
+    return c ? { midi: 69 + 12 * Math.log2(c.f / 440), ap: c.ap, rms: level } : null;
+  };
+  // The loudness of the newest part of a tail (the last 46 ms unless told), for keeping a recording's levels.
+  SC.tailLevel = function (tail, sr, seconds) {
+    const n = Math.min(tail.length, Math.round((seconds || 0.046) * sr)); let s = 0;
+    for (let i = tail.length - n; i < tail.length; i++) { const v = tail[i]; if (v === v) s += v * v; }
+    return Math.sqrt(s / Math.max(1, n));
   };
 
   /* ---------- turning pitch readings into notes ---------- */
