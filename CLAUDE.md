@@ -253,7 +253,8 @@ tested at 150 ms (A1) and 250 ms (E1), not faster; analysis takes about 5-20 % l
   (`gapAt`), only for notes above about F2 (a lower note's loudness over 12 ms rises and falls with its own waveform;
   without that limit the weak-fundamental C1-A#1 sweeps in test-range split). Below F2, and for breaks of about 10 ms,
   repeats can still merge. Check in test-voice (10c, fails on `1534ace`), paired with a half-dip and slow tremolo that
-  must stay one note. Benchmark against `1534ace`: see below.
+  must stay one note. Benchmark against `1534ace` (`N=120`): identical on all eight styles for both `SEED=777` and
+  `SEED=4242`.
 - Test hook `SongCatcher.playing` (read only). Checks: e2e-integration (previews), test-range (live line over the noisy
   melody), test-songs and e2e-range (range). Version 0.9.5; nothing deployed.
 
