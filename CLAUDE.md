@@ -236,6 +236,19 @@ hum at a varying loudness, or a pitched background louder than a third of the si
 tested at 150 ms (A1) and 250 ms (E1), not faster; analysis takes about 5-20 % longer (4 minutes at 48 kHz: about
 10 s instead of 9-9.7 s in this container). Not established: a real voice, a real iPhone, Safari.
 
+## Polish (Nov 15, Jason: "if you can improve this in any way, please do now"; branch `claude/polish-v1` from `88e459b`, draft PR into `claude/vocal-range-v1`)
+
+- A preview that plays the notes, or chords, stops when the notes change (`stopStalePreview` in `pushUndo` and
+  `applySnap`: every edit, Undo, Redo); your own recording playing alone keeps playing. Deferred Vibe finding (PR #7).
+- The live line: readings must be as clear as the old live line asked (0.15), and a pitch only the low reading found
+  must stand three times above the recording's background so far (`SC.tailLevel`; the app keeps a ten-second memory of
+  levels in `Rec.levels`). It no longer flashes a steady buzz in the gaps or after the last note. The saved analysis
+  (`SC.measure`) is unchanged by this round, so the SONG WRITERv15 benchmark results stand.
+- The summary under the notes gives the range (`SongLib.vocalRange`, `#swRange`): "E1 to C7, 5 octaves and a minor 6th
+  (68 semitones)", from the notes as they stand. Read only; for checking that the lowest and highest notes were caught.
+- Test hook `SongCatcher.playing` (read only). Checks: e2e-integration (previews), test-range (live line over the noisy
+  melody), test-songs and e2e-range (range). Version 0.9.5; nothing deployed.
+
 ## Review history
 
 - **Jason, Nov 1 ("keep improving it") → v0.8.1, v0.8.2, v0.9.0, v0.9.1, v0.9.2:** bars and chords on the note grid; joining two ideas; keeping part of an idea as a new one (found while testing it: Return did nothing in a dialog with two text boxes, because browsers submit such a form only when it has a submit button; fixed for every dialog); fingering preferences and the other positions of the chosen note (rules chosen by measurement on random melodies: a first "stay in one place" made only from heavier hand-move costs barely differed from Easiest, so One position chooses a four-fret window for the whole melody instead); syllable counts in Write. An independent review of the v0.9.0–0.9.2 changes found 10 issues, all fixed with checks that fail on the earlier code: the beat lights ran on the clock and got ahead of the recording after a ridden-out interruption (now anchored to the samples received, `Rec.samplesIn`); a recording saved from the rescue panel lost its beat; keepPart dropped the protected time of a corrected note left out of the part (now added to `cleared`), could cut past the decoded end (empty notes a restore would refuse), and did not carry the fingering; keepPart and joinIdeas built new, freshly checked recordings from a stored recording without checking it against its own check value (now `recordingOk`); sheet music of 1–3 notes used 100 BPM with the sung beat's bars; the invisible submit button let Return on a checkbox save a dialog (now only from a text box); the Folk-only `v>i` pull leaked into Every chord in minor keys (now `FOLK_MOVE`; Simple and Every chord match v0.8.2 on 600 random melodies); `fmtTime` printed 9.96 s as 0:010.0 and the From/To boxes used a keypad without a colon on iPhone. Folk and Blues chord styles; a silent beat to sing to while recording, kept with the idea and used to count bars from the start of the recording (so a pickup is not moved onto beat one). Each with checks (`e2e-chords`, `e2e-join`, `test-songs`, `e2e-guitar-tab` for a damaged beat on restore). The recording-safety suites still pass with the beat lights in place.

@@ -2317,6 +2317,8 @@
     $('#swProgLabel').textContent = chordOpts.mood ? `Chords · ${moodLabel(chordOpts.mood)}` : 'Chords';
     const prog = r.segments.map((x) => x.chord), shown = prog.slice(0, 12).join(' ') + (prog.length > 12 ? ' …' : '');
     $('#swProg').textContent = shown;
+    // the range of the notes as they stand, lowest to highest (helps to check that the lowest and highest were caught)
+    const vr = window.SongLib.vocalRange(cur.idea.notes); $('#swRange').textContent = vr ? vr.words : '';
     // what the chosen mood does, and whether the melody leaves it room
     const note = $('#swMoodNote');
     if (chordOpts.mood) {

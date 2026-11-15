@@ -1248,6 +1248,20 @@
      one; otherwise the measured guess, with how steady the notes were. Half-time and double-time are offered when
      they stay between 30 and 260 BPM. Choosing one changes only the bars and chord timing, never the audio or
      the notes. */
+  /* The range a melody covers, from its lowest to its highest note, in plain words: "E1 to C7, 5 octaves and a minor
+     7th (70 semitones)". Every note counts as it stands (the notes are the singer's, corrected or not); nothing is
+     moved. Null for no notes. */
+  const RANGE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+  const INTERVALS = ['unison', 'minor 2nd', 'major 2nd', 'minor 3rd', 'major 3rd', '4th', 'tritone', '5th', 'minor 6th', 'major 6th', 'minor 7th', 'major 7th'];
+  L.vocalRange = function (notes) {
+    const ms = (notes || []).map((n) => Math.round(n.midi)).filter(Number.isFinite);
+    if (!ms.length) return null;
+    const low = Math.min(...ms), high = Math.max(...ms), span = high - low;
+    const name = (m) => RANGE_NAMES[((m % 12) + 12) % 12] + (Math.floor(m / 12) - 1);
+    const oct = Math.floor(span / 12), rest = span % 12;
+    const size = span === 0 ? 'one note' : oct === 0 ? `a ${INTERVALS[rest]}` : `${oct === 1 ? 'an octave' : oct + ' octaves'}${rest ? ` and a ${INTERVALS[rest]}` : ''}`;
+    return { low, high, span, lowName: name(low), highName: name(high), words: span === 0 ? `${name(low)}, ${size}` : `${name(low)} to ${name(high)}, ${size} (${span} semitones)` };
+  };
   L.tempoChoices = function (notes, recorded) {
     const est = L.estimateTempo(notes || []);
     const base = recorded && recorded.bpm ? recorded.bpm : est.bpm;
