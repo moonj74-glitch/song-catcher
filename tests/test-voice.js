@@ -70,6 +70,25 @@ const s = (midi, dur, o = {}) => Object.assign({ midi, dur, gap: 0.08 }, o);
   r = await SC.analyze(contour(1.0, () => 64, dip(0.5)), SR, {});
   ok(names(r) === 'E4 E4', `Repeated notes with a re-attack stay separate (${names(r)})`);
 
+  // 10c. (Polish, Nov 15) The same note sung again after a short silent break ("da da da"; 20 ms of silence, shorter
+  // than one 46 ms analysis frame, whose loudness hardly dips across it) stays separate at 44.1 and 22.05 kHz.
+  // Paired: a held note whose loudness only half-dips for 10 ms, and slow tremolo, stay one note; low notes (below F2,
+  // whose loudness over a short window rises and falls with their own waveform) are left as before.
+  { const reps = (midi, count, dur, sr, o = {}) => { const tot = count * dur, x = new Float32Array(Math.round((tot + 0.4) * sr)), f = 440 * 2 ** ((midi - 69) / 12); let ph = 0;
+      for (let i = 0; i < x.length; i++) { const t = i / sr - 0.2; if (t < 0 || t > tot) continue; const u = t - Math.floor(t / dur) * dur;
+        let env = Math.min(1, t / 0.02, (tot - t) / 0.02);
+        if (o.gap) env = u > dur - o.gap ? 0 : env * Math.min(1, u / 0.008, (dur - o.gap - u) / 0.008);
+        if (o.half) for (let j = 1; j < count; j++) { const z = (t - j * dur) / 0.01; env *= 1 - 0.5 * Math.exp(-z * z); }
+        if (o.trem) env *= 1 - o.trem * (0.5 + 0.5 * Math.sin(2 * Math.PI * 5 * t));
+        ph += 2 * Math.PI * f / sr; x[i] = 0.25 * env * (Math.sin(ph) + 0.5 * Math.sin(2 * ph) + 0.3 * Math.sin(3 * ph)); }
+      return x; };
+    const counts = [];
+    for (const sr of [44100, 22050]) for (const [midi, dur] of [[64, 0.5], [64, 0.2], [69, 0.15], [57, 0.3]]) counts.push((await SC.analyze(reps(midi, 6, dur, sr, { gap: 0.02 }), sr, {})).notes.length);
+    ok(counts.every((c) => c === 6), `The same note sung six times with 20 ms silent breaks gives six notes (E4 at 500 and 200 ms, A4 at 150 ms, A3 at 300 ms, at 44.1 and 22.05 kHz: ${counts.join(' ')}; it was one long note)`);
+    const one = [];
+    for (const o of [{ half: true }, { trem: 0.4 }]) one.push(names(await SC.analyze(reps(64, 3, 0.4, 44100, o), 44100, {})));
+    ok(one.every((n) => n === 'E4'), `A held E4 whose loudness half-dips for 10 ms, or with slow tremolo, stays one note (${one.join(' / ')})`); }
+
   // 11. Octave jumps across a rest are never folded
   r = await SC.analyze(voice([s(60, .4, { gap: .2 }), s(72, .15, { gap: .2 }), s(60, .4)]), SR, {});
   ok(names(r) === 'C4 C5 C4', `A short note an octave away after a rest is kept (${names(r)})`);

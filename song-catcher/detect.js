@@ -229,6 +229,9 @@
     const nFrames = Math.max(0, Math.floor((x.length - N) / hop) + 1);
     const t = new Float32Array(nFrames), m = new Float32Array(nFrames).fill(NaN);
     const rms = new Float32Array(nFrames), ap = new Float32Array(nFrames).fill(1);
+    // loudness over just the hop at the frame's centre (about 12 ms): a short silent break between two notes on the
+    // same pitch ("da da") is narrower than a whole frame, whose loudness hardly dips across it
+    const fine = new Float32Array(nFrames);
     for (let i = 0; i < nFrames; i++) {
       if(i%150===0) { if(opts.shouldCancel && opts.shouldCancel()) throw new Error('Analysis cancelled'); await tick(); }
       const off = i * hop;
@@ -240,6 +243,10 @@
       let s = 0;
       for (let j = 0; j < N; j++) { const v = x[off + j] - mu; s += v * v; }
       rms[i] = Math.sqrt(s / N);
+      const c0 = off + ((N - hop) >> 1);
+      let f2 = 0;
+      for (let j = c0; j < c0 + hop; j++) { const v = x[j] - mu; f2 += v * v; }
+      fine[i] = Math.sqrt(f2 / hop);
       t[i] = (off + N / 2) / sr;
     }
     const sorted = Array.from(rms).sort((a, b) => a - b);
@@ -298,7 +305,7 @@
       const md = median(v);
       if (v.length >= 0.8 * nFrames && md < 69 + 12 * Math.log2(130 / 440) && v.every((x) => Math.abs(x - md) < 0.1)) m.fill(NaN);
     }
-    return { t, m, rms, ap, hop: hop / sr, frameLen: N / sr, gate };
+    return { t, m, rms, ap, fine, hop: hop / sr, frameLen: N / sr, gate };
   };
 
   /* The live pitch line while recording: the same three readings as the analysis, on the last moment of sound
@@ -380,6 +387,21 @@
       for (let j = k + 1; j <= Math.min(hi, k + span); j++) ma = Math.max(ma, sm[j]);
       const r = Math.min(mb, ma);
       return r > 0 && sm[k] < 0.55 * r ? 1 - sm[k] / r : 0;
+    };
+    // A short break in the sound (well under a frame) at frame k, between frames lo and hi: the centre loudness falls
+    // below a quarter of the loudest moments on both sides. Only for step 4 (repeated notes) and step 8. Only for notes
+    // whose period fits in that short window (above about F2): a lower note's loudness over 12 ms rises and falls with
+    // its own waveform, which would look like breaks.
+    const fine = meas.fine, gapMinMidi = 1 + 69 + 12 * Math.log2(1 / hop / 440);
+    const gapAt = (k, lo, hi) => {
+      if (!fine || k <= lo || k >= hi || !(fine[k] <= fine[k - 1] && fine[k] <= fine[k + 1])) return false;
+      let lowest = Infinity;
+      for (let j = Math.max(lo, k - span); j <= Math.min(hi, k + span); j++) if (!isNaN(mf[j])) lowest = Math.min(lowest, mf[j]);
+      if (!(lowest >= gapMinMidi)) return false;
+      let mb = 0, ma = 0;
+      for (let j = Math.max(lo, k - span); j < k - 1; j++) mb = Math.max(mb, fine[j]);
+      for (let j = k + 2; j <= Math.min(hi, k + span); j++) ma = Math.max(ma, fine[j]);
+      return Math.min(mb, ma) > 0 && fine[k] < 0.25 * Math.min(mb, ma);
     };
     let segs = [];
     for (const [a, b] of runs) {
@@ -653,7 +675,7 @@
       let cur = sg.a;
       for (let k = sg.a + minFrames; k <= sg.b - minFrames; k++) {
         if (k - cur < minFrames) continue;
-        if (dipDepth(k, cur, sg.b) > 0) {
+        if (dipDepth(k, cur, sg.b) > 0 || gapAt(k, cur, sg.b)) {
           split2.push({ a: cur, b: k - 1, why: 'artic' });
           cur = k + 1;
         }
@@ -755,7 +777,9 @@
       for (let j = k - 2; j <= k + 2; j++) if (j >= 0 && j < n) lo = Math.min(lo, sm[j]);
       for (let j = k - 13; j <= k - 4; j++) if (j >= 0 && j < n) before = Math.max(before, sm[j]);
       for (let j = k + 4; j <= k + 13; j++) if (j >= 0 && j < n) after = Math.max(after, sm[j]);
-      return isFinite(lo) && before > 0 && after > 0 && lo < 0.55 * Math.min(before, after);
+      if (isFinite(lo) && before > 0 && after > 0 && lo < 0.55 * Math.min(before, after)) return true;
+      for (let j = Math.max(1, k - 2); j <= Math.min(n - 2, k + 2); j++) if (gapAt(j, Math.max(0, k - 13), Math.min(n - 1, k + 13))) return true;
+      return false;
     };
     const out = [];
     for (const nt of notes) {

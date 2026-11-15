@@ -242,10 +242,18 @@ tested at 150 ms (A1) and 250 ms (E1), not faster; analysis takes about 5-20 % l
   `applySnap`: every edit, Undo, Redo); your own recording playing alone keeps playing. Deferred Vibe finding (PR #7).
 - The live line: readings must be as clear as the old live line asked (0.15), and a pitch only the low reading found
   must stand three times above the recording's background so far (`SC.tailLevel`; the app keeps a ten-second memory of
-  levels in `Rec.levels`). It no longer flashes a steady buzz in the gaps or after the last note. The saved analysis
-  (`SC.measure`) is unchanged by this round, so the SONG WRITERv15 benchmark results stand.
+  levels in `Rec.levels`). It no longer flashes a steady buzz in the gaps or after the last note. The live-line
+  change does not touch the saved analysis.
 - The summary under the notes gives the range (`SongLib.vocalRange`, `#swRange`): "E1 to C7, 5 octaves and a minor 6th
   (68 semitones)", from the notes as they stand. Read only; for checking that the lowest and highest notes were caught.
+- Repeated notes after a short silent break: the same note sung again after about 20 ms of silence ("da da da") came
+  out as one long note at every length tried (up to 500 ms a note), because the 46 ms analysis frame's loudness hardly
+  dips across so short a break. `SC.measure` now also keeps the loudness of the 12 ms at each frame's centre
+  (`meas.fine`), and steps 4 and 8 of `SC.segment` treat a fall below a quarter of both sides as a re-attack
+  (`gapAt`), only for notes above about F2 (a lower note's loudness over 12 ms rises and falls with its own waveform;
+  without that limit the weak-fundamental C1-A#1 sweeps in test-range split). Below F2, and for breaks of about 10 ms,
+  repeats can still merge. Check in test-voice (10c, fails on `1534ace`), paired with a half-dip and slow tremolo that
+  must stay one note. Benchmark against `1534ace`: see below.
 - Test hook `SongCatcher.playing` (read only). Checks: e2e-integration (previews), test-range (live line over the noisy
   melody), test-songs and e2e-range (range). Version 0.9.5; nothing deployed.
 
