@@ -44,6 +44,33 @@ const L0 = L.slice(), R0 = R.slice();
   const t0 = performance.now(), long = new Float32Array(SR * 60), out = SC.centreFocus(long, long);
   ok(out.length === long.length, `A minute of audio takes ${Math.round(performance.now() - t0)} ms (no time limit: the PC may be busy)`);
 
+  // ---------- a short full song: centred melody over a chord progression spread across both sides ----------
+  const prog = [['C', [48, 52, 55]], ['Am', [45, 48, 52]], ['F', [41, 45, 48]], ['G', [43, 47, 50]]], bar = 2, len = 8.4; // root, third, fifth
+  const sideL = [], sideR = [];
+  prog.forEach(([, [a, b, c]], i) => { const t0 = 0.2 + i * bar, t1 = t0 + bar; sideL.push([a, t0, t1], [c, t0, t1]); sideR.push([b, t0, t1]); }); // no pitch on both sides (that would count as centre)
+  const tune = [64, 67, 64, 60, 69, 72, 69, 64, 65, 69, 72, 69, 67, 71, 74, 67];
+  const sv = tones(tune.map((m, i) => [m, 0.25 + i * 0.5, 0.65 + i * 0.5]), len, 0.2), sl = tones(sideL, len, 0.25), sr = tones(sideR, len, 0.25);
+  const SL = sv.map((v, i) => v + sl[i]), SR2 = sv.map((v, i) => v + sr[i]), SL0 = SL.slice(), SR0 = SR2.slice();
+  const st = SC.splitCentre(SL, SR2);
+  let sum = 0; for (let i = 0; i < SL.length; i++) sum = Math.max(sum, Math.abs(st.vocal[i] + st.instrumental[i] - (SL[i] + SR2[i]) / 2));
+  ok(sum < 1e-6, `The isolated vocal and the instrumental add up to the mix exactly (largest difference ${sum.toExponential(1)})`);
+  ok(SL.every((v, i) => v === SL0[i]) && SR2.every((v, i) => v === SR0[i]), 'Splitting never changes the original channels');
+  const vn = names(await SC.analyze(st.vocal, SR, {}));
+  ok(vn === tune.map(SC.midiName).join(' '), `The melody is found in the isolated vocal: ${vn}`);
+  // browsers decode a file at their own rate (often 48 kHz): the same song must split as well there
+  const up = (x) => SC.resample(x, SR, 48000), st48 = SC.splitCentre(up(SL), up(SR2), 48000);
+  const vn48 = names(await SC.analyze(st48.vocal, 48000, {}));
+  ok(vn48 === tune.map(SC.midiName).join(' '), `At 48 kHz the isolated vocal gives the same melody (it gained low chord notes before the piece length followed the rate): ${vn48}`);
+  const t48 = SC.chordTrack(st48.instrumental, 48000).filter((s) => s.chord !== 'N').map((s) => s.chord).join(' ');
+  ok(t48 === 'C Am F G', `At 48 kHz the chords are the same: ${t48}`);
+  const track = SC.chordTrack(st.instrumental, SR), heard = track.filter((s) => s.chord !== 'N');
+  const TOL = 0.25, bounds = heard.slice(1).map((s) => s.start), want2 = [2.2, 4.2, 6.2];
+  ok(heard.map((s) => s.chord).join(' ') === 'C Am F G', `Chords from the instrumental: ${track.map((s) => `${s.chord} ${s.start.toFixed(2)}-${s.end.toFixed(2)}`).join(', ')}`);
+  ok(bounds.length === 3 && bounds.every((b, i) => Math.abs(b - want2[i]) <= TOL), `Each chord change is within ${TOL} s of where it was played (2.2, 4.2, 6.2 s): ${bounds.map((b) => b.toFixed(2)).join(', ')}`);
+  ok(track[0].start === 0 && Math.abs(track[track.length - 1].end - len) < 1e-9 && track.every((s, i) => !i || s.start === track[i - 1].end), 'The chord track covers the whole song with no gaps or overlaps');
+  const quiet = SC.chordTrack(new Float32Array(SR * 3), SR);
+  ok(quiet.length === 1 && quiet[0].chord === 'N', 'Silence gives no chord (N), not a guess');
+
   console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
   process.exit(fails ? 1 : 0);
 })();

@@ -1,0 +1,87 @@
+// Full song (prototype), one light pass through the real page: import a synthetic stereo song (a centred melody over
+// a C Am F G progression at the sides), find the notes in the isolated vocal, find and edit the chord track, download
+// the instrumental, and check the stored original is unchanged. Chromium, synthetic audio; runs its own server on 8790.
+const { chromium } = require('./pw.js');
+const http = require('http'), path = require('path'), fs = require('fs'), os = require('os');
+const SC = require('../song-catcher/detect.js');
+const OUT = process.env.SHOTS || path.join(os.tmpdir(), 'sc-fullsong');
+fs.mkdirSync(OUT, { recursive: true });
+const ROOT = path.resolve(path.join(__dirname, '..', 'song-catcher')), PORT = 8790;
+let fails = 0;
+const ok = (c, m) => { console.log((c ? 'PASS  ' : 'FAIL  ') + m); if (!c) fails++; };
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json' };
+const server = http.createServer((q, r) => {
+  const u = decodeURIComponent(q.url.split('?')[0]), f = path.join(ROOT, u === '/' ? 'index.html' : u);
+  if (!f.startsWith(ROOT) || !fs.existsSync(f) || fs.statSync(f).isDirectory()) { r.writeHead(404); r.end(); return; }
+  r.writeHead(200, { 'Content-Type': TYPES[path.extname(f)] || 'application/octet-stream', 'Cache-Control': 'no-cache' }); fs.createReadStream(f).pipe(r);
+});
+// the same song as test-split.js
+const SR = 22050, hz = (m) => 440 * Math.pow(2, (m - 69) / 12), len = 8.4;
+function tones(notes, amp) {
+  const x = new Float32Array(Math.round(len * SR));
+  for (const [m, a, b] of notes) for (let i = Math.round(a * SR); i < Math.round(b * SR); i++) {
+    const t = i / SR, env = Math.min(1, (t - a) / 0.02, (b - t) / 0.02), ph = 2 * Math.PI * hz(m) * t;
+    x[i] += amp * env * (Math.sin(ph) + 0.3 * Math.sin(2 * ph) + 0.1 * Math.sin(3 * ph));
+  }
+  return x;
+}
+const prog = [[48, 52, 55], [45, 48, 52], [41, 45, 48], [43, 47, 50]], sideL = [], sideR = [];
+prog.forEach(([a, b, c], i) => { const t0 = 0.2 + i * 2, t1 = t0 + 2; sideL.push([a, t0, t1], [c, t0, t1]); sideR.push([b, t0, t1]); });
+const tune = [64, 67, 64, 60, 69, 72, 69, 64, 65, 69, 72, 69, 67, 71, 74, 67];
+const v = tones(tune.map((m, i) => [m, 0.25 + i * 0.5, 0.65 + i * 0.5]), 0.2), l = tones(sideL, 0.25), r = tones(sideR, 0.25);
+const n = v.length, wav = Buffer.alloc(44 + n * 4);
+wav.write('RIFF', 0); wav.writeUInt32LE(36 + n * 4, 4); wav.write('WAVEfmt ', 8); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(2, 22);
+wav.writeUInt32LE(SR, 24); wav.writeUInt32LE(SR * 4, 28); wav.writeUInt16LE(4, 32); wav.writeUInt16LE(16, 34); wav.write('data', 36); wav.writeUInt32LE(n * 4, 40);
+for (let i = 0; i < n; i++) { wav.writeInt16LE(Math.round((v[i] + l[i]) * 32767), 44 + i * 4); wav.writeInt16LE(Math.round((v[i] + r[i]) * 32767), 46 + i * 4); }
+const SONG = path.join(OUT, 'synthetic stereo song.wav'); fs.writeFileSync(SONG, wav);
+const sha = (b) => require('crypto').createHash('sha256').update(Buffer.from(b)).digest('hex');
+
+(async () => {
+  await new Promise((res) => server.listen(PORT, res));
+  const browser = await chromium.launch();
+  const context = await browser.newContext({ acceptDownloads: true, viewport: { width: 1200, height: 900 } });
+  const p = await context.newPage(), errors = [];
+  p.on('pageerror', (e) => errors.push(e.message)); p.on('dialog', (d) => d.accept());
+  await p.goto(`http://localhost:${PORT}/`);
+  await p.waitForFunction(() => window.SCCore && SCCore.view === 'home' && SCCore.db, null, { timeout: 15000 });
+  const ready = () => p.waitForFunction(() => SongCatcher.cur && SongCatcher.cur.idea.analyzedAt > 0 && document.querySelector('#progress').hidden, null, { timeout: 60000 });
+  const stored = () => p.evaluate(async () => Array.from(new Uint8Array((await SCCore.store.get('audio', SongCatcher.cur.idea.id)).buf)));
+  const notes = () => p.evaluate(() => SongCatcher.cur.idea.notes.map((x) => x.midi).join(' '));
+
+  await p.setInputFiles('#fileAudio', SONG);
+  await ready();
+  const orig = sha(await stored());
+  ok(orig === sha(wav), 'The imported song is stored byte for byte as the original file');
+  ok(await p.isVisible('#fullSongCard'), 'The Full song (prototype) card is shown for the imported song');
+  const mixNotes = await notes();
+  await p.check('#vocalFocus');
+  await p.evaluate(() => { SongCatcher.cur.idea.analyzedAt = 0; });
+  await p.click('#btnStartOver');
+  await ready();
+  const vocalNotes = await notes();
+  ok(vocalNotes === tune.join(' '), `With "Find the notes in the isolated vocal": ${vocalNotes.split(' ').map((m) => SC.midiName(+m)).join(' ')} (the mix gave ${mixNotes.split(' ').length} notes)`);
+  ok(await p.evaluate(() => SongCatcher.cur.idea.vocalFocus === true), 'The choice is kept with the idea (absent when off, as before)');
+
+  await p.click('#fsChords');
+  await p.waitForSelector('#fsTrack .fs-row', { timeout: 30000 });
+  const rows = () => p.$$eval('#fsTrack .fs-row', (rs) => rs.map((r) => ({ chord: r.querySelector('select').value, start: +r.querySelector('input').value })));
+  let t = await rows();
+  const heard = t.filter((x) => x.chord !== 'N');
+  ok(heard.map((x) => x.chord).join(' ') === 'C Am F G' && heard.slice(1).every((x, i) => Math.abs(x.start - [2.2, 4.2, 6.2][i]) <= 0.25), `Chord track: ${t.map((x) => x.chord + '@' + x.start).join(', ')}`);
+  await p.selectOption('#fsTrack .fs-row:nth-child(2) select', 'C');
+  await p.fill('#fsTrack .fs-row:nth-child(2) input', '3');
+  await p.dispatchEvent('#fsTrack .fs-row:nth-child(2) input', 'change');
+  t = await rows();
+  const end0 = await p.$eval('#fsTrack .fs-row:nth-child(1)', (r) => r.lastChild.textContent.trim());
+  ok(t[1].chord === 'C' && t[1].start === 3 && end0 === 's to 3.0 s', `A chord can be changed and its start moved, and the chord before it now ends there (${t.map((x) => x.chord + '@' + x.start).join(', ')}; first ends "${end0}")`);
+
+  const [d] = await Promise.all([p.waitForEvent('download'), p.click('#fsInst')]);
+  const file = path.join(OUT, d.suggestedFilename()); await d.saveAs(file);
+  const got = fs.readFileSync(file);
+  ok(/instrumental \(prototype\)\.wav$/.test(d.suggestedFilename()) && got.readUInt16LE(22) === 1 && Math.abs(got.readUInt32LE(40) / 2 / got.readUInt32LE(24) - len) < 0.05, `The instrumental downloads as a labelled WAV of the whole song (${(got.readUInt32LE(40) / 2 / got.readUInt32LE(24)).toFixed(2)} s at ${got.readUInt32LE(24)} Hz): "${d.suggestedFilename()}"`);
+  ok(sha(await stored()) === orig, 'After detecting, splitting, finding chords and downloading, the stored original is unchanged');
+  ok(errors.length === 0, 'No script errors' + (errors.length ? ': ' + errors.join(' | ') : ''));
+  await browser.close(); server.close();
+  console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+  process.exit(fails ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(1); });

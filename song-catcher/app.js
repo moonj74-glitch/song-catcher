@@ -1069,6 +1069,8 @@
     if (inc.fingering != null && !(typeof inc.fingering === 'string' && SC.FINGERINGS.includes(inc.fingering))) return bad('its fingering preference is damaged');
     if (inc.ornaments === false) delete inc.ornaments; // (off is stored as absent)
     if (inc.ornaments != null && inc.ornaments !== true) return bad('its detection option is damaged');
+    if (inc.vocalFocus === false) delete inc.vocalFocus;
+    if (inc.vocalFocus != null && inc.vocalFocus !== true) return bad('its detection option is damaged');
     if (inc.guitar != null && (typeof inc.guitar !== 'object' || (inc.guitar.tuning != null && !isTuning(inc.guitar.tuning)) ||
       (inc.guitar.capo != null && !(Number.isInteger(inc.guitar.capo) && inc.guitar.capo >= 0 && inc.guitar.capo <= 11)))) return bad('its guitar tuning or capo setting is damaged');
     SC.ensureSpans(inc.notes); // copies made by version 0.1.0 have no spans; give them the same ones a migrated library gets
@@ -1524,6 +1526,7 @@
     $('#title').value = idea.title;
     $('#sens').value = idea.sensitivity;
     $('#ornaments').checked = idea.ornaments === true;
+    $('#vocalFocus').checked = idea.vocalFocus === true; renderFsTrack(); $('#fsInfo').textContent = '';
     $('#zoom').value = idea.view.zoom;
     $('#spacing').value = idea.spacing;
     $('#gFinger').value = SC.FINGERINGS.includes(idea.fingering) ? idea.fingering : 'easy';
@@ -1551,8 +1554,42 @@
     });
     if(ab.duration>1800 || ab.numberOfChannels>2 || ab.sampleRate>96000 || ab.length*ab.numberOfChannels>60000000) throw new Error('audio-limit');
     const ch = []; for (let i = 0; i < ab.numberOfChannels; i++) ch.push(ab.getChannelData(i));
-    return { mono: SC.mixToMono(ch), sr: ab.sampleRate, duration: ab.duration };
+    return { mono: SC.mixToMono(ch), ch, sr: ab.sampleRate, duration: ab.duration };
   }
+
+  /* Full song (prototype): an isolated vocal, its instrumental and a chord track, all worked out from the stored
+     recording, which is only read. The chord track is editable here and kept by copying it (like the suggestions). */
+  let fsTrack = { id: null, segs: [] };
+  async function fsSplit() {
+    const a = await decodeAudio(cur.idea.id);
+    if (a.ch.length < 2) return { mono: true, mix: a.mono, sr: a.sr };
+    return Object.assign(SC.splitCentre(a.ch[0], a.ch[1], a.sr), { sr: a.sr });
+  }
+  async function fsDownload(part) {
+    let s; try { s = await fsSplit(); } catch (e) { notice('This recording could not be read on this device (' + (e && e.message === 'audio-limit' ? 'it is too long to decode here' : errName(e)) + '). It is unchanged.', true); return; }
+    if (s.mono) { notice('This recording is mono (one channel), so it cannot be split into a vocal and an instrumental. It is unchanged.', true); return; }
+    download(new Blob([SC.encodeWav(SC.floatToInt16(s[part]), s.sr)], { type: 'audio/wav' }), `${cur.idea.title || 'Song'} - ${part === 'vocal' ? 'isolated vocal' : 'instrumental'} (prototype).wav`);
+  }
+  function renderFsTrack() {
+    if (fsTrack.id !== cur.idea.id) fsTrack = { id: cur.idea.id, segs: [] };
+    const box = $('#fsTrack'), segs = fsTrack.segs; box.innerHTML = ''; $('#fsCopy').disabled = !segs.length;
+    segs.forEach((sg, i) => {
+      const row = document.createElement('div'); row.className = 'fs-row'; row.setAttribute('role', 'listitem');
+      const sel = document.createElement('select'); sel.setAttribute('aria-label', `Chord ${i + 1}`);
+      for (const k of [...CHORD_KEYS, 'N']) sel.appendChild(Object.assign(document.createElement('option'), { value: k, textContent: k === 'N' ? 'No chord' : k }));
+      sel.value = CHORD_KEYS.includes(sg.chord) ? sg.chord : 'N';
+      sel.onchange = () => { sg.chord = sel.value; };
+      const st = Object.assign(document.createElement('input'), { type: 'number', step: '0.1', min: '0', value: sg.start.toFixed(1), disabled: i === 0 });
+      st.setAttribute('aria-label', `Chord ${i + 1} starts at (seconds)`);
+      st.onchange = () => { // moving a boundary moves the end of the chord before it; it cannot pass either neighbour
+        const p = segs[i - 1], v = Math.min(sg.end - 0.1, Math.max(p.start + 0.1, +st.value || 0));
+        sg.start = p.end = Math.round(v * 10) / 10; renderFsTrack();
+      };
+      row.append(sel, ' from ', st, ` s to ${sg.end.toFixed(1)} s`);
+      box.appendChild(row);
+    });
+  }
+  const fsText = () => fsTrack.segs.map((s) => `${fmtTime(s.start)}–${fmtTime(s.end)}  ${s.chord === 'N' ? '(no chord)' : s.chord}`).join('\n');
 
   /* mode: 'first' (new idea), 'keep' (detect again, protecting corrections), 'fresh' (start over) */
   let analysisSerial = 0;
@@ -1567,7 +1604,9 @@
     try {
       const a = await decodeAudio(idea.id);
       if (!current()) return;
-      const r = await SC.analyze(a.mono, a.sr, { sensitivity: +idea.sensitivity, ornaments: idea.ornaments === true, shouldCancel:()=>!current() }, (p) => { if (current()) $('#pfill').style.width = Math.round(p * 100) + '%'; });
+      if (idea.vocalFocus === true && a.ch.length < 2) notice('This recording is mono (one channel), so the notes were found in the whole mix: it cannot be split.');
+      const src = idea.vocalFocus === true && a.ch.length === 2 ? SC.centreFocus(a.ch[0], a.ch[1], { sr: a.sr }) : a.mono; // (Full song, prototype)
+      const r = await SC.analyze(src, a.sr, { sensitivity: +idea.sensitivity, ornaments: idea.ornaments === true, shouldCancel:()=>!current() }, (p) => { if (current()) $('#pfill').style.width = Math.round(p * 100) + '%'; });
       if (!current()) return; // navigation or a newer detection owns the screen now
       if (mode === 'keep' || mode === 'fresh') pushUndo();
       if (mode === 'keep') idea.notes = SC.mergeKeepingEdits(r.notes, idea.notes, idea.cleared);
@@ -2825,7 +2864,7 @@
       title: `${a.title} + ${b.title}`.slice(0, 80), source: 'join', joinedFrom: [a.id, b.id], audioName: safeName(a.title) + ' + ' + safeName(b.title) + '.wav', audioMime: 'audio/wav',
       audioSize: wav.byteLength, audioCrc: crc, audioSha256: SC.sha256(new Uint8Array(wav)), duration: pcm.length / sr, notes: a.notes.map((n) => move(n, 0)).concat(b.notes.map((n) => move(n, offset))),
       cleared: (a.cleared || []).concat((b.cleared || []).map((c) => [+(c[0] + offset).toFixed(3), +(c[1] + offset).toFixed(3)])), line,
-      tuningCents: a.tuningCents, sensitivity: a.sensitivity, octaveMode: a.octaveMode, ...(a.ornaments === true ? { ornaments: true } : {}), analyzedAt: a.analyzedAt && b.analyzedAt ? Date.now() : 0,
+      tuningCents: a.tuningCents, sensitivity: a.sensitivity, octaveMode: a.octaveMode, ...(a.ornaments === true ? { ornaments: true } : {}), ...(a.vocalFocus === true ? { vocalFocus: true } : {}), analyzedAt: a.analyzedAt && b.analyzedAt ? Date.now() : 0,
     });
     if (a.guitar) idea.guitar = Object.assign({}, a.guitar);
     if (a.fingering) idea.fingering = a.fingering;
@@ -2907,7 +2946,7 @@
     const idea = newIdea({
       title: `${a.title} (${span})`.slice(0, 80), source: 'part', partOf: { id: a.id, from: +A.toFixed(3), to: +B.toFixed(3) }, audioName: safeName(a.title) + ' part.wav', audioMime: 'audio/wav',
       audioSize: wav.byteLength, audioCrc: crc, audioSha256: SC.sha256(new Uint8Array(wav)), duration: len, notes, cleared, line,
-      tuningCents: a.tuningCents, sensitivity: a.sensitivity, octaveMode: a.octaveMode, ...(a.ornaments === true ? { ornaments: true } : {}), analyzedAt: a.analyzedAt ? Date.now() : 0, // (never analysed, e.g. too long: the part is analysed when it opens)
+      tuningCents: a.tuningCents, sensitivity: a.sensitivity, octaveMode: a.octaveMode, ...(a.ornaments === true ? { ornaments: true } : {}), ...(a.vocalFocus === true ? { vocalFocus: true } : {}), analyzedAt: a.analyzedAt ? Date.now() : 0, // (never analysed, e.g. too long: the part is analysed when it opens)
     });
     if (a.guitar) idea.guitar = Object.assign({}, a.guitar);
     if (a.fingering) idea.fingering = a.fingering;
@@ -3038,6 +3077,22 @@
     $('#sens').onchange = (e) => { cur.idea.sensitivity = +e.target.value; changed(); };
     // a detection setting like the slider: used the next time the notes are detected (absent = off)
     $('#ornaments').onchange = (e) => { if (e.target.checked) cur.idea.ornaments = true; else delete cur.idea.ornaments; changed(); };
+    $('#vocalFocus').onchange = (e) => { if (e.target.checked) cur.idea.vocalFocus = true; else delete cur.idea.vocalFocus; changed(); notice('Tap Detect again to find the notes ' + (e.target.checked ? 'in the isolated vocal.' : 'in the whole mix.')); };
+    $('#fsVocal').onclick = () => fsDownload('vocal');
+    $('#fsInst').onclick = () => fsDownload('instrumental');
+    $('#fsChords').onclick = async () => {
+      const id = cur.idea.id; $('#fsInfo').textContent = 'Listening for chords…';
+      let s; try { s = await fsSplit(); } catch (e) { $('#fsInfo').textContent = 'This recording could not be read on this device. It is unchanged.'; return; }
+      if (!cur || cur.idea.id !== id) return;
+      fsTrack = { id, segs: SC.chordTrack(s.mono ? s.mix : s.instrumental, s.sr) };
+      $('#fsInfo').textContent = `${fsTrack.segs.filter((x) => x.chord !== 'N').length} chords, heard in the ${s.mono ? 'whole mix (a mono file cannot be split)' : 'instrumental'}. Major and minor chords only. Change a chord or move where it starts; the track is not saved with the idea, so copy it to keep it.`;
+      renderFsTrack();
+    };
+    $('#fsCopy').onclick = async () => {
+      const text = fsText();
+      try { await navigator.clipboard.writeText(text); notice('Chord track copied.'); }
+      catch (e) { await core.lib.modal('Copy the chord track', Object.assign(document.createElement('textarea'), { value: text, rows: 8, readOnly: true, className: 'copy-box' }), [{ label: 'Done', value: true }]); }
+    };
     $('#btnReanalyze').onclick = () => analyze('keep');
     $('#btnStartOver').onclick = () => {
       if (confirm('Start over? This detects the notes from scratch and discards every correction you made to this idea\u2019s notes. Your recording is not touched, and Undo can bring your corrections back.')) analyze('fresh');

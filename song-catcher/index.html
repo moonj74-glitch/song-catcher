@@ -284,6 +284,20 @@
     </div>
   </section>
 
+  <section class="card" id="fullSongCard">
+    <h2>Full song <small class="muted">(prototype)</small></h2>
+    <p id="fsHint" class="muted small">For a whole song imported as a stereo file. The isolated vocal keeps what is mixed to the centre; the instrumental is the rest. This is not a trained separator: centre-panned bass, kick and anything both sides play stay in the vocal, and a mono file cannot be split. Your original recording is only read, never changed.</p>
+    <div class="row wrap">
+      <label class="inline"><input type="checkbox" id="vocalFocus" aria-describedby="fsHint"> Find the notes in the isolated vocal</label>
+      <button id="fsVocal">Download isolated vocal</button>
+      <button id="fsInst">Download instrumental</button>
+      <button id="fsChords">Find the chords in the song</button>
+    </div>
+    <p id="fsInfo" class="muted small"></p>
+    <div id="fsTrack" class="fs-track" role="list" aria-label="Chord track"></div>
+    <div class="buttons"><button id="fsCopy" disabled>Copy chord track as text</button></div>
+  </section>
+
   <section class="card">
     <h2>Detection</h2>
     <p id="anaInfo" class="muted small"></p>

@@ -67,7 +67,7 @@
      audio; the channels passed in are never changed. shortcut: centre-panned accompaniment (bass, kick) stays in, and
      a mono file gives back the mix itself; upgrade to a trained separator if Jason's real songs need it. */
   SC.centreFocus = function (L, R, opts) {
-    const N = 2048, H = N / 2, n = L.length, out = new Float32Array(n), sharp = (opts && opts.sharpness) || 4;
+    const sr = (opts && opts.sr) || 22050, N = sr > 32000 ? 4096 : 2048, H = N / 2, n = L.length, out = new Float32Array(n), sharp = (opts && opts.sharpness) || 4; // ~90 ms pieces at any rate: shorter ones blur low notes together
     const w = new Float32Array(N); for (let i = 0; i < N; i++) w[i] = Math.sqrt(0.5 - 0.5 * Math.cos(2 * Math.PI * i / N)); // sqrt-Hann in and out: sums to 1 at 50% overlap
     const lr = new Float64Array(N), li = new Float64Array(N), rr = new Float64Array(N), ri = new Float64Array(N);
     for (let s = -H; s < n; s += H) {
@@ -83,6 +83,66 @@
     }
     return out;
   };
+  /* The isolated vocal and its instrumental: what centre focus keeps, and the rest of the mid (L+R)/2, so the two add up
+     to the mono mix exactly. Prototype, not a trained separator: centred bass and kick go with the vocal. */
+  SC.splitCentre = function (L, R, sr) {
+    const vocal = SC.centreFocus(L, R, { sr }), instrumental = new Float32Array(L.length);
+    for (let i = 0; i < L.length; i++) instrumental[i] = (L[i] + R[i]) / 2 - vocal[i];
+    return { vocal, instrumental };
+  };
+
+  /* Chords heard in the audio itself (for a full song, its instrumental), with start and end times: about 0.19 s
+     pieces become 12 note-class strengths, each piece is compared with the 24 major and minor triads, and a path
+     that changes chord only when the sound clearly does (cost `change`) picks one chord per piece; quiet pieces are
+     'N' (no chord). shortcut: triads only (sevenths and slash chords read as their triad), times snap to ~0.09 s;
+     upgrade with a beat grid and richer chords once real songs show what is missed. */
+  const CHORD_ROOTS = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
+  SC.chordTrack = function (x, sr, opts) {
+    const N = sr > 32000 ? 8192 : 4096, H = N / 2, change = (opts && opts.change) || 0.35, minDur = (opts && opts.minDur) || 0.4;
+    const w = new Float64Array(N); for (let i = 0; i < N; i++) w[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / N);
+    const pcOf = new Int8Array(N / 2).fill(-1);
+    for (let b = 1; b < N / 2; b++) { const f = b * sr / N; if (f >= 60 && f <= 2000) pcOf[b] = ((Math.round(12 * Math.log2(f / 440) + 69) % 12) + 12) % 12; }
+    const names = [], tpl = [];
+    for (let r = 0; r < 12; r++) for (const [q, third] of [['', 4], ['m', 3]]) { names.push(CHORD_ROOTS[r] + q); const t = new Float64Array(12); t[r] = t[(r + third) % 12] = t[(r + 7) % 12] = 1 / Math.sqrt(3); tpl.push(t); }
+    const re = new Float64Array(N), im = new Float64Array(N), frames = [];
+    let loud = 0;
+    for (let s = 0; s + N <= Math.max(N, x.length); s += H) {
+      for (let i = 0; i < N; i++) { re[i] = (x[s + i] || 0) * w[i]; im[i] = 0; }
+      fft(re, im, false);
+      const c = new Float64Array(12); let e = 0;
+      for (let b = 1; b < N / 2; b++) if (pcOf[b] >= 0) { const m = Math.hypot(re[b], im[b]); c[pcOf[b]] += m; e += m * m; }
+      frames.push({ c, e }); loud = Math.max(loud, e);
+    }
+    // score of each chord in each piece (cosine with the triad), and N for quiet pieces
+    const S = names.length + 1, score = frames.map(({ c, e }) => {
+      const n = Math.hypot(...c), out = new Float64Array(S);
+      for (let k = 0; k < names.length; k++) { let d = 0; for (let p = 0; p < 12; p++) d += c[p] * tpl[k][p]; out[k] = n ? d / n : 0; }
+      out[S - 1] = e <= loud * 1e-3 ? 1 : 0;
+      return out;
+    });
+    const back = [], cost = new Float64Array(S); let prev = new Float64Array(S);
+    score.forEach((sc, t) => {
+      const best = prev.indexOf(Math.min(...prev)), from = new Int16Array(S);
+      for (let k = 0; k < S; k++) { const stay = prev[k], hop = prev[best] + change; from[k] = t && hop < stay ? best : k; cost[k] = Math.min(stay, t ? hop : stay) + 1 - sc[k]; }
+      back.push(from); prev = Float64Array.from(cost);
+    });
+    const path = new Array(score.length); let k = prev.indexOf(Math.min(...prev));
+    for (let t = score.length - 1; t >= 0; t--) { path[t] = k; k = back[t][k]; }
+    const at = (t) => Math.min(x.length / sr, (t * H + N / 2) / sr), segs = [];
+    path.forEach((p, t) => { const chord = p === S - 1 ? 'N' : names[p]; if (segs.length && segs[segs.length - 1].chord === chord) segs[segs.length - 1].end = at(t + 1); else segs.push({ start: t ? at(t) : 0, end: at(t + 1), chord }); });
+    if (segs.length) segs[segs.length - 1].end = x.length / sr;
+    // a piece shorter than minDur joins its longer neighbour (passing notes, a strum's attack)
+    for (let i = 0; i < segs.length && segs.length > 1;) {
+      if (segs[i].end - segs[i].start >= minDur) { i++; continue; }
+      const L = segs[i - 1], R = segs[i + 1], into = !L ? R : !R ? L : (L.end - L.start >= R.end - R.start ? L : R);
+      if (into === L) L.end = segs[i].end; else R.start = segs[i].start;
+      segs.splice(i, 1);
+      if (i > 0 && i < segs.length && segs[i - 1].chord === segs[i].chord) { segs[i - 1].end = segs[i].end; segs.splice(i, 1); }
+      i = Math.max(0, i - 1);
+    }
+    return segs;
+  };
+
   function fft(re, im, inverse) { // in place, length a power of two
     const n = re.length;
     for (let i = 1, j = 0; i < n; i++) { let bit = n >> 1; for (; j & bit; bit >>= 1) j ^= bit; j ^= bit; if (i < j) { let t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; } }

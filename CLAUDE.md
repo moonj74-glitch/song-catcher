@@ -264,8 +264,30 @@ tested at 150 ms (A1) and 250 ms (E1), not faster; analysis takes about 5-20 % l
   (2048-sample pieces, sqrt-Hann, mask `max(0, 2·Re(L·R*)/(|L|²+|R|²))^4` on the mid), so a centred lead voice can be
   analysed over wide accompaniment. Returns new audio; the stored original is never touched. Limits: centred bass, kick
   and any pitch both sides double stay in; a mono file gives back the mix. Checks in `tests/test-split.js` (synthetic
-  stereo: mono mix finds A2, centre focus finds C4 D4 E4 F4 G4 E4 C4). Next: an import choice that analyses the
-  focused audio (`decodeAudio` keeps the channels), then chords time-aligned to the full song.
+  stereo: mono mix finds A2, centre focus finds C4 D4 E4 F4 G4 E4 C4). The piece length follows the sample rate
+  (2048 at 22,050 Hz, 4096 above 32 kHz, about 90 ms): browsers decode at 48 kHz, where 2048 let low chord notes into
+  the vocal.
+- **Full song card (prototype, `#fullSongCard`), first end-to-end path.** Import is the existing audio import
+  (`#fileAudio`; the file is stored byte for byte; `decodeAudio` now also returns the channels).
+  - "Find the notes in the isolated vocal" (`idea.vocalFocus === true`, absent = off, like `ornaments`; restore
+    refuses any other value; join and keep-part carry it): Detect again / Start over analyse `SC.centreFocus` of the two
+    channels. A mono file is analysed as the mix, and says so.
+  - "Download isolated vocal" / "Download instrumental": `SC.splitCentre` (vocal + instrumental = the mono mix
+    exactly), derived on demand, written as mono 16-bit WAV, never stored.
+  - "Find the chords in the song": `SC.chordTrack` on the instrumental (the mix for a mono file): note-class strengths
+    in ~0.19 s pieces, the 24 major and minor triads, a path that changes chord only when the sound clearly does, 'N'
+    for quiet, pieces under 0.4 s join a neighbour. Each chord can be changed and its start moved (it cannot pass
+    either neighbour); "Copy chord track as text" keeps it. **Not saved with the idea** (a saved, editable chord track
+    would be a new stored field: Jason's decision first).
+  - Save format: the only addition is the optional `vocalFocus: true`; older files load unchanged. An older app
+    version restoring a newer backup ignores the field.
+  - Prototype limits, said in the card: not a trained separator; centre-panned bass, kick and any pitch both sides play
+    stay in the vocal; a mono file cannot be split; triads only (sevenths and slash chords read as their triad);
+    boundaries snap to ~0.09 s; no beat grid; tested on synthetic stereo only, never a real song.
+  - Checks: `tests/test-split.js` (16; chord changes within 0.25 s of where they were played, here within 0.07 s;
+    the same at 48 kHz; the original channels unchanged) and `tests/e2e-fullsong.js` (9; import, vocal notes, chord
+    track, editing, instrumental download, stored original byte-identical). The rest of the 26 browser groups were not
+    re-run for this change. Version still 0.9.5 (the offline cache name was not bumped; nothing deployed).
 - `tests/run-all.js` recreates a suite's log folder before writing, and a lost log no longer stops the run (a Temp
   cleanup deleted it mid-run on Nov 21).
 
