@@ -61,6 +61,45 @@
     return out;
   };
 
+  /* Centre focus: the first step toward splitting a full song's voice from its accompaniment. A lead voice is usually
+     mixed to the centre (the same in both channels); wide guitars, keys and reverb are not. Each 2048-sample piece is
+     taken apart by frequency and only what both channels share in phase is kept, from the mid (L+R)/2. Returns new
+     audio; the channels passed in are never changed. shortcut: centre-panned accompaniment (bass, kick) stays in, and
+     a mono file gives back the mix itself; upgrade to a trained separator if Jason's real songs need it. */
+  SC.centreFocus = function (L, R, opts) {
+    const N = 2048, H = N / 2, n = L.length, out = new Float32Array(n), sharp = (opts && opts.sharpness) || 4;
+    const w = new Float32Array(N); for (let i = 0; i < N; i++) w[i] = Math.sqrt(0.5 - 0.5 * Math.cos(2 * Math.PI * i / N)); // sqrt-Hann in and out: sums to 1 at 50% overlap
+    const lr = new Float64Array(N), li = new Float64Array(N), rr = new Float64Array(N), ri = new Float64Array(N);
+    for (let s = -H; s < n; s += H) {
+      for (let i = 0; i < N; i++) { const k = s + i, ok = k >= 0 && k < n; lr[i] = ok ? L[k] * w[i] : 0; rr[i] = ok ? R[k] * w[i] : 0; li[i] = ri[i] = 0; }
+      fft(lr, li, false); fft(rr, ri, false);
+      for (let b = 0; b < N; b++) {
+        const pl = lr[b] * lr[b] + li[b] * li[b], pr = rr[b] * rr[b] + ri[b] * ri[b], cross = lr[b] * rr[b] + li[b] * ri[b];
+        const m = pl + pr > 1e-20 ? Math.pow(Math.max(0, 2 * cross / (pl + pr)), sharp) : 0; // 1 when both channels agree, 0 when one side only or opposite
+        lr[b] = 0.5 * m * (lr[b] + rr[b]); li[b] = 0.5 * m * (li[b] + ri[b]);
+      }
+      fft(lr, li, true);
+      for (let i = 0; i < N; i++) { const k = s + i; if (k >= 0 && k < n) out[k] += lr[i] * w[i]; }
+    }
+    return out;
+  };
+  function fft(re, im, inverse) { // in place, length a power of two
+    const n = re.length;
+    for (let i = 1, j = 0; i < n; i++) { let bit = n >> 1; for (; j & bit; bit >>= 1) j ^= bit; j ^= bit; if (i < j) { let t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; } }
+    for (let len = 2; len <= n; len <<= 1) {
+      const a = (inverse ? 2 : -2) * Math.PI / len, wr = Math.cos(a), wi = Math.sin(a);
+      for (let i = 0; i < n; i += len) {
+        let cr = 1, ci = 0;
+        for (let k = 0; k < len / 2; k++) {
+          const p = i + k, q = p + len / 2, tr = re[q] * cr - im[q] * ci, ti = re[q] * ci + im[q] * cr;
+          re[q] = re[p] - tr; im[q] = im[p] - ti; re[p] += tr; im[p] += ti;
+          const t = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = t;
+        }
+      }
+    }
+    if (inverse) for (let i = 0; i < n; i++) { re[i] /= n; im[i] /= n; }
+  }
+
   /* ---------- pitch measurement (YIN) ---------- */
   function yinFrame(buf, off, N, tauMin, tauMax, d, thresh) {
     const W = N - tauMax;
