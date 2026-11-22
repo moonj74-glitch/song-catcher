@@ -85,9 +85,25 @@ const sha = (b) => require('crypto').createHash('sha256').update(Buffer.from(b))
   const after = await p.evaluate(() => SongCatcher.playing);
   ok(playing[0] === 'orig+chords' && playing[1] && after === '', `The recording plays with the chord track (${playing[0]}), and editing a chord stops it (now "${after}")`);
   await p.selectOption('#fsTrack .fs-row:nth-child(3) select', 'F');
-  await p.setViewportSize({ width: 320, height: 800 }); await p.waitForTimeout(150);
-  const w = await p.evaluate(() => ({ sw: document.documentElement.scrollWidth, iw: innerWidth, box: document.querySelector('#fsTrack').scrollWidth <= document.querySelector('#fsTrack').clientWidth }));
-  ok(w.sw <= w.iw && w.box, `At 320 points wide the chord track fits: nothing scrolls sideways (${w.sw} of ${w.iw})`);
+  for (const width of [320, 390]) {
+    await p.setViewportSize({ width, height: 800 }); await p.waitForTimeout(150);
+    const w = await p.evaluate(() => {
+      const bad = [];
+      document.querySelectorAll('#fsTrack .fs-row').forEach((row, i) => row.querySelectorAll('select, input').forEach((c) => {
+        c.scrollIntoView({ block: 'center' });
+        const r = c.getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        if (r.left < 0 || r.right > innerWidth || r.width < 40 || r.height < 24 || hit !== c) bad.push(`row ${i + 1} ${c.tagName.toLowerCase()} ${Math.round(r.left)}-${Math.round(r.right)} x${Math.round(r.height)}${hit !== c ? ' covered' : ''}`);
+      }));
+      return { sw: document.documentElement.scrollWidth, iw: innerWidth, rows: document.querySelectorAll('#fsTrack .fs-row').length, bad };
+    });
+    ok(w.sw <= w.iw && w.rows >= 4 && !w.bad.length, `At ${width} points wide the ${w.rows} generated chord rows fit (page ${w.sw} of ${w.iw}), and every chord and start-time control is on screen, at least 40×24 and tappable` + (w.bad.length ? ': ' + w.bad.join('; ') : ''));
+  }
+  // a tap at 320 points reaches the control: change the last chord there and put it back
+  await p.setViewportSize({ width: 320, height: 800 });
+  await p.click('#fsTrack .fs-row:nth-child(4) input'); // a real pointer press lands on the time box (Playwright checks nothing covers it)
+  await p.selectOption('#fsTrack .fs-row:nth-child(4) select', 'Em');
+  ok((await rows())[3].chord === 'Em', 'At 320 points a chord in the generated track can be changed');
+  await p.selectOption('#fsTrack .fs-row:nth-child(4) select', 'G');
   await p.setViewportSize({ width: 1200, height: 900 });
 
   // keeping it: into the song's spare lines (the existing path for chord suggestions; nothing new is stored with the idea)
