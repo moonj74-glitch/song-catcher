@@ -266,7 +266,10 @@ tested at 150 ms (A1) and 250 ms (E1), not faster; analysis takes about 5-20 % l
   and any pitch both sides double stay in; a mono file gives back the mix. Checks in `tests/test-split.js` (synthetic
   stereo: mono mix finds A2, centre focus finds C4 D4 E4 F4 G4 E4 C4). The piece length follows the sample rate
   (2048 at 22,050 Hz, 4096 above 32 kHz, about 90 ms): browsers decode at 48 kHz, where 2048 let low chord notes into
-  the vocal.
+  the vocal. `centreFocus`, `splitCentre` and `chordTrack` are async like `SC.analyze`: they pause whenever 40 ms of work have passed,
+  report progress and stop on `shouldCancel` (the app passes "this idea is still open"). Centre focus takes both
+  channels in one transform (left real, right imaginary). Before this (Nov 22) a 10-minute 48 kHz split ran 336 s in
+  one go on a busy PC and froze the page throughout; results are unchanged.
 - **Full song card (prototype, `#fullSongCard`), first end-to-end path.** Import is the existing audio import
   (`#fileAudio`; the file is stored byte for byte; `decodeAudio` now also returns the channels).
   - "Find the notes in the isolated vocal" (`idea.vocalFocus === true`, absent = off, like `ornaments`; restore

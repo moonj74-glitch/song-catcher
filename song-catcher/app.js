@@ -1559,15 +1559,22 @@
 
   /* Full song (prototype): an isolated vocal, its instrumental and a chord track, all worked out from the stored
      recording, which is only read. The chord track is editable here and kept by copying it (like the suggestions). */
-  let fsTrack = { id: null, segs: [] };
-  async function fsSplit() {
-    const a = await decodeAudio(cur.idea.id);
+  let fsTrack = { id: null, segs: [] }, fsBusy = false;
+  // a long song takes a while: progress in the card, and leaving the idea stops the work (it is only ever worked out again)
+  async function fsSplit(what) {
+    const id = cur.idea.id, a = await decodeAudio(id), stale = () => !cur || cur.idea.id !== id;
     if (a.ch.length < 2) return { mono: true, mix: a.mono, sr: a.sr };
-    return Object.assign(SC.splitCentre(a.ch[0], a.ch[1], a.sr), { sr: a.sr });
+    const s = await SC.splitCentre(a.ch[0], a.ch[1], a.sr, { shouldCancel: stale, onProgress: (p) => { $('#fsInfo').textContent = `${what}: ${Math.round(p * 100)} %`; } });
+    return Object.assign(s, { sr: a.sr, stale });
   }
   async function fsDownload(part) {
-    let s; try { s = await fsSplit(); } catch (e) { notice('This recording could not be read on this device (' + (e && e.message === 'audio-limit' ? 'it is too long to decode here' : errName(e)) + '). It is unchanged.', true); return; }
+    if (fsBusy) return; fsBusy = true;
+    let s; try { s = await fsSplit(part === 'vocal' ? 'Making the isolated vocal' : 'Making the instrumental'); }
+    catch (e) { if (!/cancelled/.test(e && e.message)) notice('This recording could not be read on this device (' + (e && e.message === 'audio-limit' ? 'it is too long to decode here' : errName(e)) + '). It is unchanged.', true); return; }
+    finally { fsBusy = false; }
+    $('#fsInfo').textContent = '';
     if (s.mono) { notice('This recording is mono (one channel), so it cannot be split into a vocal and an instrumental. It is unchanged.', true); return; }
+    if (s.stale()) return;
     download(new Blob([SC.encodeWav(SC.floatToInt16(s[part]), s.sr)], { type: 'audio/wav' }), `${cur.idea.title || 'Song'} - ${part === 'vocal' ? 'isolated vocal' : 'instrumental'} (prototype).wav`);
   }
   function renderFsTrack() {
@@ -1605,7 +1612,8 @@
       const a = await decodeAudio(idea.id);
       if (!current()) return;
       if (idea.vocalFocus === true && a.ch.length < 2) notice('This recording is mono (one channel), so the notes were found in the whole mix: it cannot be split.');
-      const src = idea.vocalFocus === true && a.ch.length === 2 ? SC.centreFocus(a.ch[0], a.ch[1], { sr: a.sr }) : a.mono; // (Full song, prototype)
+      const src = idea.vocalFocus === true && a.ch.length === 2 ? await SC.centreFocus(a.ch[0], a.ch[1], { sr: a.sr, shouldCancel: () => !current(), onProgress: (p) => { if (current()) $('#pfill').style.width = Math.round(p * 100) + '%'; } }) : a.mono; // (Full song, prototype; the bar then starts again for the notes)
+      if (!current()) return;
       const r = await SC.analyze(src, a.sr, { sensitivity: +idea.sensitivity, ornaments: idea.ornaments === true, shouldCancel:()=>!current() }, (p) => { if (current()) $('#pfill').style.width = Math.round(p * 100) + '%'; });
       if (!current()) return; // navigation or a newer detection owns the screen now
       if (mode === 'keep' || mode === 'fresh') pushUndo();
@@ -3081,11 +3089,18 @@
     $('#fsVocal').onclick = () => fsDownload('vocal');
     $('#fsInst').onclick = () => fsDownload('instrumental');
     $('#fsChords').onclick = async () => {
-      const id = cur.idea.id; $('#fsInfo').textContent = 'Listening for chords…';
-      let s; try { s = await fsSplit(); } catch (e) { $('#fsInfo').textContent = 'This recording could not be read on this device. It is unchanged.'; return; }
-      if (!cur || cur.idea.id !== id) return;
-      fsTrack = { id, segs: SC.chordTrack(s.mono ? s.mix : s.instrumental, s.sr), from: s.mono ? 'whole mix' : 'instrumental' };
-      $('#fsInfo').textContent = `${fsTrack.segs.filter((x) => x.chord !== 'N').length} chords, heard in the ${s.mono ? 'whole mix (a mono file cannot be split)' : 'instrumental'}. Major and minor chords only. Change a chord or move where it starts; the track is not saved with the idea, so copy it to keep it.`;
+      if (fsBusy) return; fsBusy = true;
+      const id = cur.idea.id, stale = () => !cur || cur.idea.id !== id; $('#fsInfo').textContent = 'Listening for chords…';
+      let s, segs;
+      try {
+        s = await fsSplit('Finding the instrumental');
+        if (stale()) return;
+        segs = await SC.chordTrack(s.mono ? s.mix : s.instrumental, s.sr, { shouldCancel: stale, onProgress: (p) => { $('#fsInfo').textContent = `Listening for chords: ${Math.round(p * 100)} %`; } });
+      } catch (e) { if (!stale()) $('#fsInfo').textContent = /cancelled/.test(e && e.message) ? '' : 'This recording could not be read on this device. It is unchanged.'; return; }
+      finally { fsBusy = false; }
+      if (stale()) return;
+      fsTrack = { id, segs, from: s.mono ? 'whole mix' : 'instrumental' };
+      $('#fsInfo').textContent = `${fsTrack.segs.filter((x) => x.chord !== 'N').length} chords, heard in the ${s.mono ? 'whole mix (a mono file cannot be split)' : 'instrumental'}. Major and minor chords only. Change a chord or move where it starts; the track is not saved with the idea, so add it to the song or copy it to keep it.`;
       renderFsTrack();
     };
     $('#fsPlay').onclick = () => { // triads only (as heard), with the recording, from the cursor or the chosen stretch

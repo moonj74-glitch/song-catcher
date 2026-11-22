@@ -66,27 +66,35 @@
      taken apart by frequency and only what both channels share in phase is kept, from the mid (L+R)/2. Returns new
      audio; the channels passed in are never changed. shortcut: centre-panned accompaniment (bass, kick) stays in, and
      a mono file gives back the mix itself; upgrade to a trained separator if Jason's real songs need it. */
-  SC.centreFocus = function (L, R, opts) {
-    const sr = (opts && opts.sr) || 22050, N = sr > 32000 ? 4096 : 2048, H = N / 2, n = L.length, out = new Float32Array(n), sharp = (opts && opts.sharpness) || 4; // ~90 ms pieces at any rate: shorter ones blur low notes together
-    const w = new Float32Array(N); for (let i = 0; i < N; i++) w[i] = Math.sqrt(0.5 - 0.5 * Math.cos(2 * Math.PI * i / N)); // sqrt-Hann in and out: sums to 1 at 50% overlap
-    const lr = new Float64Array(N), li = new Float64Array(N), rr = new Float64Array(N), ri = new Float64Array(N);
-    for (let s = -H; s < n; s += H) {
-      for (let i = 0; i < N; i++) { const k = s + i, ok = k >= 0 && k < n; lr[i] = ok ? L[k] * w[i] : 0; rr[i] = ok ? R[k] * w[i] : 0; li[i] = ri[i] = 0; }
-      fft(lr, li, false); fft(rr, ri, false);
-      for (let b = 0; b < N; b++) {
-        const pl = lr[b] * lr[b] + li[b] * li[b], pr = rr[b] * rr[b] + ri[b] * ri[b], cross = lr[b] * rr[b] + li[b] * ri[b];
-        const m = pl + pr > 1e-20 ? Math.pow(Math.max(0, 2 * cross / (pl + pr)), sharp) : 0; // 1 when both channels agree, 0 when one side only or opposite
-        lr[b] = 0.5 * m * (lr[b] + rr[b]); li[b] = 0.5 * m * (li[b] + ri[b]);
+  // Async, like SC.analyze: it pauses whenever 40 ms of work have passed so the page stays usable (a 10-minute song is ~14,000 pieces),
+  // reports progress (0-1) and stops when opts.shouldCancel() says so.
+  SC.centreFocus = async function (L, R, opts) {
+    opts = opts || {};
+    const sr = opts.sr || 22050, N = sr > 32000 ? 4096 : 2048, H = N / 2, n = L.length, out = new Float32Array(n); // ~90 ms pieces at any rate: shorter ones blur low notes together
+    const w = new Float64Array(N); for (let i = 0; i < N; i++) w[i] = Math.sqrt(0.5 - 0.5 * Math.cos(2 * Math.PI * i / N)); // sqrt-Hann in and out: sums to 1 at 50% overlap
+    const zr = new Float64Array(N), zi = new Float64Array(N), yr = new Float64Array(N), yi = new Float64Array(N);
+    const pieces = Math.ceil((n + H) / H); let lastPause = performance.now();
+    for (let s = -H, p = 0; s < n; s += H, p++) {
+      if (performance.now() - lastPause > 40) { if (opts.shouldCancel && opts.shouldCancel()) throw new Error('Analysis cancelled'); if (opts.onProgress) opts.onProgress(p / pieces); await tick(); lastPause = performance.now(); }
+      // both channels in one transform: left as the real part, right as the imaginary part
+      for (let i = 0; i < N; i++) { const k = s + i, ok = k >= 0 && k < n; zr[i] = ok ? L[k] * w[i] : 0; zi[i] = ok ? R[k] * w[i] : 0; }
+      fft(zr, zi, false);
+      for (let b = 0; b <= H; b++) {
+        const j = (N - b) % N, lr = (zr[b] + zr[j]) / 2, li = (zi[b] - zi[j]) / 2, rr = (zi[b] + zi[j]) / 2, ri = (zr[j] - zr[b]) / 2;
+        const pl = lr * lr + li * li, pr = rr * rr + ri * ri, c = pl + pr > 1e-20 ? Math.max(0, 2 * (lr * rr + li * ri) / (pl + pr)) : 0;
+        const m = 0.5 * (c * c) * (c * c); // 1 when both channels agree, 0 when one side only or opposite (to the 4th power), times the mid's 1/2
+        yr[b] = m * (lr + rr); yi[b] = m * (li + ri);
+        if (j !== b) { yr[j] = yr[b]; yi[j] = -yi[b]; } // a real signal's spectrum is mirrored
       }
-      fft(lr, li, true);
-      for (let i = 0; i < N; i++) { const k = s + i; if (k >= 0 && k < n) out[k] += lr[i] * w[i]; }
+      fft(yr, yi, true);
+      for (let i = 0; i < N; i++) { const k = s + i; if (k >= 0 && k < n) out[k] += yr[i] * w[i]; }
     }
     return out;
   };
   /* The isolated vocal and its instrumental: what centre focus keeps, and the rest of the mid (L+R)/2, so the two add up
      to the mono mix exactly. Prototype, not a trained separator: centred bass and kick go with the vocal. */
-  SC.splitCentre = function (L, R, sr) {
-    const vocal = SC.centreFocus(L, R, { sr }), instrumental = new Float32Array(L.length);
+  SC.splitCentre = async function (L, R, sr, opts) {
+    const vocal = await SC.centreFocus(L, R, Object.assign({}, opts, { sr })), instrumental = new Float32Array(L.length);
     for (let i = 0; i < L.length; i++) instrumental[i] = (L[i] + R[i]) / 2 - vocal[i];
     return { vocal, instrumental };
   };
@@ -97,20 +105,22 @@
      'N' (no chord). shortcut: triads only (sevenths and slash chords read as their triad), times snap to ~0.09 s;
      upgrade with a beat grid and richer chords once real songs show what is missed. */
   const CHORD_ROOTS = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
-  SC.chordTrack = function (x, sr, opts) {
-    const N = sr > 32000 ? 8192 : 4096, H = N / 2, change = (opts && opts.change) || 0.35, minDur = (opts && opts.minDur) || 0.4;
+  SC.chordTrack = async function (x, sr, opts) { // async like centreFocus: pauses every 40 ms of work, progress, cancel
+    opts = opts || {};
+    const N = sr > 32000 ? 8192 : 4096, H = N / 2, change = opts.change || 0.35, minDur = opts.minDur || 0.4, pieces = Math.max(1, Math.floor((x.length - N) / H) + 1);
     const w = new Float64Array(N); for (let i = 0; i < N; i++) w[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / N);
     const pcOf = new Int8Array(N / 2).fill(-1);
     for (let b = 1; b < N / 2; b++) { const f = b * sr / N; if (f >= 60 && f <= 2000) pcOf[b] = ((Math.round(12 * Math.log2(f / 440) + 69) % 12) + 12) % 12; }
     const names = [], tpl = [];
     for (let r = 0; r < 12; r++) for (const [q, third] of [['', 4], ['m', 3]]) { names.push(CHORD_ROOTS[r] + q); const t = new Float64Array(12); t[r] = t[(r + third) % 12] = t[(r + 7) % 12] = 1 / Math.sqrt(3); tpl.push(t); }
     const re = new Float64Array(N), im = new Float64Array(N), frames = [];
-    let loud = 0;
-    for (let s = 0; s + N <= Math.max(N, x.length); s += H) {
+    let loud = 0, lastPause = performance.now();
+    for (let s = 0, p = 0; s + N <= Math.max(N, x.length); s += H, p++) {
+      if (performance.now() - lastPause > 40) { if (opts.shouldCancel && opts.shouldCancel()) throw new Error('Analysis cancelled'); if (opts.onProgress) opts.onProgress(p / pieces); await tick(); lastPause = performance.now(); }
       for (let i = 0; i < N; i++) { re[i] = (x[s + i] || 0) * w[i]; im[i] = 0; }
       fft(re, im, false);
       const c = new Float64Array(12); let e = 0;
-      for (let b = 1; b < N / 2; b++) if (pcOf[b] >= 0) { const m = Math.hypot(re[b], im[b]); c[pcOf[b]] += m; e += m * m; }
+      for (let b = 1; b < N / 2; b++) if (pcOf[b] >= 0) { const q = re[b] * re[b] + im[b] * im[b]; c[pcOf[b]] += Math.sqrt(q); e += q; }
       frames.push({ c, e }); loud = Math.max(loud, e);
     }
     // score of each chord in each piece (cosine with the triad), and N for quiet pieces
