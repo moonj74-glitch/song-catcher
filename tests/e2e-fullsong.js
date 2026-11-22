@@ -79,7 +79,32 @@ const sha = (b) => require('crypto').createHash('sha256').update(Buffer.from(b))
   const file = path.join(OUT, d.suggestedFilename()); await d.saveAs(file);
   const got = fs.readFileSync(file);
   ok(/instrumental \(prototype\)\.wav$/.test(d.suggestedFilename()) && got.readUInt16LE(22) === 1 && Math.abs(got.readUInt32LE(40) / 2 / got.readUInt32LE(24) - len) < 0.05, `The instrumental downloads as a labelled WAV of the whole song (${(got.readUInt32LE(40) / 2 / got.readUInt32LE(24)).toFixed(2)} s at ${got.readUInt32LE(24)} Hz): "${d.suggestedFilename()}"`);
-  ok(sha(await stored()) === orig, 'After detecting, splitting, finding chords and downloading, the stored original is unchanged');
+  await p.click('#fsPlay'); await p.waitForTimeout(400);
+  const playing = await p.evaluate(() => [SongCatcher.playing, SongCatcher.cur.audioEl && !SongCatcher.cur.audioEl.paused]);
+  await p.selectOption('#fsTrack .fs-row:nth-child(3) select', 'Dm'); await p.waitForTimeout(100);
+  const after = await p.evaluate(() => SongCatcher.playing);
+  ok(playing[0] === 'orig+chords' && playing[1] && after === '', `The recording plays with the chord track (${playing[0]}), and editing a chord stops it (now "${after}")`);
+  await p.selectOption('#fsTrack .fs-row:nth-child(3) select', 'F');
+  await p.setViewportSize({ width: 320, height: 800 }); await p.waitForTimeout(150);
+  const w = await p.evaluate(() => ({ sw: document.documentElement.scrollWidth, iw: innerWidth, box: document.querySelector('#fsTrack').scrollWidth <= document.querySelector('#fsTrack').clientWidth }));
+  ok(w.sw <= w.iw && w.box, `At 320 points wide the chord track fits: nothing scrolls sideways (${w.sw} of ${w.iw})`);
+  await p.setViewportSize({ width: 1200, height: 900 });
+
+  // keeping it: into the song's spare lines (the existing path for chord suggestions; nothing new is stored with the idea)
+  await p.click('#ideaSong button:has-text("Make it a song")');
+  await p.waitForFunction(() => SCCore.view === 'write');
+  await p.fill('#wDraft', '[C]Words that must stay as typed'); await p.waitForTimeout(700);
+  await p.click('#nav [data-tab="capture"]'); await p.waitForFunction(() => SCCore.view === 'home');
+  await p.click('#ideaList li button'); await p.waitForSelector('#edit:not([hidden])');
+  const kept = await rows();
+  await p.click('#fsToSong'); await p.waitForTimeout(400);
+  const song = await p.evaluate(async () => (await SCCore.store.all('songs'))[0]);
+  const lines = (song.spare || '').split('\n').filter((x) => /–/.test(x));
+  ok(kept.length === t.length && kept[1].chord === 'C' && kept[1].start === 3, 'The edited chord track is still there after going to Write and back');
+  ok(/^Chord track of “.+” \(heard in the instrumental; Song Catcher prototype/.test(song.spare) && lines.length === t.length && /\bC$/.test(lines[1]) && song.draft === '[C]Words that must stay as typed',
+    `"Add chord track to the song" puts the edited track in its spare lines, lyrics untouched: ${lines.join(' / ')}`);
+  ok(await p.evaluate(() => !('chordTrack' in SongCatcher.cur.idea)), 'Nothing new is stored with the idea for the chord track');
+  ok(sha(await stored()) === orig, 'After detecting, splitting, finding chords, downloading and adding to a song, the stored original is unchanged');
   ok(errors.length === 0, 'No script errors' + (errors.length ? ': ' + errors.join(' | ') : ''));
   await browser.close(); server.close();
   console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

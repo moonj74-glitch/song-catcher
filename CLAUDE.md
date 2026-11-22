@@ -277,7 +277,10 @@ tested at 150 ms (A1) and 250 ms (E1), not faster; analysis takes about 5-20 % l
   - "Find the chords in the song": `SC.chordTrack` on the instrumental (the mix for a mono file): note-class strengths
     in ~0.19 s pieces, the 24 major and minor triads, a path that changes chord only when the sound clearly does, 'N'
     for quiet, pieces under 0.4 s join a neighbour. Each chord can be changed and its start moved (it cannot pass
-    either neighbour); "Copy chord track as text" keeps it. **Not saved with the idea** (a saved, editable chord track
+    either neighbour); "Your recording + chord track" plays it with the recording (triads, the same `chordVoice` as the
+    suggestions; any edit stops it); "Add chord track to the song" puts it in the linked song's spare lines through
+    `core.lib.addChordsToSong` (the suggestions' path, lyrics untouched), and "Copy chord track as text" copies it.
+    The track survives leaving the idea and coming back while the page stays open. **Not saved with the idea** (a saved, editable chord track
     would be a new stored field: Jason's decision first).
   - Save format: the only addition is the optional `vocalFocus: true`; older files load unchanged. An older app
     version restoring a newer backup ignores the field.
@@ -285,8 +288,9 @@ tested at 150 ms (A1) and 250 ms (E1), not faster; analysis takes about 5-20 % l
     stay in the vocal; a mono file cannot be split; triads only (sevenths and slash chords read as their triad);
     boundaries snap to ~0.09 s; no beat grid; tested on synthetic stereo only, never a real song.
   - Checks: `tests/test-split.js` (16; chord changes within 0.25 s of where they were played, here within 0.07 s;
-    the same at 48 kHz; the original channels unchanged) and `tests/e2e-fullsong.js` (9; import, vocal notes, chord
-    track, editing, instrumental download, stored original byte-identical). The rest of the 26 browser groups were not
+    the same at 48 kHz; the original channels unchanged) and `tests/e2e-fullsong.js` (14; import, vocal notes, chord
+    track, editing, playback stopping on an edit, instrumental download, fit at 320 points, back from Write, into
+    the song's spare lines, nothing new stored with the idea, stored original byte-identical). The rest of the 26 browser groups were not
     re-run for this change. Version still 0.9.5 (the offline cache name was not bumped; nothing deployed).
 - `tests/run-all.js` recreates a suite's log folder before writing, and a lost log no longer stops the run (a Temp
   cleanup deleted it mid-run on Nov 21).

@@ -1572,24 +1572,24 @@
   }
   function renderFsTrack() {
     if (fsTrack.id !== cur.idea.id) fsTrack = { id: cur.idea.id, segs: [] };
-    const box = $('#fsTrack'), segs = fsTrack.segs; box.innerHTML = ''; $('#fsCopy').disabled = !segs.length;
+    const box = $('#fsTrack'), segs = fsTrack.segs; box.innerHTML = ''; $('#fsCopy').disabled = $('#fsToSong').disabled = !segs.length; $('#fsPlay').disabled = !segs.length || !cur.audioEl;
     segs.forEach((sg, i) => {
       const row = document.createElement('div'); row.className = 'fs-row'; row.setAttribute('role', 'listitem');
       const sel = document.createElement('select'); sel.setAttribute('aria-label', `Chord ${i + 1}`);
       for (const k of [...CHORD_KEYS, 'N']) sel.appendChild(Object.assign(document.createElement('option'), { value: k, textContent: k === 'N' ? 'No chord' : k }));
       sel.value = CHORD_KEYS.includes(sg.chord) ? sg.chord : 'N';
-      sel.onchange = () => { sg.chord = sel.value; };
+      sel.onchange = () => { sg.chord = sel.value; if (play.on) stopPlayback(); }; // a playing track would no longer match
       const st = Object.assign(document.createElement('input'), { type: 'number', step: '0.1', min: '0', value: sg.start.toFixed(1), disabled: i === 0 });
       st.setAttribute('aria-label', `Chord ${i + 1} starts at (seconds)`);
       st.onchange = () => { // moving a boundary moves the end of the chord before it; it cannot pass either neighbour
         const p = segs[i - 1], v = Math.min(sg.end - 0.1, Math.max(p.start + 0.1, +st.value || 0));
-        sg.start = p.end = Math.round(v * 10) / 10; renderFsTrack();
+        sg.start = p.end = Math.round(v * 10) / 10; if (play.on) stopPlayback(); renderFsTrack();
       };
       row.append(sel, ' from ', st, ` s to ${sg.end.toFixed(1)} s`);
       box.appendChild(row);
     });
   }
-  const fsText = () => fsTrack.segs.map((s) => `${fmtTime(s.start)}–${fmtTime(s.end)}  ${s.chord === 'N' ? '(no chord)' : s.chord}`).join('\n');
+  const fsText = () => `Chord track of “${cur.idea.title}” (heard in the ${fsTrack.from}; Song Catcher prototype, check it by ear):\n` + fsTrack.segs.map((s) => `${fmtTime(s.start)}–${fmtTime(s.end)}  ${s.chord === 'N' ? '(no chord)' : s.chord}`).join('\n');
 
   /* mode: 'first' (new idea), 'keep' (detect again, protecting corrections), 'fresh' (start over) */
   let analysisSerial = 0;
@@ -3084,10 +3084,16 @@
       const id = cur.idea.id; $('#fsInfo').textContent = 'Listening for chords…';
       let s; try { s = await fsSplit(); } catch (e) { $('#fsInfo').textContent = 'This recording could not be read on this device. It is unchanged.'; return; }
       if (!cur || cur.idea.id !== id) return;
-      fsTrack = { id, segs: SC.chordTrack(s.mono ? s.mix : s.instrumental, s.sr) };
+      fsTrack = { id, segs: SC.chordTrack(s.mono ? s.mix : s.instrumental, s.sr), from: s.mono ? 'whole mix' : 'instrumental' };
       $('#fsInfo').textContent = `${fsTrack.segs.filter((x) => x.chord !== 'N').length} chords, heard in the ${s.mono ? 'whole mix (a mono file cannot be split)' : 'instrumental'}. Major and minor chords only. Change a chord or move where it starts; the track is not saved with the idea, so copy it to keep it.`;
       renderFsTrack();
     };
+    $('#fsPlay').onclick = () => { // triads only (as heard), with the recording, from the cursor or the chosen stretch
+      const chords = fsTrack.segs.filter((s) => s.chord !== 'N').map((s) => { const q = window.SongLib.parseChord(s.chord); return Object.assign({}, s, { pcs: [0, q.quality === 'm' ? 3 : 4, 7].map((x) => (q.root + x) % 12) }); });
+      startPlayback('orig', { chords });
+    };
+    $('#fsStop').onclick = () => stopPlayback();
+    $('#fsToSong').onclick = async () => { await saveNow(); await core.lib.addChordsToSong(cur.idea, fsText()); };
     $('#fsCopy').onclick = async () => {
       const text = fsText();
       try { await navigator.clipboard.writeText(text); notice('Chord track copied.'); }
