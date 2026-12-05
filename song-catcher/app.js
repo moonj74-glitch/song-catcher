@@ -1561,38 +1561,58 @@
      recording, which is only read. The chord track is editable here and kept by copying it (like the suggestions). */
   let fsTrack = { id: null, segs: [] }, fsBusy = false;
   // a long song takes a while: progress in the card, and leaving the idea stops the work (it is only ever worked out again)
-  async function fsSplit(what) {
-    const id = cur.idea.id, a = await decodeAudio(id), stale = () => !cur || cur.idea.id !== id;
-    if (a.ch.length < 2) return { mono: true, mix: a.mono, sr: a.sr };
-    const s = await SC.splitCentre(a.ch[0], a.ch[1], a.sr, { shouldCancel: stale, onProgress: (p) => { $('#fsInfo').textContent = `${what}: ${Math.round(p * 100)} %`; } });
+  async function fsSplit(what, part) {
+    const id = cur.idea.id, stale = () => !cur || cur.idea.id !== id, a = await decodeAudio(id);
+    if (a.ch.length < 2) return { mono: true, mix: a.mono, sr: a.sr, stale };
+    const s = await SC.splitCentre(a.ch[0], a.ch[1], a.sr, { part, shouldCancel: stale, onProgress: (p) => { if (!stale()) $('#fsInfo').textContent = `${what}: ${Math.round(p * 100)} %`; } });
     return Object.assign(s, { sr: a.sr, stale });
   }
+  // the notes and the full-song work each decode and transform the whole song: never both at once
+  const fsWaitForNotes = () => { if ($('#progress').hidden) return false; notice('Wait until the notes are found, then try again.'); return true; };
+  // one job at a time: the three buttons are off while one runs, so a tap never seems to do nothing
+  function fsWorking(on) { fsBusy = on; for (const b of ['#fsVocal', '#fsInst', '#fsChords']) $(b).disabled = on; }
   async function fsDownload(part) {
-    if (fsBusy) return; fsBusy = true;
-    let s; try { s = await fsSplit(part === 'vocal' ? 'Making the isolated vocal' : 'Making the instrumental'); }
-    catch (e) { if (!/cancelled/.test(e && e.message)) notice('This recording could not be read on this device (' + (e && e.message === 'audio-limit' ? 'it is too long to decode here' : errName(e)) + '). It is unchanged.', true); return; }
-    finally { fsBusy = false; }
+    if (fsBusy || fsWaitForNotes()) return; fsWorking(true);
+    let s; try { s = await fsSplit(part === 'vocal' ? 'Making the isolated vocal' : 'Making the instrumental', part); }
+    catch (e) { $('#fsInfo').textContent = ''; if (!/cancelled/.test(e && e.message)) notice('This recording could not be read on this device (' + (e && e.message === 'audio-limit' ? 'it is too long to decode here' : errName(e)) + '). It is unchanged.', true); return; }
+    finally { fsWorking(false); }
+    if (s.stale()) return; // another idea is open now: nothing from this one belongs on its screen
     $('#fsInfo').textContent = '';
     if (s.mono) { notice('This recording is mono (one channel), so it cannot be split into a vocal and an instrumental. It is unchanged.', true); return; }
-    if (s.stale()) return;
-    download(new Blob([SC.encodeWav(SC.floatToInt16(s[part]), s.sr)], { type: 'audio/wav' }), `${cur.idea.title || 'Song'} - ${part === 'vocal' ? 'isolated vocal' : 'instrumental'} (prototype).wav`);
+    // deliver: phones also get "Share or Save to Files", a tap of their own (iPhone may drop a download started this late)
+    deliver(new Blob([SC.encodeWav(SC.floatToInt16(s[part]), s.sr)], { type: 'audio/wav' }), `${cur.idea.title || 'Song'} - ${part === 'vocal' ? 'isolated vocal' : 'instrumental'} (prototype).wav`);
   }
+  const fsStopStale = () => { if (play.on && play.chords && play.chords.fromTrack) stopPlayback(); };
   function renderFsTrack() {
     if (fsTrack.id !== cur.idea.id) fsTrack = { id: cur.idea.id, segs: [] };
     const box = $('#fsTrack'), segs = fsTrack.segs; box.innerHTML = ''; $('#fsCopy').disabled = $('#fsToSong').disabled = !segs.length; $('#fsPlay').disabled = !segs.length || !cur.audioEl;
+    // every edit marks the track as yours and stops the chord track if it is playing (it would no longer match; the
+    // recording or a preview playing alone goes on); a rebuilt row gets the keyboard focus back
+    const edited = (focus, what) => { fsTrack.edited = true; fsStopStale(); renderFsTrack(); if (focus != null) { const r = $('#fsTrack').children[focus], c = r && r.querySelector(what || 'select'); if (c && !c.disabled) c.focus(); } };
     segs.forEach((sg, i) => {
       const row = document.createElement('div'); row.className = 'fs-row'; row.setAttribute('role', 'listitem');
       const sel = document.createElement('select'); sel.setAttribute('aria-label', `Chord ${i + 1}`);
       for (const k of [...CHORD_KEYS, 'N']) sel.appendChild(Object.assign(document.createElement('option'), { value: k, textContent: k === 'N' ? 'No chord' : k }));
       sel.value = CHORD_KEYS.includes(sg.chord) ? sg.chord : 'N';
-      sel.onchange = () => { sg.chord = sel.value; if (play.on) stopPlayback(); }; // a playing track would no longer match
+      sel.onchange = () => { sg.chord = sel.value; fsTrack.edited = true; fsStopStale(); };
       const st = Object.assign(document.createElement('input'), { type: 'number', step: '0.1', min: '0', value: sg.start.toFixed(1), disabled: i === 0 });
       st.setAttribute('aria-label', `Chord ${i + 1} starts at (seconds)`);
       st.onchange = () => { // moving a boundary moves the end of the chord before it; it cannot pass either neighbour
-        const p = segs[i - 1], v = Math.min(sg.end - 0.1, Math.max(p.start + 0.1, +st.value || 0));
-        sg.start = p.end = Math.round(v * 10) / 10; if (play.on) stopPlayback(); renderFsTrack();
+        if (st.value.trim() === '' || !Number.isFinite(+st.value)) { st.value = sg.start.toFixed(1); return; } // not a time: put it back
+        const p = segs[i - 1], v = Math.min(sg.end - 0.1, Math.max(p.start + 0.1, +st.value));
+        sg.start = p.end = Math.round(v * 10) / 10; edited(i, 'input');
       };
-      row.append(sel, ' from ', st, ` s to ${sg.end.toFixed(1)} s`);
+      const split = Object.assign(document.createElement('button'), { type: 'button', textContent: 'Split', disabled: sg.end - sg.start < 0.2, title: 'Make this chord two, each half as long, to add a chord change' });
+      split.setAttribute('aria-label', `Split chord ${i + 1} in two`);
+      split.onclick = () => {
+        const mid = Math.min(sg.end - 0.1, Math.max(sg.start + 0.1, Math.round((sg.start + sg.end) * 5) / 10));
+        segs.splice(i + 1, 0, { start: mid, end: sg.end, chord: sg.chord }); sg.end = mid; edited(i + 1);
+      };
+      const del = Object.assign(document.createElement('button'), { type: 'button', textContent: 'Remove', disabled: segs.length < 2, title: 'Remove this chord change; the chord before it (or after it, for the first) takes its time' });
+      del.setAttribute('aria-label', `Remove chord ${i + 1}`);
+      del.onclick = () => { if (i) segs[i - 1].end = sg.end; else segs[1].start = 0; segs.splice(i, 1); edited(Math.max(0, i - 1)); };
+      const end = Object.assign(document.createElement('span'), { className: 'fs-end', textContent: ` s to ${sg.end.toFixed(1)} s` });
+      row.append(sel, ' from ', st, end, split, del);
       box.appendChild(row);
     });
   }
@@ -1604,6 +1624,7 @@
     const editor = cur; if (!editor) return;
     // Detect again and Start over replace the notes: a preview still playing the old notes and chords would no
     // longer match the screen, so it stops first, as the Stop button would (found when integrating SONG WRITERv1/v3)
+    if ((mode === 'keep' || mode === 'fresh') && fsBusy) { notice('Wait until the full-song work in progress has finished, then detect again.'); return; }
     if ((mode === 'keep' || mode === 'fresh') && play.on) stopPlayback();
     const idea = editor.idea, job = ++analysisSerial;
     const current = () => cur === editor && job === analysisSerial;
@@ -3089,26 +3110,29 @@
     $('#fsVocal').onclick = () => fsDownload('vocal');
     $('#fsInst').onclick = () => fsDownload('instrumental');
     $('#fsChords').onclick = async () => {
-      if (fsBusy) return; fsBusy = true;
+      if (fsBusy || fsWaitForNotes()) return;
+      if (fsTrack.edited && fsTrack.id === cur.idea.id && fsTrack.segs.length && !confirm('Find the chords again? This replaces the chord track and your changes to it. Add it to the song or copy it first to keep them.')) return;
+      fsWorking(true);
       const id = cur.idea.id, stale = () => !cur || cur.idea.id !== id; $('#fsInfo').textContent = 'Listening for chords…';
       let s, segs;
       try {
-        s = await fsSplit('Finding the instrumental');
+        s = await fsSplit('Finding the instrumental', 'instrumental');
         if (stale()) return;
         segs = await SC.chordTrack(s.mono ? s.mix : s.instrumental, s.sr, { shouldCancel: stale, onProgress: (p) => { $('#fsInfo').textContent = `Listening for chords: ${Math.round(p * 100)} %`; } });
-      } catch (e) { if (!stale()) $('#fsInfo').textContent = /cancelled/.test(e && e.message) ? '' : 'This recording could not be read on this device. It is unchanged.'; return; }
-      finally { fsBusy = false; }
+      } catch (e) { if (!stale()) $('#fsInfo').textContent = /cancelled/.test(e && e.message) ? '' : 'This recording could not be read on this device (' + (e && e.message === 'audio-limit' ? 'it is too long to decode here' : errName(e)) + '). It is unchanged.'; return; }
+      finally { fsWorking(false); }
       if (stale()) return;
       fsTrack = { id, segs, from: s.mono ? 'whole mix' : 'instrumental' };
-      $('#fsInfo').textContent = `${fsTrack.segs.filter((x) => x.chord !== 'N').length} chords, heard in the ${s.mono ? 'whole mix (a mono file cannot be split)' : 'instrumental'}. Major and minor chords only. Change a chord or move where it starts; the track is not saved with the idea, so add it to the song or copy it to keep it.`;
+      $('#fsInfo').textContent = `${fsTrack.segs.filter((x) => x.chord !== 'N').length} chords, heard in the ${s.mono ? 'whole mix (a mono file cannot be split)' : 'instrumental'}. Major and minor chords only. Change a chord, move where it starts, split one to add a change or remove one; the track is not saved with the idea, so add it to the song or copy it to keep it.`;
       renderFsTrack();
     };
     $('#fsPlay').onclick = () => { // triads only (as heard), with the recording, from the cursor or the chosen stretch
       const chords = fsTrack.segs.filter((s) => s.chord !== 'N').map((s) => { const q = window.SongLib.parseChord(s.chord); return Object.assign({}, s, { pcs: [0, q.quality === 'm' ? 3 : 4, 7].map((x) => (q.root + x) % 12) }); });
+      chords.fromTrack = true; // so an edit stops this, and only this
       startPlayback('orig', { chords });
     };
     $('#fsStop').onclick = () => stopPlayback();
-    $('#fsToSong').onclick = async () => { await saveNow(); await core.lib.addChordsToSong(cur.idea, fsText()); };
+    $('#fsToSong').onclick = async () => { await saveNow(); await core.lib.addChordsToSong(cur.idea, fsText(), 'The chord track heard in'); };
     $('#fsCopy').onclick = async () => {
       const text = fsText();
       try { await navigator.clipboard.writeText(text); notice('Chord track copied.'); }

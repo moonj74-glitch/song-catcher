@@ -41,7 +41,7 @@ const sha = (b) => require('crypto').createHash('sha256').update(Buffer.from(b))
   const browser = await chromium.launch();
   const context = await browser.newContext({ acceptDownloads: true, viewport: { width: 1200, height: 900 } });
   const p = await context.newPage(), errors = [];
-  p.on('pageerror', (e) => errors.push(e.message)); p.on('dialog', (d) => d.accept());
+  p.on('pageerror', (e) => errors.push(e.message)); let sayYes = true, asked = ''; p.on('dialog', (d) => { asked = d.message(); return sayYes ? d.accept() : d.dismiss(); });
   await p.goto(`http://localhost:${PORT}/`);
   await p.waitForFunction(() => window.SCCore && SCCore.view === 'home' && SCCore.db, null, { timeout: 15000 });
   const ready = () => p.waitForFunction(() => SongCatcher.cur && SongCatcher.cur.idea.analyzedAt > 0 && document.querySelector('#progress').hidden, null, { timeout: 60000 });
@@ -72,8 +72,28 @@ const sha = (b) => require('crypto').createHash('sha256').update(Buffer.from(b))
   await p.fill('#fsTrack .fs-row:nth-child(2) input', '3');
   await p.dispatchEvent('#fsTrack .fs-row:nth-child(2) input', 'change');
   t = await rows();
-  const end0 = await p.$eval('#fsTrack .fs-row:nth-child(1)', (r) => r.lastChild.textContent.trim());
+  const end0 = await p.$eval('#fsTrack .fs-row:nth-child(1) .fs-end', (r) => r.textContent.trim());
   ok(t[1].chord === 'C' && t[1].start === 3 && end0 === 's to 3.0 s', `A chord can be changed and its start moved, and the chord before it now ends there (${t.map((x) => x.chord + '@' + x.start).join(', ')}; first ends "${end0}")`);
+
+  // a time box left empty puts its time back instead of moving the change to the start
+  await p.fill('#fsTrack .fs-row:nth-child(2) input', ''); await p.dispatchEvent('#fsTrack .fs-row:nth-child(2) input', 'change');
+  ok((await rows())[1].start === 3 && (await p.inputValue('#fsTrack .fs-row:nth-child(2) input')) === '3.0', 'An empty start time is put back, not read as 0');
+  // a missed change can be added (Split) and a wrong one taken out (Remove); each neighbour keeps the time
+  const n0 = (await rows()).length, ends = () => p.$$eval('#fsTrack .fs-row .fs-end', (es) => es.map((e) => e.textContent.trim()));
+  await p.click('#fsTrack .fs-row:nth-child(4) button:has-text("Split")');
+  const sp = await rows(), spEnds = await ends(), focused = await p.evaluate(() => document.activeElement && document.activeElement.getAttribute('aria-label'));
+  ok(sp.length === n0 + 1 && sp[3].chord === sp[4].chord && sp[4].start === 7.3 && spEnds[3] === 's to 7.3 s' && spEnds[4] === 's to 8.4 s' && focused === 'Chord 5',
+    `Split makes a chord two at its middle, and the new one has the keyboard focus (${sp.map((x) => x.chord + '@' + x.start).join(', ')}; focus "${focused}")`);
+  await p.selectOption('#fsTrack .fs-row:nth-child(5) select', 'D');
+  await p.click('#fsTrack .fs-row:nth-child(5) button:has-text("Remove")');
+  const rm = await rows(), rmEnds = await ends();
+  ok(rm.length === n0 && rm[3].chord === 'G' && rmEnds[3] === 's to 8.4 s', `Remove takes a chord out and the one before it runs on to its end (${rm.map((x) => x.chord + '@' + x.start).join(', ')}; last ends "${rmEnds[3]}")`);
+  // finding the chords again would replace your changes: it asks first, and No keeps them
+  sayYes = false; asked = '';
+  await p.click('#fsChords'); await p.waitForTimeout(300); sayYes = true;
+  const keptAfterNo = await rows();
+  ok(/replaces the chord track/.test(asked) && keptAfterNo[1].chord === 'C' && keptAfterNo[1].start === 3 && keptAfterNo.length === n0 && !(await p.isDisabled('#fsChords')),
+    `Finding the chords again asks before replacing an edited track, and No keeps it ("${asked.slice(0, 60)}…")`);
 
   const [d] = await Promise.all([p.waitForEvent('download'), p.click('#fsInst')]);
   const file = path.join(OUT, d.suggestedFilename()); await d.saveAs(file);
@@ -89,14 +109,14 @@ const sha = (b) => require('crypto').createHash('sha256').update(Buffer.from(b))
     await p.setViewportSize({ width, height: 800 }); await p.waitForTimeout(150);
     const w = await p.evaluate(() => {
       const bad = [];
-      document.querySelectorAll('#fsTrack .fs-row').forEach((row, i) => row.querySelectorAll('select, input').forEach((c) => {
+      document.querySelectorAll('#fsTrack .fs-row').forEach((row, i) => row.querySelectorAll('select, input, button').forEach((c) => {
         c.scrollIntoView({ block: 'center' });
         const r = c.getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
         if (r.left < 0 || r.right > innerWidth || r.width < 40 || r.height < 24 || hit !== c) bad.push(`row ${i + 1} ${c.tagName.toLowerCase()} ${Math.round(r.left)}-${Math.round(r.right)} x${Math.round(r.height)}${hit !== c ? ' covered' : ''}`);
       }));
       return { sw: document.documentElement.scrollWidth, iw: innerWidth, rows: document.querySelectorAll('#fsTrack .fs-row').length, bad };
     });
-    ok(w.sw <= w.iw && w.rows >= 4 && !w.bad.length, `At ${width} points wide the ${w.rows} generated chord rows fit (page ${w.sw} of ${w.iw}), and every chord and start-time control is on screen, at least 40×24 and tappable` + (w.bad.length ? ': ' + w.bad.join('; ') : ''));
+    ok(w.sw <= w.iw && w.rows >= 4 && !w.bad.length, `At ${width} points wide the ${w.rows} generated chord rows fit (page ${w.sw} of ${w.iw}), and every chord, start-time, Split and Remove control is on screen, at least 40×24 and tappable` + (w.bad.length ? ': ' + w.bad.join('; ') : ''));
   }
   // a tap at 320 points reaches the control: change the last chord there and put it back
   await p.setViewportSize({ width: 320, height: 800 });

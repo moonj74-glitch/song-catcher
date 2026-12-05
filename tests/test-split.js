@@ -61,6 +61,10 @@ const L0 = L.slice(), R0 = R.slice();
   let sum = 0; for (let i = 0; i < SL.length; i++) sum = Math.max(sum, Math.abs(st.vocal[i] + st.instrumental[i] - (SL[i] + SR2[i]) / 2));
   ok(sum < 1e-6, `The isolated vocal and the instrumental add up to the mix exactly (largest difference ${sum.toExponential(1)})`);
   ok(SL.every((v, i) => v === SL0[i]) && SR2.every((v, i) => v === SR0[i]), 'Splitting never changes the original channels');
+  // asking for one part makes only that one (half the memory on a long song), and it is the same audio
+  const onlyV = await SC.splitCentre(SL, SR2, SR, { part: 'vocal' }), onlyI = await SC.splitCentre(SL, SR2, SR, { part: 'instrumental' });
+  ok(Object.keys(onlyV).join() === 'vocal' && Object.keys(onlyI).join() === 'instrumental' && onlyV.vocal.every((v, i) => v === st.vocal[i]) && onlyI.instrumental.every((v, i) => v === st.instrumental[i]) && SL.every((v, i) => v === SL0[i]),
+    'Asking for only the vocal or only the instrumental gives exactly that part, and nothing else is kept');
   const vn = names(await SC.analyze(st.vocal, SR, {}));
   ok(vn === tune.map(SC.midiName).join(' '), `The melody is found in the isolated vocal: ${vn}`);
   // browsers decode a file at their own rate (often 48 kHz): the same song must split as well there

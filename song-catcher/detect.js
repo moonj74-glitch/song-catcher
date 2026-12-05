@@ -93,10 +93,15 @@
   };
   /* The isolated vocal and its instrumental: what centre focus keeps, and the rest of the mid (L+R)/2, so the two add up
      to the mono mix exactly. Prototype, not a trained separator: centred bass and kick go with the vocal. */
+  // opts.part 'vocal' or 'instrumental' makes only that one (the instrumental in the vocal's own buffer): a
+  // 10-minute 48 kHz song is about 115 MB a buffer, and a phone may close a page that holds too many
   SC.splitCentre = async function (L, R, sr, opts) {
-    const vocal = await SC.centreFocus(L, R, Object.assign({}, opts, { sr })), instrumental = new Float32Array(L.length);
+    opts = opts || {};
+    const vocal = await SC.centreFocus(L, R, Object.assign({}, opts, { sr }));
+    if (opts.part === 'vocal') return { vocal };
+    const instrumental = opts.part === 'instrumental' ? vocal : new Float32Array(L.length);
     for (let i = 0; i < L.length; i++) instrumental[i] = (L[i] + R[i]) / 2 - vocal[i];
-    return { vocal, instrumental };
+    return opts.part === 'instrumental' ? { instrumental } : { vocal, instrumental };
   };
 
   /* Chords heard in the audio itself (for a full song, its instrumental), with start and end times: about 0.19 s
@@ -138,7 +143,7 @@
     });
     const path = new Array(score.length); let k = prev.indexOf(Math.min(...prev));
     for (let t = score.length - 1; t >= 0; t--) { path[t] = k; k = back[t][k]; }
-    const at = (t) => Math.min(x.length / sr, (t * H + N / 2) / sr), segs = [];
+    const at = (t) => Math.min(x.length / sr, (t * H + (N - H) / 2) / sr), segs = []; // halfway between piece centres
     path.forEach((p, t) => { const chord = p === S - 1 ? 'N' : names[p]; if (segs.length && segs[segs.length - 1].chord === chord) segs[segs.length - 1].end = at(t + 1); else segs.push({ start: t ? at(t) : 0, end: at(t + 1), chord }); });
     if (segs.length) segs[segs.length - 1].end = x.length / sr;
     // a piece shorter than minDur joins its longer neighbour (passing notes, a strum's attack)

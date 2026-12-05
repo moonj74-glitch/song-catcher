@@ -916,7 +916,7 @@
 
   /* Chords suggested on the Capture screen go into the spare lines of a song this idea belongs to
      (never into the draft: the writer decides what to use). */
-  async function addChordsToSong(idea, text) {
+  async function addChordsToSong(idea, text, what = 'Chord suggestions from') {
     const linked = (await songsStore.all()).filter((s) => s.recordingIds.includes(idea.id)).sort((a, b) => a.title.localeCompare(b.title));
     if (!linked.length) { C.notice('This idea is not part of a song yet. Use “Make it a song” or “Add to a song…” above, then add the chords.'); return false; }
     let id = linked[0].id;
@@ -928,7 +928,7 @@
     }
     const s = await editStoredSong(id, (x) => {
       x.spare = (x.spare && x.spare.trim() ? x.spare.replace(/\s+$/, '') + '\n\n' : '') + text;
-      x.history.push({ id: L.newId('h'), at: Date.now(), kind: 'note', text: `Chord suggestions from the captured idea “${idea.title}” added to the spare lines` });
+      x.history.push({ id: L.newId('h'), at: Date.now(), kind: 'note', text: `${what} the captured idea “${idea.title}” added to the spare lines` });
     });
     if (!s) { C.notice('That song could not be found.'); return false; }
     C.notice(`Added to the spare lines of “${s.title}” (under Spare lines and alternate verses in Write). Nothing in its lyrics was changed.`, false, [{ label: 'Open it', fn: () => C.navigate('write', s.id) }]);
