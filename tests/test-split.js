@@ -78,6 +78,25 @@ const L0 = L.slice(), R0 = R.slice();
   ok(heard.map((s) => s.chord).join(' ') === 'C Am F G', `Chords from the instrumental: ${track.map((s) => `${s.chord} ${s.start.toFixed(2)}-${s.end.toFixed(2)}`).join(', ')}`);
   ok(bounds.length === 3 && bounds.every((b, i) => Math.abs(b - want2[i]) <= TOL), `Each chord change is within ${TOL} s of where it was played (2.2, 4.2, 6.2 s): ${bounds.map((b) => b.toFixed(2)).join(', ')}`);
   ok(track[0].start === 0 && Math.abs(track[track.length - 1].end - len) < 1e-9 && track.every((s, i) => !i || s.start === track[i - 1].end), 'The chord track covers the whole song with no gaps or overlaps');
+  // vocal reduction keeps the band's low end and top: a centred bass, kick and hi-hat stay in the instrumental
+  const drums = (rate) => {
+    const n = Math.round(len * rate), bass = new Float32Array(n), kit = new Float32Array(n);
+    prog.forEach(([, [root]], i) => { const f = hz(root - 12), t0 = 0.2 + i * bar; for (let k = Math.round(t0 * rate); k < Math.round((t0 + bar) * rate); k++) { const t = k / rate - t0, env = Math.min(1, t / 0.01, (bar - t) / 0.02); bass[k] += 0.3 * env * (Math.sin(2 * Math.PI * f * t) + 0.3 * Math.sin(4 * Math.PI * f * t)); } });
+    for (let b = 0.2; b < len - 0.3; b += 0.5) for (let k = Math.round(b * rate), e = k + Math.round(0.15 * rate); k < e && k < n; k++) { const t = k / rate - b; kit[k] += 0.5 * Math.exp(-t / 0.05) * Math.sin(2 * Math.PI * (55 - 40 * t) * t); }
+    if (rate > 40000) for (let b = 0.45; b < len - 0.1; b += 0.25) for (let k = Math.round(b * rate), e = k + Math.round(0.05 * rate); k < e && k < n; k++) { const t = k / rate - b; for (const fh of [12000, 13700, 15100, 17300]) kit[k] += 0.05 * Math.exp(-t / 0.015) * Math.sin(2 * Math.PI * fh * t + fh); }
+    return { bass, kit };
+  };
+  const kept = (inst, ref, mix) => { let num = 0, den = 0; for (let i = 0; i < ref.length; i++) { num += (inst[i] - mix[i]) * ref[i]; den += ref[i] * ref[i]; } return num / den; }; // share of ref found in inst beyond the band-less instrumental
+  for (const rate of [SR, 48000]) {
+    const up = (x) => rate === SR ? x : SC.resample(x, SR, rate), dl = up(SL), dr = up(SR2), { bass, kit } = drums(rate);
+    const BL = dl.map((v, i) => v + bass[i] + kit[i]), BR = dr.map((v, i) => v + bass[i] + kit[i]);
+    const plain = await SC.splitCentre(dl, dr, rate), full = await SC.splitCentre(BL, BR, rate), band = bass.map((v, i) => v + kit[i]);
+    const share = kept(full.instrumental, band, plain.instrumental), old = await SC.centreFocus(BL, BR, { sr: rate });
+    let oldShare = 0, den = 0; for (let i = 0; i < band.length; i++) { oldShare += ((BL[i] + BR[i]) / 2 - old[i] - plain.instrumental[i]) * band[i]; den += band[i] * band[i]; }
+    const vn2 = names(await SC.analyze(full.vocal, rate, {})), ch2 = (await SC.chordTrack(full.instrumental, rate)).filter((x) => x.chord !== 'N').map((x) => x.chord).join(' ');
+    ok(share > 0.85 && oldShare / den < 0.3, `At ${rate} Hz the instrumental keeps a centred bass, kick${rate > 40000 ? ' and hi-hat' : ''}: ${Math.round(share * 100)} % of them (taking all of the centre kept ${Math.round(100 * oldShare / den)} %)`);
+    ok(vn2 === tune.map(SC.midiName).join(' ') && ch2 === 'C Am F G', `With them in the mix, the vocal still gives the melody (${vn2}) and the instrumental the chords (${ch2})`);
+  }
   const quiet = await SC.chordTrack(new Float32Array(SR * 3), SR);
   ok(quiet.length === 1 && quiet[0].chord === 'N', 'Silence gives no chord (N), not a guess');
 

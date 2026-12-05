@@ -73,6 +73,10 @@
     const sr = opts.sr || 22050, N = sr > 32000 ? 4096 : 2048, H = N / 2, n = L.length, out = new Float32Array(n); // ~90 ms pieces at any rate: shorter ones blur low notes together
     const w = new Float64Array(N); for (let i = 0; i < N; i++) w[i] = Math.sqrt(0.5 - 0.5 * Math.cos(2 * Math.PI * i / N)); // sqrt-Hann in and out: sums to 1 at 50% overlap
     const zr = new Float64Array(N), zi = new Float64Array(N), yr = new Float64Array(N), yi = new Float64Array(N);
+    // opts.voiceBand: only the voice's frequencies can be taken as centre; below about 90-180 Hz (bass, kick) and above
+    // about 8-11 kHz (cymbals) everything stays in the rest, so a split's instrumental keeps them
+    const ramp = (f, a, b) => f <= a ? 0 : f >= b ? 1 : 0.5 - 0.5 * Math.cos(Math.PI * (f - a) / (b - a));
+    const band = new Float64Array(H + 1); for (let b = 0; b <= H; b++) { const f = b * sr / N; band[b] = opts.voiceBand ? ramp(f, 90, 180) * (1 - ramp(f, 8000, 11000)) : 1; }
     const pieces = Math.ceil((n + H) / H); let lastPause = performance.now();
     for (let s = -H, p = 0; s < n; s += H, p++) {
       if (performance.now() - lastPause > 40) { if (opts.shouldCancel && opts.shouldCancel()) throw new Error('Analysis cancelled'); if (opts.onProgress) opts.onProgress(p / pieces); await tick(); lastPause = performance.now(); }
@@ -82,7 +86,7 @@
       for (let b = 0; b <= H; b++) {
         const j = (N - b) % N, lr = (zr[b] + zr[j]) / 2, li = (zi[b] - zi[j]) / 2, rr = (zi[b] + zi[j]) / 2, ri = (zr[j] - zr[b]) / 2;
         const pl = lr * lr + li * li, pr = rr * rr + ri * ri, c = pl + pr > 1e-20 ? Math.max(0, 2 * (lr * rr + li * ri) / (pl + pr)) : 0;
-        const m = 0.5 * (c * c) * (c * c); // 1 when both channels agree, 0 when one side only or opposite (to the 4th power), times the mid's 1/2
+        const m = 0.5 * band[b] * (c * c) * (c * c); // 1 when both channels agree, 0 when one side only or opposite (to the 4th power), times the mid's 1/2
         yr[b] = m * (lr + rr); yi[b] = m * (li + ri);
         if (j !== b) { yr[j] = yr[b]; yi[j] = -yi[b]; } // a real signal's spectrum is mirrored
       }
@@ -92,12 +96,13 @@
     return out;
   };
   /* The isolated vocal and its instrumental: what centre focus keeps, and the rest of the mid (L+R)/2, so the two add up
-     to the mono mix exactly. Prototype, not a trained separator: centred bass and kick go with the vocal. */
+     to the mono mix exactly. Prototype, not a trained separator. Vocal reduction keeps the low end (bass, kick) and the
+     top (cymbals) in the instrumental (voiceBand); a snare or anything else centred in the voice's range goes with the vocal. */
   // opts.part 'vocal' or 'instrumental' makes only that one (the instrumental in the vocal's own buffer): a
   // 10-minute 48 kHz song is about 115 MB a buffer, and a phone may close a page that holds too many
   SC.splitCentre = async function (L, R, sr, opts) {
     opts = opts || {};
-    const vocal = await SC.centreFocus(L, R, Object.assign({}, opts, { sr }));
+    const vocal = await SC.centreFocus(L, R, Object.assign({}, opts, { sr, voiceBand: true }));
     if (opts.part === 'vocal') return { vocal };
     const instrumental = opts.part === 'instrumental' ? vocal : new Float32Array(L.length);
     for (let i = 0; i < L.length; i++) instrumental[i] = (L[i] + R[i]) / 2 - vocal[i];

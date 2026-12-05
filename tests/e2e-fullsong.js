@@ -105,6 +105,18 @@ const sha = (b) => require('crypto').createHash('sha256').update(Buffer.from(b))
   const after = await p.evaluate(() => SongCatcher.playing);
   ok(playing[0] === 'orig+chords' && playing[1] && after === '', `The recording plays with the chord track (${playing[0]}), and editing a chord stops it (now "${after}")`);
   await p.selectOption('#fsTrack .fs-row:nth-child(3) select', 'F');
+  // the row that is sounding lights up, with the recording and with the chord track alone
+  const lit = () => p.$$eval('#fsTrack .fs-row', (rs) => rs.map((r, i) => r.classList.contains('now') && r.getAttribute('aria-current') === 'true' ? i : -1).filter((i) => i >= 0));
+  await p.click('#fsPlay'); await p.waitForTimeout(500);
+  const withRec = await lit(), recT = await p.evaluate(() => SongCatcher.cur.audioEl.currentTime), segNow = (await rows()).findIndex((x, i, all) => recT >= x.start && (i === all.length - 1 || recT < all[i + 1].start));
+  await p.click('#fsStop'); await p.waitForTimeout(100);
+  ok(withRec.length === 1 && withRec[0] === segNow && !(await lit()).length, `While the recording plays with the chord track, the chord sounding at ${recT.toFixed(2)} s is lit (row ${withRec[0] + 1}), and Stop clears it`);
+  await p.click('#fsPlayChords'); await p.waitForTimeout(500);
+  const alone = await p.evaluate(() => [SongCatcher.playing, SongCatcher.cur.audioEl.paused]), aloneLit = await lit();
+  ok(alone[0] === 'chords' && alone[1] && aloneLit.length === 1, `"Chord track only" plays the chords without the recording (${alone[0]}, recording paused: ${alone[1]}) and lights the sounding row (row ${aloneLit[0] + 1})`);
+  await p.selectOption('#fsTrack .fs-row:nth-child(3) select', 'Dm'); await p.waitForTimeout(100);
+  ok((await p.evaluate(() => SongCatcher.playing)) === '' && !(await lit()).length, 'Editing a chord stops the chord track playing alone too, and nothing stays lit');
+  await p.selectOption('#fsTrack .fs-row:nth-child(3) select', 'F');
   for (const width of [320, 390]) {
     await p.setViewportSize({ width, height: 800 }); await p.waitForTimeout(150);
     const w = await p.evaluate(() => {

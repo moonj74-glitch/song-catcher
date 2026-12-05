@@ -276,7 +276,11 @@ tested at 150 ms (A1) and 250 ms (E1), not faster; analysis takes about 5-20 % l
     refuses any other value; join and keep-part carry it): Detect again / Start over analyse `SC.centreFocus` of the two
     channels. A mono file is analysed as the mix, and says so.
   - "Download isolated vocal" / "Download instrumental": `SC.splitCentre` (vocal + instrumental = the mono mix
-    exactly), derived on demand, written as mono 16-bit WAV, never stored. Only the part asked for is built (`opts.part`; the instrumental in the
+    exactly), derived on demand, written as mono 16-bit WAV, never stored. Vocal reduction (Dec 5, Jason: "vocal reduction preserving bass/drums"):
+    in a split only the voice band can count as centre (`voiceBand`: a smooth ramp in from 90-180 Hz, out from 8-11 kHz),
+    so a centred bass, kick and the hi-hat's top stay in the instrumental (test-split: 100 % kept against 7 % before;
+    melody and chords unchanged); a centred snare or anything else in the voice's range still goes with the vocal.
+    "Find the notes in the isolated vocal" still uses the full band (unchanged). Only the part asked for is built (`opts.part`; the instrumental in the
     vocal's own buffer), because a 10-minute 48 kHz song is about 115 MB a buffer. Phones also get "Share or Save to
     Files" (`deliver`), since iPhone may drop a download that starts long after the tap. One job at a time: the three
     buttons are off while one runs, and neither they nor Detect again start while the other is working.
@@ -285,8 +289,9 @@ tested at 150 ms (A1) and 250 ms (E1), not faster; analysis takes about 5-20 % l
     for quiet, pieces under 0.4 s join a neighbour; a change is placed halfway between the two pieces' centres. Each chord
     can be changed and its start moved (it cannot pass either neighbour; an empty time is put back), Split makes one
     chord two at its middle (to add a missed change) and Remove takes one out (its neighbour takes the time); finding
-    the chords again asks first once the track has been edited; "Your recording + chord track" plays it with the recording (triads, the same `chordVoice` as the
-    suggestions; any edit stops it); "Add chord track to the song" puts it in the linked song's spare lines through
+    the chords again asks first once the track has been edited; "Your recording + chord track" plays it with the recording and "Chord track only" plays the chords alone (mode
+    `chords`; triads, the same `chordVoice` as the suggestions; any edit stops either); the row sounding now is lit
+    (`.now`, `aria-current`) and kept in view inside the list, which scrolls on its own past about 26 rows' height; "Add chord track to the song" puts it in the linked song's spare lines through
     `core.lib.addChordsToSong` (the suggestions' path, lyrics untouched), and "Copy chord track as text" copies it.
     The track survives leaving the idea and coming back while the page stays open. **Not saved with the idea** (a saved, editable chord track
     would be a new stored field: Jason's decision first).
@@ -295,8 +300,8 @@ tested at 150 ms (A1) and 250 ms (E1), not faster; analysis takes about 5-20 % l
   - Prototype limits, said in the card: not a trained separator; centre-panned bass, kick and any pitch both sides play
     stay in the vocal; a mono file cannot be split; triads only (sevenths and slash chords read as their triad);
     boundaries snap to ~0.09 s; no beat grid; tested on synthetic stereo only, never a real song.
-  - Checks: `tests/test-split.js` (18; chord changes within 0.25 s of where they were played, here within 0.03 s;
-    the same at 48 kHz; the original channels unchanged) and `tests/e2e-fullsong.js` (20; import, vocal notes, chord
+  - Checks: `tests/test-split.js` (22; chord changes within 0.25 s of where they were played, here within 0.03 s;
+    the same at 48 kHz; the original channels unchanged) and `tests/e2e-fullsong.js` (23; import, vocal notes, chord
     track, editing, Split and Remove with the keyboard focus kept, the confirm before replacing an edited track, playback stopping on an edit, instrumental download, fit at 320 and 390 points with every control at least 40×24, back from Write, into
     the song's spare lines, nothing new stored with the idea, stored original byte-identical). The rest of the 26 browser groups were not
     re-run for this change. Version still 0.9.5 (the offline cache name was not bumped; nothing deployed).

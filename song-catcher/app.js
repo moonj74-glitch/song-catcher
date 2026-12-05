@@ -1585,7 +1585,7 @@
   const fsStopStale = () => { if (play.on && play.chords && play.chords.fromTrack) stopPlayback(); };
   function renderFsTrack() {
     if (fsTrack.id !== cur.idea.id) fsTrack = { id: cur.idea.id, segs: [] };
-    const box = $('#fsTrack'), segs = fsTrack.segs; box.innerHTML = ''; $('#fsCopy').disabled = $('#fsToSong').disabled = !segs.length; $('#fsPlay').disabled = !segs.length || !cur.audioEl;
+    const box = $('#fsTrack'), segs = fsTrack.segs; box.innerHTML = ''; $('#fsCopy').disabled = $('#fsToSong').disabled = !segs.length; $('#fsPlay').disabled = !segs.length || !cur.audioEl; $('#fsPlayChords').disabled = !segs.length;
     // every edit marks the track as yours and stops the chord track if it is playing (it would no longer match; the
     // recording or a preview playing alone goes on); a rebuilt row gets the keyboard focus back
     const edited = (focus, what) => { fsTrack.edited = true; fsStopStale(); renderFsTrack(); if (focus != null) { const r = $('#fsTrack').children[focus], c = r && r.querySelector(what || 'select'); if (c && !c.disabled) c.focus(); } };
@@ -2409,6 +2409,15 @@
     }
   }
   function chordNow(t) {
+    // the chord track's row that is sounding now lights up (and is announced as current), kept in view inside the list
+    const box = $('#fsTrack'), live = t != null && play.chords && play.chords.fromTrack;
+    fsTrack.segs.forEach((sg, i) => {
+      const row = box.children[i], on = !!(live && t >= sg.start && t < sg.end);
+      if (!row || row.classList.contains('now') === on) return;
+      row.classList.toggle('now', on);
+      if (on) { row.setAttribute('aria-current', 'true'); if (row.offsetTop < box.scrollTop || row.offsetTop + row.offsetHeight > box.scrollTop + box.clientHeight) box.scrollTop = row.offsetTop - 8; } // the list is positioned, so offsetTop is inside it
+      else row.removeAttribute('aria-current');
+    });
     if (t == null) { swPlaying = null; for (const b of document.querySelectorAll('#swMoods .sw-mood')) b.classList.remove('playing'); }
     for (const b of document.querySelectorAll('#chStrip .chip')) {
       const sg = t != null && play.chords && play.chords[+b.dataset.seg];
@@ -2763,8 +2772,8 @@
     if (from >= dur - 0.05) from = 0;
     const to = r ? r.b : dur;
     const speed = +$('#speed').value;
-    const wantOrig = mode !== 'notes' && cur.audioEl;
-    const wantNotes = mode !== 'orig';
+    const wantOrig = mode !== 'notes' && mode !== 'chords' && cur.audioEl; // 'chords': the chord track alone
+    const wantNotes = mode !== 'orig' && mode !== 'chords';
     const gen = play.gen = (play.gen || 0) + 1; // a newer tap on Play makes this one stand down quietly
     Object.assign(play, { on: true, mode, from, to, speed, t: from, oscs: [], startCtx: 0, chords: chords || null });
     if (wantOrig) {
@@ -2792,7 +2801,7 @@
         if (when + (e - s) / speed < c.currentTime) continue;
         play.oscs.push(...voiceNote(c, n.midi, Math.max(c.currentTime, when), (e - s) / speed, mode === 'both' ? 0.16 : 0.22, instr()));
       }
-    } else play.startCtx = c.currentTime;
+    } else play.startCtx = c.currentTime + 0.04; // the same start the chords get when nothing else plays
     if (chords) {
       // the chords follow the same clock as the notes (or the recording)
       const t0 = wantNotes ? play.startCtx : c.currentTime + 0.04 - (wantOrig ? cur.audioEl.currentTime - from : 0) / speed;
@@ -3126,11 +3135,14 @@
       $('#fsInfo').textContent = `${fsTrack.segs.filter((x) => x.chord !== 'N').length} chords, heard in the ${s.mono ? 'whole mix (a mono file cannot be split)' : 'instrumental'}. Major and minor chords only. Change a chord, move where it starts, split one to add a change or remove one; the track is not saved with the idea, so add it to the song or copy it to keep it.`;
       renderFsTrack();
     };
-    $('#fsPlay').onclick = () => { // triads only (as heard), with the recording, from the cursor or the chosen stretch
+    // triads only (as heard), from the cursor or the chosen stretch: with the recording, or the chords alone
+    const fsPlayTrack = (mode) => {
       const chords = fsTrack.segs.filter((s) => s.chord !== 'N').map((s) => { const q = window.SongLib.parseChord(s.chord); return Object.assign({}, s, { pcs: [0, q.quality === 'm' ? 3 : 4, 7].map((x) => (q.root + x) % 12) }); });
-      chords.fromTrack = true; // so an edit stops this, and only this
-      startPlayback('orig', { chords });
+      chords.fromTrack = true; // so an edit stops this, and only this; and its rows light up as they sound
+      startPlayback(mode, { chords });
     };
+    $('#fsPlay').onclick = () => fsPlayTrack('orig');
+    $('#fsPlayChords').onclick = () => fsPlayTrack('chords');
     $('#fsStop').onclick = () => stopPlayback();
     $('#fsToSong').onclick = async () => { await saveNow(); await core.lib.addChordsToSong(cur.idea, fsText(), 'The chord track heard in'); };
     $('#fsCopy').onclick = async () => {
@@ -3280,7 +3292,7 @@
     get updateReady() { return updateReady; }, showUpdate,
   }));
   window.SongCatcher = {
-    get cur() { return cur; }, get rec() { return Rec; }, get playing() { return play.on ? play.mode + (play.chords ? '+chords' : '') : ''; }, get rescues() { return rescues; }, get audio() { return actx; }, get rowHeight() { return ROW; }, act, startPlayback, stopPlayback, contentKey, exportStatus, voiceNote,
+    get cur() { return cur; }, get rec() { return Rec; }, get playing() { return play.on ? play.mode + (play.chords && play.mode !== 'chords' ? '+chords' : '') : ''; }, get rescues() { return rescues; }, get audio() { return actx; }, get rowHeight() { return ROW; }, act, startPlayback, stopPlayback, contentKey, exportStatus, voiceNote,
     // where a note sits on screen (used by automated tests)
     noteBox(i) { const n = cur.idea.notes[i]; const s = $('#rollSpace').getBoundingClientRect(), r = $('#roll').getBoundingClientRect(); return { x0: s.left + n.start * zoom(), x1: s.left + n.end * zoom(), y: r.top + yOf(n.midi) }; },
   };
