@@ -374,6 +374,7 @@
       };
       delim = [',', ';', '\t'].sort((a, b) => score(b) - score(a))[0];
     }
+    const normCell = (c) => c.replace(/\r\n?/g, '\n'); // cell values always use \n, whatever the file used
     const rows = []; let row = [], cell = '', q = false;
     for (let i = 0; i < text.length; i++) {
       const ch = text[i];
@@ -381,11 +382,11 @@
         if (ch === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; }
         else cell += ch;
       } else if (ch === '"' && cell === '') q = true;
-      else if (ch === delim) { row.push(cell); cell = ''; }
-      else if (ch === '\n' || ch === '\r') { if (ch === '\r' && text[i + 1] === '\n') i++; row.push(cell); row.n = rows.length + 1; rows.push(row); row = []; cell = ''; }
+      else if (ch === delim) { row.push(normCell(cell)); cell = ''; }
+      else if (ch === '\n' || ch === '\r') { if (ch === '\r' && text[i + 1] === '\n') i++; row.push(normCell(cell)); row.n = rows.length + 1; rows.push(row); row = []; cell = ''; }
       else cell += ch;
     }
-    if (cell !== '' || row.length) { row.push(cell); row.n = rows.length + 1; rows.push(row); }
+    if (cell !== '' || row.length) { row.push(normCell(cell)); row.n = rows.length + 1; rows.push(row); }
     // Blank rows are dropped, but every row keeps its number as a spreadsheet shows it (row.n).
     return rows.filter((r) => r.some((c) => String(c).trim() !== ''));
   };
