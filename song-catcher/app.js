@@ -1,7 +1,7 @@
 /* Song Catcher — Stage 1 prototype app. No build step, no dependencies. */
 (() => {
   'use strict';
-  const VERSION = '0.6.3';
+  const VERSION = '0.9.3';
   const $ = (s) => document.querySelector(s);
   /* What the other parts of the app (library.js, perform.js) can use and hook into. */
   const core = {
@@ -9,7 +9,7 @@
     onWire: [], onReady: [], onShow: [], onRecordStart: [], onRecorded: [], onOpenIdea: [], onIdeaDeleted: [],
   };
   window.SCCore = core;
-  const fmtTime = (s) => { s = Math.max(0, s || 0); const m = Math.floor(s / 60); const r = s - m * 60; return m + ':' + (r < 10 ? '0' : '') + r.toFixed(r < 60 && s < 600 ? 1 : 0); };
+  const fmtTime = (s) => { s = Math.max(0, s || 0); const d = s < 600 ? 1 : 0; const t = +s.toFixed(d), m = Math.floor(t / 60), r = +(t - m * 60).toFixed(d); return m + ':' + (r < 10 ? '0' : '') + r.toFixed(d); };
   const fmtClock = (s) => { s = Math.floor(s); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
   const fmtDate = (ms) => new Date(ms).toLocaleString(undefined, { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
   const uid = (p) => p + '_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
@@ -180,7 +180,7 @@
     const session = uid('rec');
     // Prove this device can save before recording anything. If it cannot, release the microphone at once.
     try {
-      await store.put('sessions', { id: session, startedAt, sampleRate: c.sampleRate, title: defaultTitle(startedAt) });
+      await store.put('sessions', Object.assign({ id: session, startedAt, sampleRate: c.sampleRate, title: defaultTitle(startedAt) }, recBeat() ? { beat: recBeat() } : {}));
     } catch (e) {
       try { stream.getTracks().forEach((t) => t.stop()); } catch (x) {}
       notice('Song Catcher could not start recording because it cannot save to this device right now (' + errName(e) + '). The microphone was turned off and nothing was recorded. Free up space, or record in your phone’s voice memo app and import the file.', true);
@@ -190,7 +190,7 @@
       active: true, stream, startedAt, sr: c.sampleRate, session, parts: [], partLen: 0, idx: 0,
       captured: 0, saved: 0, held: [], memory: [], failed: false, failError: '',
       zeroRun: 0, lastData: performance.now(), writing: Promise.resolve(), level: 0, src: null, node: null, sink: null, wake: null,
-      gaps: 0, interruptTimer: null,
+      gaps: 0, interruptTimer: null, tail: new Float32Array(4096), trace: [], live: 0, beat: recBeat(), firstAt: null, beatRaf: 0, samplesIn: 0,
     });
     try {
       const src = c.createMediaStreamSource(stream);
@@ -224,19 +224,100 @@
       if (performance.now() - Rec.lastData > 2500 || Rec.zeroRun > Rec.sr * 3) stopRecording('nodata');
       else if (Rec.stream.getAudioTracks().some((t) => t.readyState === 'ended')) stopRecording('mic');
     }, 200);
+    Rec.live = setInterval(livePitch, 100);
     window.addEventListener('beforeunload', warnUnload);
     show('rec');
+    showRecBeat();
+  }
+  /* A beat to sing to: lights only, never a sound, so nothing of it reaches the microphone. Beat 1 is
+     the recording's first moment; the beat is kept with the recording, and the chords, bars and sheet
+     music then count bars from it. */
+  function recBeat() { const bpm = +$('#recBeat').value || 0; return bpm ? { bpm, beats: +$('#recBeats').value || 4 } : null; }
+  function showRecBeat() {
+    const b = Rec.beat, box = $('#recBeatBox');
+    box.hidden = !b;
+    if (!b) return;
+    const lights = $('#recBeatLights'); lights.innerHTML = '';
+    for (let i = 0; i < b.beats; i++) { const d = document.createElement('span'); d.className = 'met-light' + (i === 0 ? ' accent' : ''); lights.appendChild(d); }
+    $('#recBeatInfo').textContent = `${b.bpm} beats per minute, ${b.beats} a bar: sing along to the lights (nothing is heard or recorded from them).`;
+    const P = 60000 / b.bpm;
+    const tick = () => {
+      if (!Rec.active) return;
+      if (Rec.firstAt != null) { const n = Math.floor((performance.now() - Rec.firstAt) / P) % b.beats; lights.querySelectorAll('.met-light').forEach((x, k) => x.classList.toggle('lit', k === n)); }
+      Rec.beatRaf = requestAnimationFrame(tick);
+    };
+    Rec.beatRaf = requestAnimationFrame(tick);
+  }
+  /* The live pitch line on the recording screen: about ten readings a second of the last moment of
+     sound (at half the sample rate, light enough for a phone), drawn as a line over the last six
+     seconds with the nearest note named. Only a guide for the singer: it never touches what is
+     saved, and anything going wrong here is ignored. */
+  function livePitch() {
+    if (!Rec.active) return;
+    try {
+      const t = Rec.tail, half = new Float32Array(t.length >> 1);
+      for (let i = 0; i < half.length; i++) half[i] = (t[2 * i] + t[2 * i + 1]) / 2;
+      const p = SC.pitchFrame(half, Rec.sr / 2, { minF: 70, maxF: 1500, threshold: 0.15, minRms: 0.01 });
+      const now = (Date.now() - Rec.startedAt) / 1000;
+      const midi = p && p.clarity > 0.6 ? 69 + 12 * Math.log2(p.freq / 440) : null;
+      Rec.trace.push({ t: now, midi });
+      while (Rec.trace.length && Rec.trace[0].t < now - 6) Rec.trace.shift();
+      // the last note stays named through the short gaps between notes, then fades to a dash
+      const recent = [...Rec.trace].reverse().find((x) => x.midi != null);
+      const label = midi != null ? SC.midiName(Math.round(midi)) : recent && now - recent.t < 0.5 ? SC.midiName(Math.round(recent.midi)) : '–';
+      $('#recNote').textContent = label; $('#recNote').classList.toggle('held', midi == null && label !== '–');
+      drawTrace(now);
+    } catch (e) {}
+  }
+  function drawTrace(now) {
+    const cv = $('#recTrace'), dpr = window.devicePixelRatio || 1, w = cv.clientWidth || 300, h = cv.clientHeight || 120;
+    if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
+    const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
+    const sung = Rec.trace.filter((x) => x.midi != null).map((x) => x.midi);
+    const mid = sung.length ? sung.slice().sort((a, b) => a - b)[sung.length >> 1] : 60, lo = Math.round(mid) - 9, hi = Math.round(mid) + 9;
+    const y = (m) => h - 6 - ((m - lo) / (hi - lo)) * (h - 12), x = (t) => w - ((now - t) / 6) * w;
+    g.font = '10px system-ui, sans-serif'; g.fillStyle = css('--muted'); g.strokeStyle = css('--roll-grid'); g.lineWidth = 1;
+    for (let m = lo; m <= hi; m++) {
+      if (![0, 4, 7].includes(((m % 12) + 12) % 12)) continue; // C, E and G rows, to read the line against
+      g.beginPath(); g.moveTo(0, y(m)); g.lineTo(w, y(m)); g.stroke(); g.fillText(SC.midiName(m), 3, y(m) - 2);
+    }
+    g.strokeStyle = css('--rec'); g.lineWidth = 3; g.lineCap = 'round'; g.lineJoin = 'round';
+    g.beginPath(); let open = false, prev = null;
+    for (const p of Rec.trace) {
+      if (p.midi == null || p.midi < lo - 3 || p.midi > hi + 3) { open = false; prev = null; continue; }
+      const px = x(p.t), py = y(p.midi);
+      if (!open || (prev && Math.abs(p.midi - prev) > 4)) g.moveTo(px, py); else g.lineTo(px, py);
+      open = true; prev = p.midi;
+    }
+    g.stroke();
+    const last = Rec.trace[Rec.trace.length - 1];
+    if (last && last.midi != null) { g.fillStyle = css('--rec'); g.beginPath(); g.arc(x(last.t), y(last.midi), 5, 0, Math.PI * 2); g.fill(); }
   }
   function warnUnload(e) { if (Rec.active) { e.preventDefault(); e.returnValue = ''; } }
 
   function onRecData(f) {
     if (!Rec.active) return;
+    const remaining = Math.max(0, Math.floor((window.SongLib.LIMITS.binaryBytes - 44) / 2) - Rec.captured - Rec.partLen);
+    const atLimit = f.length >= remaining;
+    if (f.length > remaining) f = f.subarray(0, remaining);
+    if (!f.length) { stopRecording('limit'); return; }
     Rec.lastData = performance.now();
+    // When the recording's first sound came in (beat 1), counted from the sound received: after a brief
+    // interruption (no sound for a moment, none recorded) the beat lights move back with the recording,
+    // so they keep the beat the recording and its bars will have.
+    Rec.samplesIn += f.length;
+    const fa = Rec.lastData - (Rec.samplesIn / Rec.sr) * 1000;
+    if (Rec.firstAt == null || fa - Rec.firstAt > 120) Rec.firstAt = fa;
     Rec.parts.push(f); Rec.partLen += f.length;
     let s = 0, z = true; for (let i = 0; i < f.length; i += 4) { s += f[i] * f[i]; if (f[i] !== 0) z = false; }
     Rec.zeroRun = z ? (Rec.zeroRun || 0) + f.length : 0;
     Rec.level = Rec.level * 0.7 + Math.sqrt(s / (f.length / 4)) * 0.3;
+    try { // the last moment of sound, for the live pitch line (only a picture; nothing is saved from it)
+      const t = Rec.tail, n = t.length;
+      if (f.length >= n) t.set(f.subarray(f.length - n)); else { t.copyWithin(0, f.length); t.set(f, n - f.length); }
+    } catch (e) {}
     if (Rec.partLen >= Rec.sr / 2) flushRec(); // saved every half second
+    if (atLimit) stopRecording('limit');
   }
   /* Every half second of audio is kept in memory AND written to the device.
      Rec.saved counts only pieces the device confirmed it stored. */
@@ -281,7 +362,7 @@
     Rec.active = false;
     const session = Rec.session, startedAt = Rec.startedAt;
     const stopBtn = $('#btnStop'); stopBtn.disabled = true; stopBtn.textContent = 'Saving…';
-    clearInterval(Rec.timer);
+    clearInterval(Rec.timer); clearInterval(Rec.live); cancelAnimationFrame(Rec.beatRaf);
     window.removeEventListener('beforeunload', warnUnload);
     // Release the microphone first, whatever else happens.
     try { if (Rec.src) Rec.src.disconnect(); } catch (e) {}
@@ -309,6 +390,7 @@
       nodata: 'The recording stopped because the microphone stopped sending sound.',
       storage: 'The recording stopped because Song Catcher could not save audio to this device (' + Rec.failError + ').',
       setup: 'The recording could not start in this browser.',
+      limit: 'This take reached the 128 MB recording limit and was stopped so its backup stays restorable. Start another take to keep recording.',
     }[reason];
     if (idea) {
       Rec.memory = []; Rec.held = [];
@@ -327,7 +409,7 @@
     }
     // The device could not store the finished recording. Report only what was really kept,
     // and keep the complete recording, still held in this page, in the rescue panel.
-    addRescue(memoryWav(), startedAt, capturedSecs, session);
+    addRescue(memoryWav(), startedAt, capturedSecs, session, Rec.beat);
     Rec.memory = [];
     show('home');
     try { await renderHome(); } catch (e) {}
@@ -344,9 +426,9 @@
      whatever else happens on screen, until the person downloads it and removes it, saves it
      into Song Catcher, or deliberately discards it. */
   const rescues = [];
-  function addRescue(wav, startedAt, secs, session) {
+  function addRescue(wav, startedAt, secs, session, beat) {
     const crc = SC.crc32(new Uint8Array(wav));
-    rescues.push({ id: uid('rescue'), wav, crc, startedAt, secs, session, name: safeName(defaultTitle(startedAt)) + ' - rescued.wav', requestedAt: 0, confirmedAt: 0 });
+    rescues.push({ id: uid('rescue'), wav, crc, startedAt, secs, session, beat: validBeat(beat) ? { bpm: beat.bpm, beats: beat.beats } : null, name: safeName(defaultTitle(startedAt)) + ' - rescued.wav', requestedAt: 0, confirmedAt: 0 });
     renderRescues();
   }
   function removeRescue(r) { const i = rescues.indexOf(r); if (i >= 0) rescues.splice(i, 1); renderRescues(); }
@@ -397,7 +479,7 @@
   }
   async function saveRescue(r) {
     const title = defaultTitle(r.startedAt);
-    const idea = newIdea({ title, createdAt: r.startedAt, source: 'recording', audioName: r.name, audioMime: 'audio/wav', audioSize: r.wav.byteLength, audioCrc: r.crc, duration: r.secs });
+    const idea = newIdea(Object.assign({ title, createdAt: r.startedAt, source: 'recording', audioName: r.name, audioMime: 'audio/wav', audioSize: r.wav.byteLength, audioCrc: r.crc, duration: r.secs }, r.beat ? { beat: r.beat } : {}));
     try {
       await txn(['ideas', 'audio'], (t) => {
         t.objectStore('audio').put({ buf: r.wav, mime: 'audio/wav', name: r.name }, idea.id);
@@ -441,6 +523,7 @@
     const wav = SC.encodeWav(pcm, sess.sampleRate);
     const title = sess.title || defaultTitle(sess.startedAt);
     const idea = newIdea({ title, createdAt: sess.startedAt, source: 'recording', audioName: safeName(title) + '.wav', audioMime: 'audio/wav', audioSize: wav.byteLength, audioCrc: SC.crc32(new Uint8Array(wav)), duration: n / sess.sampleRate });
+    if (validBeat(sess.beat)) idea.beat = { bpm: sess.beat.bpm, beats: sess.beat.beats };
     await txn(['ideas', 'audio', 'chunks', 'sessions'], (t) => {
       t.objectStore('audio').put({ buf: wav, mime: 'audio/wav', name: idea.audioName }, idea.id);
       t.objectStore('ideas').put(idea);
@@ -485,11 +568,12 @@
   /* ================= import ================= */
   async function importAudio(file, opts) {
     if (!file) return null;
+    if (file.size > window.SongLib.LIMITS.binaryBytes) { notice('This recording is over 128 MB. Import a shorter recording; the original file is unchanged.', true); return null; }
     opts = opts || {};
     let buf;
     try { buf = await file.arrayBuffer(); } catch (e) { notice('That file could not be read (' + errName(e) + '). Nothing was imported.', true); return; }
     const title = file.name.replace(/\.[^.]+$/, '') || defaultTitle(Date.now());
-    const idea = newIdea({ title, source: 'import', audioName: file.name, audioMime: file.type || '', audioSize: buf.byteLength, audioCrc: SC.crc32(new Uint8Array(buf)), createdAt: file.lastModified || Date.now() });
+    const idea = newIdea({ title, source: 'import', audioName: file.name, audioMime: file.type || '', audioSize: buf.byteLength, audioCrc: SC.crc32(new Uint8Array(buf)), audioSha256: SC.sha256(new Uint8Array(buf)), createdAt: file.lastModified || Date.now() });
     try {
       await txn(['ideas', 'audio'], (t) => {
         t.objectStore('audio').put({ buf, mime: file.type || '', name: file.name }, idea.id);
@@ -511,7 +595,7 @@
     for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000));
     return btoa(s);
   }
-  function unb64(s) { const b = atob(s); const u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u.buffer; }
+  function unb64(s) { if (typeof s!=='string' || s.length>Math.ceil(window.SongLib.LIMITS.binaryBytes/3)*4) throw new Error('Recording or attachment exceeds the 128 MB safety limit'); const b = atob(s); if(b.length>window.SongLib.LIMITS.binaryBytes) throw new Error('Attachment too large'); const u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u.buffer; }
   function download(blob, name) {
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob); a.download = name;
@@ -550,15 +634,22 @@
   }
   /* A fingerprint of everything that matters in an idea: the exact recording bytes, the title,
      the guitar octave setting, the notes with their protected spans, and the record of deleted
-     notes. Two ideas with the same fingerprint are the same. (Only the tab's spacing, a display
-     preference, is left out.) The fingerprint describes the idea; whether the recording itself is
+     notes. Two ideas with the same fingerprint are the same. (Only the tab's spacing and fingering,
+     display preferences, are left out.) The fingerprint describes the idea; whether the recording itself is
      really stored is always checked separately against the stored bytes. */
-  const KEY_SCHEMA = 3;
-  function contentKey(idea, audioCrc) {
-    const a = audioCrc != null ? audioCrc : idea.audioCrc;
+  const KEY_SCHEMA = 4;
+  function contentKey(idea, audioCrc, audioSha256) {
+    const a = audioSha256 || idea.audioSha256 || 'unchecked';
+    const gt = guitarKey(idea);
     const body = JSON.stringify([idea.title, String(idea.octaveMode == null ? 'auto' : idea.octaveMode),
-      (idea.notes || []).map((n) => [n.start, n.end, n.midi, !!n.edited, SC.protectedSpan(n)]), idea.cleared || []]);
-    return 'k3-' + ((a >>> 0) || 0).toString(16) + '-' + SC.crc32(new TextEncoder().encode(body)).toString(16);
+      (idea.notes || []).map((n) => [n.start, n.end, n.midi, !!n.edited, SC.protectedSpan(n)]), idea.cleared || []].concat(gt ? [gt] : []));
+    return 'k4-' + a + '-' + SC.sha256(new TextEncoder().encode(body));
+  }
+  // The guitar the tab is for (since v0.7.0): absent, or standard tuning with no capo, leaves the
+  // fingerprint exactly as before, so existing checked copies stay checked.
+  function guitarKey(idea) {
+    const g = idea.guitar;
+    return g && ((g.tuning && g.tuning !== 'standard') || +g.capo) ? [g.tuning || 'standard', +g.capo || 0] : null;
   }
   // The version 0.2.0 fingerprint, used only to carry existing "checked" marks across the upgrade.
   function contentKeyV2(idea) {
@@ -568,18 +659,20 @@
   const OCTAVE_MODES = ['auto', '0', '1', '-1', '2', '-2'];
 
   /* Reads the recording actually stored for an idea and reports whether it is there and intact. */
-  async function storedAudio(id, expectCrc, expectSize) {
+  async function storedAudio(id, expectCrc, expectSize, expectSha) {
     let au = null;
     try { au = await store.get('audio', id); } catch (e) { return { state: 'unreadable' }; }
     if (!au || !au.buf || !au.buf.byteLength) return { state: 'missing' };
     const crc = SC.crc32(new Uint8Array(au.buf));
+    const sha = SC.sha256(new Uint8Array(au.buf));
+    if(expectSha && sha!==expectSha) return {state:'different',crc,size:au.buf.byteLength,sha};
     if (expectCrc != null && (crc !== (expectCrc >>> 0) || (expectSize != null && au.buf.byteLength !== expectSize))) return { state: 'different', crc, size: au.buf.byteLength };
-    return { state: 'ok', crc, size: au.buf.byteLength };
+    return { state: 'ok', crc, size: au.buf.byteLength, sha };
   }
   /* Writes a recording for an existing idea and confirms it by reading it back. Throws on failure. */
   async function writeAudioChecked(id, audio, crc) {
     await store.put('audio', { buf: audio.buf, mime: audio.mime, name: audio.name }, id);
-    const back = await storedAudio(id, crc, audio.buf.byteLength);
+    const back = await storedAudio(id, crc, audio.buf.byteLength, SC.sha256(new Uint8Array(audio.buf)));
     if (back.state !== 'ok') throw new Error('the saved recording did not match when read back');
   }
   /* Packs an idea and its stored recording for a copy or backup. A check value is only filled in
@@ -590,8 +683,10 @@
     const au = await store.get('audio', idea.id);
     if (!au) return { idea, audio: null };
     const crc = SC.crc32(new Uint8Array(au.buf));
+    const sha = SC.sha256(new Uint8Array(au.buf));
     if (idea.audioCrc == null) { idea.audioCrc = crc; idea.audioSize = au.buf.byteLength; await store.put('ideas', idea); }
-    const damaged = (idea.audioCrc >>> 0) !== crc;
+    const damaged = (idea.audioCrc >>> 0) !== crc || (!!idea.audioSha256 && idea.audioSha256!==sha);
+    if (!idea.audioSha256 && !damaged) { idea.audioSha256=sha; await store.put('ideas',idea); }
     const audio = { name: au.name, mime: au.mime, size: au.buf.byteLength, crc };
     return { idea, key: contentKey(idea), damaged, audio, part: itemPart(idea, audio, au.buf) };
   }
@@ -605,16 +700,44 @@
     return new Blob(out);
   }
   // One idea with its recording: {"idea":…,"audio":{"name":…,…,"data":"…"}}
-  const itemPart = (idea, audio, buf, rescued) => new Blob([(rescued ? '{"rescued":true,' : '{') + '"idea":' + JSON.stringify(idea) + ',"audio":' + JSON.stringify(audio).slice(0, -1) + ',"data":"', b64Blob(buf), '"}}']);
-  const filePart = (meta, crc, buf) => new Blob(['{"meta":' + JSON.stringify(meta) + ',"crc":' + crc + ',"data":"', b64Blob(buf), '"}']);
+  function itemPart(idea, audio, buf, rescued) {
+    if (buf.byteLength > window.SongLib.LIMITS.binaryBytes) {
+      const error = new Error('“' + idea.title + '” is over the 128 MB backup limit. No backup was downloaded. Keep this browser data. Download the original audio and notes below, then split the recording into shorter takes before importing it again.');
+      error.recovery = {idea, audio, buf}; throw error;
+    }
+    window.SongLib.boundedIdea(idea);
+    const part = new Blob([(rescued ? '{"rescued":true,' : '{') + '"idea":' + JSON.stringify(idea) + ',"audio":' + JSON.stringify(audio).slice(0, -1) + ',"data":"', b64Blob(buf), '"}}']);
+    if (part.size > window.SongLib.LIMITS.recordBytes) throw new Error('This recording copy is too large to restore. No backup was downloaded; the recording remains on this device.');
+    return part;
+  }
+  function filePart(meta, crc, buf) {
+    window.SongLib.boundedRecord(meta);
+    if (buf.byteLength > window.SongLib.LIMITS.binaryBytes) throw new Error('Attachment “' + meta.name + '” exceeds the 128 MB backup limit. No backup was downloaded. Keep the original attachment and this browser data.');
+    return new Blob(['{"meta":' + JSON.stringify(meta) + ',"crc":' + crc + ',"data":"', b64Blob(buf), '"}']);
+  }
+  async function protectedExport(operation) {
+    try { return await operation(); }
+    catch (error) {
+      const r = error.recovery;
+      notice(error.message || 'The backup could not be prepared. Nothing was removed from this device.', true, r ? [
+        {label:'Download original audio', fn:()=>download(new Blob([r.buf], {type:r.audio.mime || 'application/octet-stream'}), r.audio.name || 'recording.wav')},
+        {label:'Download notes for recovery', fn:()=>download(new Blob([JSON.stringify({format:'song-catcher-recovery-notes',idea:r.idea},null,2)],{type:'application/json'}), safeName(r.idea.title) + ' - recovery notes.json')}
+      ] : undefined);
+      return null;
+    }
+  }
   const listOf = (parts) => parts.flatMap((x, i) => (i ? [',', x] : [x]));
   // A whole Song Catcher file from its parts: head fields, then the lists, then tail fields.
   function catcherFile(head, lib, tail) {
+    for (const list of [lib.songs, lib.setlists, lib.settings]) for (const record of list || []) window.SongLib.boundedRecord(record);
+    if ([lib.items,lib.songs,lib.setlists,lib.files,lib.settings].reduce((n,list)=>n+(list || []).length,0)>window.SongLib.LIMITS.elements) throw new Error('This library has too many records for one backup. Export smaller song copies. Nothing was downloaded.');
     const fields = (o) => Object.entries(o).filter(([, v]) => v !== undefined).map(([k, v]) => ',' + JSON.stringify(k) + ':' + JSON.stringify(v)).join('');
     const out = ['{"format":"song-catcher"' + fields(head) + ',"items":[', ...listOf(lib.items), ']'];
     if (lib.songs) out.push(',"songs":' + JSON.stringify(lib.songs) + ',"setlists":' + JSON.stringify(lib.setlists) + ',"files":[', ...listOf(lib.files), '],"settings":' + JSON.stringify(lib.settings));
     out.push(fields(tail || {}) + '}');
-    return new Blob(out, { type: 'application/json' });
+    const blob = new Blob(out, { type: 'application/json' });
+    if (blob.size > window.SongLib.LIMITS.fileBytes) throw new Error('This library exceeds the 1 GB backup limit. Export smaller song copies. Nothing was downloaded.');
+    return blob;
   }
   const damagedText = 'The recording stored on this device no longer matches the check value it was saved with, so it may be damaged. The copy holds the recording exactly as it is stored now. If you have an earlier Song Catcher copy or backup of this idea, keep it: “Restore a backup or copy” can put the original recording back.';
   async function updateIdeaFields(id, fields) {
@@ -623,7 +746,8 @@
     Object.assign(target, fields);
     await store.put('ideas', target);
   }
-  async function exportCopy() {
+  async function exportCopy() { return protectedExport(exportCopyInner); }
+  async function exportCopyInner() {
     await saveNow();
     const p = await packIdea(cur.idea);
     if (!p.audio) { notice('The original recording for this idea is missing from this device, so a complete copy cannot be made.', true); return; }
@@ -682,7 +806,8 @@
      attachment exactly as it was added, the settings, and any rescued recording held in this page.
      Unfinished recordings (stopped by a crash) are not ideas yet: Song Catcher offers to recover
      them first, and any still left are named in the file and in the message as not included. */
-  async function exportBackup() {
+  async function exportBackup() { return protectedExport(exportBackupInner); }
+  async function exportBackupInner() {
     // A recording that is being made, or whose full copy is held in the red rescue panel (and goes
     // into this backup from there), is not an unfinished recording waiting to be recovered.
     const pending = async () => (await store.all('sessions')).filter((s) => !(recBusy() && s.id === Rec.session) && !rescues.some((r) => r.session === s.id));
@@ -714,7 +839,8 @@
   /* One song with its own recordings and attachments, to keep or to move to another device, or
      (with omitPrivate) to give to someone else without the song's private notes. A copy without
      private notes is not a full copy, so it never counts as the song's safekeeping copy. */
-  async function exportSongCopy(songId, opts) {
+  async function exportSongCopy(songId, opts) { return protectedExport(()=>exportSongCopyInner(songId,opts)); }
+  async function exportSongCopyInner(songId, opts) {
     const omit = !!(opts && opts.omitPrivate);
     const lib = await packLibrary([songId]);
     const song = lib.songs[0];
@@ -736,14 +862,16 @@
      checked here and read again from the file when they are written (and checked again then). */
   const sliceText = (file, a, b) => file.slice(a, b).text();
   async function readCatcherFile(file) {
+    if(file.size>window.SongLib.LIMITS.fileBytes) return {error:'This backup is over the 1 GB safety limit. Use smaller song copies. Nothing was changed.'};
     let data;
-    const lists = {};
+    const lists = Object.create(null);
     try {
       const lay = new window.SongLib.JsonLayout(), step = 4 << 20;
       for (let a = 0; a < file.size; a += step) lay.feed(new Uint8Array(await file.slice(a, Math.min(file.size, a + step)).arrayBuffer()));
       const head = [];
       for (const m of lay.end()) {
         const key = JSON.parse(await sliceText(file, m.kStart, m.kEnd));
+        if (['__proto__','constructor','prototype'].includes(key) || Object.hasOwn(lists,key) || head.some(h=>h.startsWith(JSON.stringify(key)+':'))) throw new Error('Duplicate or unsafe backup field');
         if (m.array) lists[key] = m.elements;
         head.push(JSON.stringify(key) + ':' + (m.array ? '[]' : await sliceText(file, m.start, m.end)));
       }
@@ -767,10 +895,10 @@
   }
   // Reads one recording or attachment again from the file when it is about to be written, and
   // checks it again (the file must not have changed in the meantime).
-  function loader(file, r, crc, size, pick) {
+  function loader(file, r, crc, size, pick, sha) {
     return async () => {
       const buf = unb64(pick(JSON.parse(await sliceText(file, r[0], r[1]))));
-      if (buf.byteLength !== size || SC.crc32(new Uint8Array(buf)) !== crc) throw new Error('the file read differently the second time; it may have been changed or moved');
+      if (buf.byteLength !== size || SC.crc32(new Uint8Array(buf)) !== crc || (sha && SC.sha256(new Uint8Array(buf))!==sha)) throw new Error('the file read differently the second time; it may have been changed or moved');
       return buf;
     };
   }
@@ -778,6 +906,7 @@
   function checkSongItem(s, i) {
     const label = (s && typeof s.title === 'string' && s.title) || `Song ${i + 1}`;
     const bad = (why) => ({ ok: false, title: label, why });
+    try { window.SongLib.boundedRecord(s); } catch(e) { return bad(e.message); }
     if (!s || typeof s !== 'object' || typeof s.id !== 'string' || !s.id) return bad('its identity is missing');
     if (typeof s.title !== 'string') return bad('its title is missing');
     for (const k of ['altTitles', 'songwriters', 'tags', 'versions', 'arrangements', 'recordingIds', 'attachmentIds', 'performAttachmentIds', 'history']) if (s[k] != null && !Array.isArray(s[k])) return bad('its details are damaged');
@@ -790,8 +919,10 @@
   function checkSetlistItem(l, i) {
     const label = (l && typeof l.name === 'string' && l.name) || `Setlist ${i + 1}`;
     const bad = (why) => ({ ok: false, title: label, why });
+    try { window.SongLib.boundedRecord(l); } catch(e) { return bad(e.message); }
     if (!l || typeof l !== 'object' || typeof l.id !== 'string' || !l.id) return bad('its identity is missing');
     if (!Array.isArray(l.items) || l.items.some((x) => !x || typeof x.id !== 'string' || typeof x.songId !== 'string')) return bad('its list of songs is damaged');
+    if (!window.SongLib.validSnapshot(l.snapshot)) return bad('its prepared performance copy is damaged');
     const setlist = JSON.parse(JSON.stringify(l));
     return { ok: true, title: label, setlist, key: window.SongLib.setlistKey(setlist) };
   }
@@ -799,18 +930,20 @@
     const label = (f && f.meta && typeof f.meta.name === 'string' && f.meta.name) || `Attachment ${i + 1}`;
     const bad = (why) => ({ ok: false, title: label, why });
     if (!f || !f.meta || typeof f.meta.id !== 'string' || typeof f.data !== 'string') return bad('it is incomplete in the file');
+    try { window.SongLib.boundedRecord(f.meta); } catch(e) { return bad(e.message); }
     let buf; try { buf = unb64(f.data); } catch (e) { return bad('it is damaged in the file'); }
     const crc = SC.crc32(new Uint8Array(buf));
     if (f.crc != null && (f.crc >>> 0) !== crc) return bad('it is damaged in the file (its check value does not match)');
     if (f.meta.crc != null && (f.meta.crc >>> 0) !== crc) return bad('its bytes no longer match the original attachment check value');
     if (f.meta.size != null && f.meta.size !== buf.byteLength) return bad('it is incomplete in the file');
-    return { ok: true, title: label, id: f.meta.id, meta: f.meta, crc, size: buf.byteLength, load: loader(file, r, crc, buf.byteLength, (x) => x.data) };
+    return { ok: true, title: label, id: f.meta.id, meta: f.meta, crc, size: buf.byteLength, load: loader(file, r, crc, buf.byteLength, (x) => x.data, SC.sha256(new Uint8Array(buf))) };
   }
   function checkItem(it, i, file, r) {
     const label = (it && it.idea && typeof it.idea.title === 'string' && it.idea.title) || `Item ${i + 1}`;
     const bad = (why) => ({ ok: false, title: label, why });
     if (!it || typeof it !== 'object' || !it.idea || typeof it.idea !== 'object') return bad('its details are missing');
     const inc = it.idea;
+    try { window.SongLib.boundedIdea(inc); } catch(e) { return bad(e.message); }
     if (typeof inc.id !== 'string' || !inc.id) return bad('its identity is missing');
     if (typeof inc.title !== 'string') return bad('its title is missing');
     if (!Array.isArray(inc.notes)) return bad('its notes are missing');
@@ -822,6 +955,10 @@
     if (inc.octaveMode == null) inc.octaveMode = 'auto';
     if (!OCTAVE_MODES.includes(String(inc.octaveMode))) return bad('its guitar octave setting is damaged');
     inc.octaveMode = String(inc.octaveMode);
+    if (inc.beat != null && !validBeat(inc.beat)) return bad('its recording beat is damaged');
+    if (inc.fingering != null && !(typeof inc.fingering === 'string' && SC.FINGERINGS.includes(inc.fingering))) return bad('its fingering preference is damaged');
+    if (inc.guitar != null && (typeof inc.guitar !== 'object' || (inc.guitar.tuning != null && !isTuning(inc.guitar.tuning)) ||
+      (inc.guitar.capo != null && !(Number.isInteger(inc.guitar.capo) && inc.guitar.capo >= 0 && inc.guitar.capo <= 11)))) return bad('its guitar tuning or capo setting is damaged');
     SC.ensureSpans(inc.notes); // copies made by version 0.1.0 have no spans; give them the same ones a migrated library gets
     if (inc.cleared != null && (!Array.isArray(inc.cleared) || inc.cleared.some((c) => !Array.isArray(c) || c.length !== 2 || !Number.isFinite(c[0]) || !Number.isFinite(c[1])))) return bad('its record of deleted notes is damaged');
     if (!it.audio || typeof it.audio !== 'object' || typeof it.audio.data !== 'string' || !it.audio.data) return bad('its original recording is missing from the file');
@@ -830,11 +967,14 @@
     if (buf.byteLength < 16) return bad('its original recording is empty');
     if ((it.audio.size != null && it.audio.size !== buf.byteLength) || (inc.audioSize && inc.audioSize !== buf.byteLength)) return bad('its original recording is incomplete');
     const crc = SC.crc32(new Uint8Array(buf));
+    const sha = SC.sha256(new Uint8Array(buf));
+    if(inc.audioSha256 && inc.audioSha256!==sha) return bad('its recording no longer matches its saved fingerprint');
+    inc.audioSha256=sha;
     if (it.audio.crc != null && (it.audio.crc >>> 0) !== crc) return bad('its original recording is damaged (its check value does not match)');
     if (inc.audioCrc != null && (inc.audioCrc >>> 0) !== crc) return bad('its bytes no longer match the original recording check value');
     return {
-      ok: true, title: label, inc, crc, key: contentKey(inc, crc),
-      audio: { size: buf.byteLength, load: loader(file, r, crc, buf.byteLength, (x) => x.audio.data), mime: typeof it.audio.mime === 'string' ? it.audio.mime : '', name: typeof it.audio.name === 'string' && it.audio.name ? it.audio.name : safeName(label) + '.wav' },
+      ok: true, title: label, inc, crc, sha, key: contentKey(inc, crc, sha),
+      audio: { size: buf.byteLength, load: loader(file, r, crc, buf.byteLength, (x) => x.audio.data, sha), mime: typeof it.audio.mime === 'string' ? it.audio.mime : '', name: typeof it.audio.name === 'string' && it.audio.name ? it.audio.name : safeName(label) + '.wav' },
     };
   }
   const quoteList = (arr) => arr.map((t) => '“' + t + '”').join(', ');
@@ -849,11 +989,12 @@
       if (!it.ok) { damaged.push(`“${it.title}” (${it.why})`); continue; }
       const lib = await store.get('ideas', it.inc.id);
       if (!lib) { absent.push(it.title); continue; }
-      if (contentKey(lib) !== it.key) { differ.push(it.title); continue; }
+      if(lib.audioSha256 && contentKey(lib)!==it.key) {differ.push(it.title);continue;}
       // Same idea on paper: now confirm the recording really stored here is the same one.
-      const here = await storedAudio(lib.id, it.crc, it.audio.size);
+      const here = await storedAudio(lib.id, it.crc, it.audio.size, it.sha);
       if (here.state !== 'ok') { localBad.push(it.title); continue; }
-      await updateIdeaFields(lib.id, { verifiedAt: Date.now(), verifiedKey: it.key });
+      if (contentKey(lib, it.crc, here.sha) !== it.key) { differ.push(it.title); continue; }
+      await updateIdeaFields(lib.id, { audioSha256:here.sha, verifiedAt: Date.now(), verifiedKey: it.key });
       match.push(it.title);
     }
     const parts = [`Checked “${file.name}”.`];
@@ -876,7 +1017,7 @@
   };
   // A song record alone is not a complete copy. Check every linked recording and stage/chart
   // attachment in both the file and local storage, one at a time to bound memory use.
-  async function linkedCopyProblems(song, r, ideaMap = {}, fileMap = {}, restoring = false) {
+  async function linkedCopyProblems(song, r, ideaMap = Object.create(null), fileMap = Object.create(null), restoring = false) {
     const issues = [];
     const ideas = new Map(r.items.filter((x) => x.ok).map((x) => [x.inc.id, x]));
     const files = new Map(r.files.filter((x) => x.ok).map((x) => [x.id, x]));
@@ -945,7 +1086,7 @@
     if (r.error) { notice(r.error, true); return; }
     const added = [], copies = [], same = [], repaired = [], failed = [];
     let lastId = null;
-    const idMap = {}; // what each idea in the file became here, so songs keep their links
+    const idMap = Object.create(null); // what each idea in the file became here, so songs keep their links
     for (const it of r.items) {
       if (!it.ok) { failed.push(`“${it.title}” (${it.why})`); continue; }
       let writtenId = null;
@@ -953,8 +1094,8 @@
         const existing = await store.get('ideas', it.inc.id);
         if (existing) {
           // Never trust the idea's details alone: look at the recording actually stored here.
-          const here = await storedAudio(existing.id, it.crc, it.audio.size);
-          const sameRecording = (existing.audioCrc >>> 0) === it.crc || existing.audioCrc == null;
+          const here = await storedAudio(existing.id, it.crc, it.audio.size, it.sha);
+          const sameRecording = existing.audioSha256 ? existing.audioSha256===it.sha : here.state==='missing';
           if (here.state !== 'ok' && sameRecording) {
             // This idea's own recording is missing or damaged on this device: put it back from the file.
             try { await writeAudioChecked(existing.id, Object.assign({}, it.audio, { buf: await it.audio.load() }), it.crc); } catch (e) {
@@ -962,7 +1103,7 @@
               continue;
             }
             // (Restore is only offered on the home screen, so no editor has this idea open.)
-            const fields = { audioCrc: it.crc, audioSize: it.audio.size, audioName: existing.audioName || it.audio.name, analysisError: '' };
+            const fields = { audioCrc: it.crc, audioSha256:it.sha, audioSize: it.audio.size, audioName: existing.audioName || it.audio.name, analysisError: '' };
             await updateIdeaFields(existing.id, fields); // notes and corrections are left exactly as they are
             repaired.push(it.title); lastId = existing.id;
             if (contentKey(Object.assign({}, existing, fields)) === it.key) {
@@ -971,8 +1112,8 @@
               continue; // details were already identical; only the recording needed repair
             }
             // details differ: fall through and also add the file's version as a separate copy
-          } else if (here.state === 'ok' && contentKey(existing) === it.key) {
-            await updateIdeaFields(existing.id, { verifiedAt: Date.now(), verifiedKey: it.key });
+          } else if (here.state === 'ok' && contentKey(existing,it.crc,here.sha) === it.key) {
+            await updateIdeaFields(existing.id, { audioSha256:here.sha, verifiedAt: Date.now(), verifiedKey: it.key });
             idMap[it.inc.id] = existing.id;
             same.push(it.title); lastId = existing.id; continue;
           }
@@ -982,7 +1123,7 @@
           let prior = null;
           for (const x of await store.all('ideas')) {
             if (x.title !== it.inc.title + ' (restored copy)' || contentKey(Object.assign({}, x, { title: it.inc.title })) !== it.key) continue;
-            if ((await storedAudio(x.id, it.crc, it.audio.size)).state === 'ok') { prior = x; break; }
+            if ((await storedAudio(x.id, it.crc, it.audio.size,it.sha)).state === 'ok') { prior = x; break; }
           }
           if (prior) { idMap[it.inc.id] = prior.id; same.push(prior.title); lastId = prior.id; continue; }
         }
@@ -1005,7 +1146,7 @@
         });
         // Count it only after reading it back and confirming the recording is intact.
         const back = await store.get('audio', idea.id), backIdea = await store.get('ideas', idea.id);
-        if (!back || !backIdea || back.buf.byteLength !== it.audio.size || SC.crc32(new Uint8Array(back.buf)) !== it.crc) throw new Error('the saved recording did not match when read back');
+        if (!back || !backIdea || back.buf.byteLength !== it.audio.size || SC.sha256(new Uint8Array(back.buf)) !== it.sha) throw new Error('the saved recording did not match when read back');
         (isCopy ? copies : added).push(it.title); lastId = idea.id; idMap[it.inc.id] = idea.id;
       } catch (e) {
         if (writtenId) { try { await txn(['ideas', 'audio'], (t) => { t.objectStore('ideas').delete(writtenId); t.objectStore('audio').delete(writtenId); }); } catch (x) {} }
@@ -1064,16 +1205,19 @@
   async function restoreLibraryParts(r, idMap) {
     const SL = window.SongLib;
     const res = { fAdded: 0, fSame: 0, fRepaired: 0, sAdded: [], sCopies: [], sSame: [], lAdded: [], lCopies: [], lSame: [], failed: [], incomplete: [] };
-    const fileMap = {}, songMap = {};
+    const fileMap = Object.create(null), songMap = Object.create(null);
     for (const f of r.files) {
       if (!f.ok) { res.failed.push(`attachment “${f.title}” (${f.why})`); continue; }
       try {
         const here = await store.get('files', f.id), buf = await f.load();
         if (here && sameBytes(here.buf, buf)) { fileMap[f.id] = f.id; res.fSame++; continue; }
-        // Attachments never change once added; a failed repair must put the previous copy back.
-        const value = Object.assign({}, f.meta, { id: f.id, buf, crc: f.crc, size: buf.byteLength });
-        await putAndCheck('files', value, f.id, (a, b) => a && a.id === b.id && a.name === b.name && a.mime === b.mime && a.size === b.size && a.crc === b.crc && sameBytes(a.buf, b.buf));
-        fileMap[f.id] = f.id; if (here) res.fRepaired++; else res.fAdded++;
+        // A conflicting identifier is not permission to replace an existing attachment.
+        const prior=here && (await store.all('files')).find(x=>x.restoredFrom===f.id && sameBytes(x.buf,buf));
+        if(prior){fileMap[f.id]=prior.id;res.fSame++;continue;}
+        const id=here ? SL.newId('file') : f.id;
+        const value = Object.assign({}, f.meta, { id, buf, crc: f.crc, size: buf.byteLength }, here ? {restoredFrom:f.id} : {});
+        await putAndCheck('files', value, id, (a, b) => a && a.id === b.id && a.name === b.name && a.mime === b.mime && a.size === b.size && a.crc === b.crc && sameBytes(a.buf, b.buf));
+        fileMap[f.id] = id; res.fAdded++;
       } catch (e) { res.failed.push(`attachment “${f.title}” (${e.message || errName(e)})`); }
     }
     const remap = (ids, m) => (ids || []).map((id) => m[id] || id);
@@ -1153,6 +1297,22 @@
     if (core.tabs[tab]) { await core.tabs[tab](arg); return true; }
     return false;
   }
+  // The shape of a melody, as a small picture: each note a bar at its time and pitch
+  function melodySketch(notes, dur) {
+    const w = 84, h = 30;
+    if (!notes || !notes.length) return `<svg class="sketch empty" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" aria-hidden="true"><line x1="4" y1="${h / 2}" x2="${w - 4}" y2="${h / 2}"/></svg>`;
+    const lo = Math.min.apply(null, notes.map((n) => n.midi)), hi = Math.max.apply(null, notes.map((n) => n.midi));
+    const t0 = notes[0].start, span = Math.max(0.5, (dur || notes[notes.length - 1].end) - t0), n = notes.length > 400 ? notes.filter((_, k) => k % Math.ceil(notes.length / 400) === 0) : notes;
+    let s = '';
+    for (const x of n) s += `<rect x="${(2 + (x.start - t0) / span * (w - 4)).toFixed(1)}" y="${(h - 5 - (x.midi - lo) / Math.max(1, hi - lo) * (h - 10)).toFixed(1)}" width="${Math.max(1.5, (x.end - x.start) / span * (w - 4)).toFixed(1)}" height="3" rx="1.5"/>`;
+    return `<svg class="sketch" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" aria-hidden="true">${s}</svg>`;
+  }
+  function filterIdeas() {
+    const q = $('#ideaSearch').value.trim().toLowerCase();
+    let shown = 0;
+    for (const li of document.querySelectorAll('#ideaList li')) { const hit = !q || li.textContent.toLowerCase().includes(q); li.hidden = !hit; if (hit) shown++; }
+    $('#ideaNone').hidden = !q || shown > 0;
+  }
   async function renderHome() {
     const ideas = (await store.all('ideas')).sort((a, b) => b.lastOpenedAt - a.lastOpenedAt);
     let withAudio = null;
@@ -1166,6 +1326,7 @@
     for (const i of ideas) {
       const li = document.createElement('li');
       const b = document.createElement('button'); b.className = 'open';
+      b.insertAdjacentHTML('beforeend', melodySketch(i.notes, i.duration)); // a small picture of the melody's shape
       const t = document.createElement('span'); t.className = 't'; t.textContent = i.title;
       const m = document.createElement('span'); m.className = 'm';
       m.textContent = `${fmtDate(i.createdAt)} · ${fmtClock(i.duration)} · ${i.notes.length} note${i.notes.length === 1 ? '' : 's'}`;
@@ -1177,6 +1338,13 @@
       b.append(t, m); b.onclick = () => openIdea(i.id);
       li.appendChild(b); list.appendChild(li);
     }
+    // the welcome guide: on a first visit with nothing captured yet, until "Got it" (or when asked for again)
+    let seen = null; try { seen = await store.get('settings', 'welcomeSeen'); } catch (e) {}
+    $('#welcome').hidden = !(core.showWelcome || (!ideas.length && !seen));
+    $('#ideasCard').hidden = !$('#welcome').hidden && !ideas.length; // the guide says it already
+    $('#ideaSearch').hidden = ideas.length <= 6; // a search box once the list is long
+    if ($('#ideaSearch').hidden) $('#ideaSearch').value = '';
+    filterIdeas();
     const r = $('#resume');
     if (ideas.length) {
       r.hidden = false; r.innerHTML = '';
@@ -1241,6 +1409,7 @@
     $('#sens').value = idea.sensitivity;
     $('#zoom').value = idea.view.zoom;
     $('#spacing').value = idea.spacing;
+    $('#gFinger').value = SC.FINGERINGS.includes(idea.fingering) ? idea.fingering : 'easy';
     $('#createdAt').textContent = fmtDate(idea.createdAt);
     $('#progress').hidden = true;
     show('edit');
@@ -1257,11 +1426,13 @@
   async function decodeAudio(id) {
     const au = await store.get('audio', id);
     if (!au) throw new Error('missing');
+    if(au.buf.byteLength>window.SongLib.LIMITS.binaryBytes) throw new Error('audio-limit');
     const c = ctx();
     const ab = await new Promise((res, rej) => {
       const p = c.decodeAudioData(au.buf.slice(0), res, rej);
       if (p && p.then) p.then(res, rej);
     });
+    if(ab.duration>1800 || ab.numberOfChannels>2 || ab.sampleRate>96000 || ab.length*ab.numberOfChannels>60000000) throw new Error('audio-limit');
     const ch = []; for (let i = 0; i < ab.numberOfChannels; i++) ch.push(ab.getChannelData(i));
     return { mono: SC.mixToMono(ch), sr: ab.sampleRate, duration: ab.duration };
   }
@@ -1276,7 +1447,7 @@
     try {
       const a = await decodeAudio(idea.id);
       if (!current()) return;
-      const r = await SC.analyze(a.mono, a.sr, { sensitivity: +idea.sensitivity }, (p) => { if (current()) $('#pfill').style.width = Math.round(p * 100) + '%'; });
+      const r = await SC.analyze(a.mono, a.sr, { sensitivity: +idea.sensitivity, shouldCancel:()=>!current() }, (p) => { if (current()) $('#pfill').style.width = Math.round(p * 100) + '%'; });
       if (!current()) return; // navigation or a newer detection owns the screen now
       if (mode === 'keep' || mode === 'fresh') pushUndo();
       if (mode === 'keep') idea.notes = SC.mergeKeepingEdits(r.notes, idea.notes, idea.cleared);
@@ -1286,7 +1457,8 @@
       cur.sel = null;
     } catch (e) {
       if (!current()) return;
-      idea.analysisError = e && e.message === 'missing' ? 'missing' : 'decode';
+      idea.analysisError = e && e.message === 'missing' ? 'missing' : e && /limit|supported analysis/.test(e.message) ? 'limit' : 'decode';
+      if(idea.analysisError==='limit') notice('This recording is too large for note analysis on this device. The original and saved notes are kept. Use a shorter recording (under 64 MB and 30 minutes).',true);
       if (!idea.notes.length) idea.analyzedAt = 0; // notes already found are kept and still count as analysed
     }
     pr.hidden = true;
@@ -1333,15 +1505,40 @@
   }
 
   /* ================= derived guitar data ================= */
+  // The guitar this idea's tab is for: a tuning from the song library's list and a capo (since v0.7.0)
+  function guitar(idea) {
+    const gi = (idea || cur.idea).guitar || {}, id = isTuning(gi.tuning) ? gi.tuning : 'standard', t = window.SongLib.TUNINGS[id];
+    return Object.assign(SC.guitarSetup(t.strings, gi.capo), { id, label: id === 'standard' ? 'Standard tuning (E A D G B E)' : t.label, flats: id === 'halfDown' });
+  }
+  const isPlain = (g) => g.id === 'standard' && !g.capo;
+  function validBeat(b) { return !!b && typeof b === 'object' && Number.isInteger(b.bpm) && b.bpm >= 30 && b.bpm <= 260 && [2, 3, 4, 6].includes(b.beats); }
+  function isTuning(x) { return typeof x === 'string' && Object.prototype.hasOwnProperty.call(window.SongLib.TUNINGS, x); }
   function octaveShift() {
-    const ms = cur.idea.notes.map((n) => n.midi);
-    const auto = SC.chooseOctaveShift(ms);
+    const ms = cur.idea.notes.map((n) => n.midi), g = guitar();
+    const auto = SC.chooseOctaveShift(ms, g.tuning, g.maxFret, g.comfort);
     return cur.idea.octaveMode === 'auto' ? auto : +cur.idea.octaveMode;
   }
   function tabData() {
-    const k = octaveShift();
+    const k = octaveShift(), g = guitar();
     const notes = cur.idea.notes;
-    return { k, frets: SC.fingerTab(notes.map((n) => n.midi + 12 * k)) };
+    return { k, g, frets: SC.fingerTab(notes.map((n) => n.midi + 12 * k), g.tuning, g.maxFret, g.comfort, cur.idea.fingering) };
+  }
+  const octLabel = (v) => v === 0 ? 'as sung' : `${Math.abs(v)} octave${Math.abs(v) > 1 ? 's' : ''} ${v > 0 ? 'higher' : 'lower'}`;
+  // "low E", "A", ... "high E" in standard tuning; the names follow the tuning
+  const stringName = (g, s) => { const n = SC.stringLabels(g.open, g.flats)[s].replace(/^./, (c) => c.toUpperCase()); return s === 0 ? 'low ' + n : s === g.open.length - 1 ? 'high ' + n : n; };
+  const octChoice = (v) => '“' + octLabel(v).replace(/^./, (c) => c.toUpperCase()) + '”';
+  const noteNames = (ms, idx) => { const u = [...new Set(idx.map((i) => SC.midiName(ms[i])))]; return u.slice(0, 5).join(', ') + (u.length > 5 ? ', …' : ''); };
+  const spanWords = (st) => (st >= 12 ? plural(Math.floor(st / 12), 'octave') : '') + (st >= 12 && st % 12 ? ' and ' : '') + (st % 12 ? plural(st % 12, 'semitone') : '');
+  /* Why no one "Guitar plays" setting places every note: the melody's lowest and highest notes and
+     which of them rules out which settings (SC.rangeConflict). Every note is kept either way. */
+  function conflictWords(ms) {
+    const g = guitar(), c = SC.rangeConflict(ms, g.tuning, g.maxFret), nm = SC.midiName;
+    let s = `No single Guitar plays setting fits this whole melody: it runs from ${nm(c.min)} to ${nm(c.max)}, the guitar reaches ${nm(c.lo)} to ${nm(c.hi)} (${SC.lowEnd(g, g.flats)} to ${SC.highEnd(g, g.flats)}), and one setting applies to every note. `;
+    if (c.highAllows < -2) s += `Even at ${octChoice(-2)}, ${nm(c.max)} would be ${nm(c.max - 24)}, above ${nm(c.hi)}.`;
+    else if (c.lowNeeds > 2) s += `Even at ${octChoice(2)}, ${nm(c.min)} would be ${nm(c.min + 24)}, below ${nm(c.lo)}.`;
+    else if (c.tooWide) s += `The melody spans ${spanWords(c.max - c.min)}, more than the ${spanWords(c.hi - c.lo)} the guitar has.`;
+    else s += `At ${octChoice(c.highAllows)}, the highest setting that places ${nm(c.max)}, ${nm(c.min)} would be ${nm(c.min + 12 * c.highAllows)}, below ${nm(c.lo)}; at ${octChoice(c.lowNeeds)}, the lowest setting that places ${nm(c.min)}, ${nm(c.max)} would be ${nm(c.max + 12 * c.lowNeeds)}, above ${nm(c.hi)}.`;
+    return s;
   }
 
   /* ================= rendering ================= */
@@ -1366,7 +1563,7 @@
   function renderAll() {
     renderMsg();
     range = pitchRange();
-    drawRoll(); drawRuler(); renderNoteBar(); renderTab(); renderAnaInfo(); updateTimeRead();
+    drawRoll(); drawRuler(); renderNoteBar(); renderChords(); renderTab(); renderAnaInfo(); updateTimeRead();
   }
   function renderMsg() {
     const m = $('#analysisMsg');
@@ -1416,8 +1613,23 @@
       if (sharp.includes(((m % 12) + 12) % 12)) { g.fillStyle = css('--roll-sharp'); g.fillRect(x0, y, vw, ROW); }
       if (m % 12 === 0) { g.fillStyle = css('--roll-grid'); g.fillRect(x0, y + ROW - 1, vw, 1); }
     }
-    g.fillStyle = css('--roll-grid');
-    for (let s = Math.floor(x0 / zoom()); s * zoom() <= x1; s++) g.fillRect(s * zoom(), 0, 1, h);
+    // bars and chords from "Chords that could go with it" (its tempo, bar length and chords), as a guide
+    // for reading the rhythm; without them, a line every second
+    const bars = $('#showBars').checked && cur.idea.notes.length >= 4 ? chordResult() : null;
+    if (bars && bars.bpm && bars.segments.length) {
+      const beat = 60 / bars.bpm, first = bars.segments[0].start, perBar = chordOpts.per === 'half' ? 2 : 1;
+      g.fillStyle = css('--roll-grid');
+      for (let t = first + Math.max(0, Math.floor((x0 / zoom() - first) / beat)) * beat; t * zoom() <= x1; t += beat) g.fillRect(t * zoom(), 0, 1, h);
+      bars.segments.forEach((sg, i) => {
+        const x = sg.start * zoom();
+        if (x < x0 - 2 || x > x1 + 2) return;
+        g.fillStyle = css('--accent'); g.globalAlpha = i % perBar === 0 ? 0.45 : 0.22;
+        g.fillRect(x - (i % perBar === 0 ? 1 : 0.5), 0, i % perBar === 0 ? 2 : 1, h); g.globalAlpha = 1;
+      });
+    } else {
+      g.fillStyle = css('--roll-grid');
+      for (let s = Math.floor(x0 / zoom()); s * zoom() <= x1; s++) g.fillRect(s * zoom(), 0, 1, h);
+    }
     if (cur.region) {
       g.fillStyle = 'rgba(46,94,78,0.13)';
       g.fillRect(cur.region.a * zoom(), 0, (cur.region.b - cur.region.a) * zoom(), h);
@@ -1444,10 +1656,27 @@
       if (x + nw < x0 - 4 || x > x1 + 4) continue;
       g.globalAlpha = n.edited ? 0.95 : (n.conf < 0.6 ? 0.55 : 0.85);
       g.fillStyle = n.edited ? chk : acc;
+      const playing = play.on && play.noteId === n.id;
+      g.shadowColor = playing ? css('--rec') : 'rgba(0,0,0,.18)'; g.shadowBlur = playing ? 12 : 3; g.shadowOffsetY = playing ? 0 : 1;
       roundRect(g, x, y, nw, ROW - 2, 4); g.fill();
+      g.shadowColor = 'transparent'; g.shadowBlur = 0; g.shadowOffsetY = 0;
+      // a soft highlight along the top of each note
+      const sheen = g.createLinearGradient(0, y, 0, y + ROW - 2); sheen.addColorStop(0, 'rgba(255,255,255,.32)'); sheen.addColorStop(0.6, 'rgba(255,255,255,0)');
+      g.fillStyle = sheen; roundRect(g, x, y, nw, ROW - 2, 4); g.fill();
       g.globalAlpha = 1;
       if (cur.sel === n.id) { g.strokeStyle = css('--ink'); g.lineWidth = 2.5; roundRect(g, x - 1, y - 1, nw + 2, ROW, 5); g.stroke(); }
       if (nw > 26) { g.fillStyle = '#fff'; g.font = '600 10px system-ui, sans-serif'; g.fillText(SC.midiName(n.midi), x + 4, y + ROW - 5); }
+    }
+    // the chord of each bar, in a small tag at the top
+    if (bars && bars.bpm) {
+      g.font = '700 11px system-ui, sans-serif';
+      bars.segments.forEach((sg, i) => {
+        const x = sg.start * zoom(), wTag = g.measureText(sg.chord).width + 10;
+        if (x + wTag < x0 || x > x1) return;
+        g.fillStyle = sg.picked ? chk : acc; g.globalAlpha = 0.9; roundRect(g, x + 3, 3, wTag, 16, 8); g.fill(); g.globalAlpha = 1;
+        g.fillStyle = '#fff'; g.fillText(sg.chord, x + 8, 15);
+        if (chordOpts.per !== 'half' || i % 2 === 0) { g.font = '9px system-ui, sans-serif'; g.fillStyle = css('--muted'); g.fillText(String(chordOpts.per === 'half' ? i / 2 + 1 : i + 1), x + 4, h - 4); g.font = '700 11px system-ui, sans-serif'; }
+      });
     }
     // labels at the left edge of the visible area
     g.font = '10px system-ui, sans-serif';
@@ -1460,7 +1689,12 @@
   function drawHeads(g, h) {
     const cx = (cur.idea.view.cursor || 0) * zoom();
     g.fillStyle = css('--ink'); g.globalAlpha = 0.5; g.fillRect(cx, 0, 1, h); g.globalAlpha = 1;
-    if (play.on) { g.fillStyle = css('--rec'); g.fillRect(play.t * zoom() - 1, 0, 2, h); }
+    if (play.on) {
+      const px = play.t * zoom();
+      g.fillStyle = css('--rec'); g.globalAlpha = 0.18; g.fillRect(px - 4, 0, 8, h); g.globalAlpha = 1; // a soft glow around the playhead
+      g.fillRect(px - 1, 0, 2, h);
+      g.beginPath(); g.moveTo(px - 6, 0); g.lineTo(px + 6, 0); g.lineTo(px, 8); g.closePath(); g.fill();
+    }
   }
   function roundRect(g, x, y, w, h, r) {
     r = Math.min(r, w / 2, h / 2);
@@ -1513,41 +1747,66 @@
   let tabKey = '', tabState = null;
   function renderTab() {
     const notes = cur.idea.notes;
-    const key = [cur.idea.id, cur.idea.octaveMode, cur.idea.spacing, cur.idea.spacing === 'even' ? '' : zoom(), css('--ink'), css('--accent'),
+    const g = guitar(), chordSegs = notes.length >= 4 ? chordResult().segments : [];
+    const key = [cur.idea.id, cur.idea.octaveMode, g.id, g.capo, chordSegs.map((x) => x.chord).join(' '), cur.idea.spacing, cur.idea.fingering || 'easy', cur.idea.spacing === 'even' ? '' : zoom(), css('--ink'), css('--accent'),
       notes.map((n) => n.id + ':' + n.start + ':' + n.end + ':' + n.midi).join(',')].join('|');
     if (key === tabKey && tabState && $('#tab').firstChild) { renderTabFocus(); return; }
     tabKey = key;
     const { k, frets } = tabData();
-    const auto = SC.chooseOctaveShift(notes.map((n) => n.midi));
+    const ms = notes.map((n) => n.midi), auto = SC.chooseOctaveShift(ms, g.tuning, g.maxFret, g.comfort), fit = SC.octaveOptions(ms, g.tuning, g.maxFret);
+    $('#gTuning').value = g.id; $('#gCapo').value = String(g.capo);
     const sel = $('#octave');
-    const lbl = (v) => v === 0 ? 'as sung' : `${Math.abs(v)} octave${Math.abs(v) > 1 ? 's' : ''} ${v > 0 ? 'higher' : 'lower'}`;
+    const lbl = octLabel;
     sel.innerHTML = '';
     const oa = document.createElement('option'); oa.value = 'auto'; oa.textContent = `Automatic (${lbl(auto)})`; sel.appendChild(oa);
-    for (const v of [0, 1, -1, 2, -2]) { const o = document.createElement('option'); o.value = String(v); o.textContent = lbl(v).replace(/^./, (c) => c.toUpperCase()); sel.appendChild(o); }
+    // Every choice is checked against the whole melody: one that would leave notes without a position
+    // (when another places them) is shown but cannot be chosen.
+    const why = [];
+    for (const v of [0, 1, -1, 2, -2]) {
+      const f = fit.options.find((x) => x.k === v), lost = notes.length - f.placed;
+      const o = document.createElement('option'); o.value = String(v);
+      o.textContent = lbl(v).replace(/^./, (c) => c.toUpperCase()) + (f.available ? '' : ` (${plural(lost, 'note')} would not fit)`);
+      o.disabled = !f.available;
+      sel.appendChild(o);
+      if (!f.available) why.push(`${octChoice(v)}: ${[f.below.length ? noteNames(ms, f.below) + ' would be below ' + SC.lowEnd(g, g.flats) : '', f.above.length ? noteNames(ms, f.above) + ` would be above the ${SC.MAX_FRET}th fret` : ''].filter(Boolean).join('; ')}`);
+    }
     sel.value = cur.idea.octaveMode;
+    const ow = $('#octaveWhy');
+    ow.textContent = (fit.all ? '' : conflictWords(ms) + ' ') + (why.length ? `Not available for this melody, because notes would have no guitar position: ${why.join('. ')}.` : '');
+    ow.hidden = !notes.length || !ow.textContent;
+    // A saved setting that leaves notes as ? when another setting would place them: offer the fix.
+    const curOpt = fit.options.find((x) => x.k === k);
+    $('#fitBox').hidden = !notes.length || curOpt.available;
+    if (!curOpt.available) {
+      const to = SC.fitShift(ms, k, g.tuning, g.maxFret, g.comfort), lost = notes.length - curOpt.placed;
+      $('#fitSay').textContent = `${octChoice(k)} leaves ${plural(lost, 'note')} (${noteNames(ms, curOpt.below.concat(curOpt.above))}) without a guitar position. ` +
+        (fit.all ? `${octChoice(to)} places every note.` : `${octChoice(to)} places ${fit.best} of ${notes.length}, the most any one setting can.`);
+    }
     const out = frets.filter((p) => !p).length;
-    let note = 'Standard tuning (E A D G B E), no capo. ';
+    let note = `${g.label}, ${g.capo ? `capo ${g.capo} (tab frets count from the capo)` : 'no capo'}. `;
     note += k === 0 ? 'The guitar plays the notes at the pitch you sang them. ' : `The guitar plays ${lbl(k)} than you sang, to fit the guitar’s range. `;
     if (out) {
       // Why a note shows as ?, which notes, and what the user could do: nothing is changed for them.
-      const tr = SC.tabRange(notes.map((n) => n.midi), k), many = tr.out.length > 1;
+      const tr = SC.tabRange(notes.map((n) => n.midi), k, g.tuning, g.maxFret), many = tr.out.length > 1;
       const names = [...new Set(tr.out.map((i) => SC.midiName(notes[i].midi)))];
-      note += `${tr.out.length} note${many ? 's' : ''} (${names.slice(0, 8).join(', ')}${names.length > 8 ? ', …' : ''}) ${many ? 'are' : 'is'} shown as ?: at this octave setting (${lbl(k)}) the tab reaches sung notes from ${SC.midiName(tr.low)} to ${SC.midiName(tr.high)}, from the open low E string to the 15th fret of the high E string. ${many ? 'These notes are' : 'This note is'} kept exactly as found: ${many ? 'they play' : 'it plays'}, ${many ? 'export' : 'exports'} to MIDI and ${many ? 'stay' : 'stays'} in the note grid. `;
-      note += tr.others.length
-        ? `Choosing “${lbl(tr.others[0]).replace(/^./, (c) => c.toUpperCase())}” under Guitar plays would place ${many ? 'them' : 'it'} (other notes may then fall out of range). `
-        : `No octave setting places ${many ? 'them all' : 'it'}: standard tuning within 15 frets cannot reach ${many ? 'them' : 'it'} even two octaves away. `;
+      note += `${tr.out.length} note${many ? 's' : ''} (${names.slice(0, 8).join(', ')}${names.length > 8 ? ', …' : ''}) ${many ? 'are' : 'is'} shown as ?, with the pitch the guitar would need underneath: at this octave setting (${lbl(k)}) the tab reaches sung notes from ${SC.midiName(tr.low)} to ${SC.midiName(tr.high)}, from ${SC.lowEnd(g, g.flats)} to ${SC.highEnd(g, g.flats)}. ${many ? 'These notes are' : 'This note is'} kept exactly as found: ${many ? 'they play' : 'it plays'}, ${many ? 'export' : 'exports'} to MIDI and ${many ? 'stay' : 'stays'} in the note grid. `;
+      note += !curOpt.available ? `“Fit melody to guitar” above chooses a setting that places ${fit.all ? 'every note' : 'as many as possible'}. `
+        : fit.all ? '' : `No one setting places every note (see above). `;
     }
-    note += 'Fingerings are suggestions that keep your hand moving as little as possible.';
+    const fretted = frets.filter((p) => p && p.f > 0).map((p) => p.f);
+    note += cur.idea.fingering === 'position' ? `Fingerings are suggestions that keep your hand in one position${fretted.length ? ` (frets ${Math.min(...fretted)}–${Math.max(...fretted)})` : ''} as far as the melody allows.`
+      : cur.idea.fingering === 'closed' ? 'Fingerings are suggestions with no open strings (an open string only for a note that has no other place).'
+      : 'Fingerings are suggestions that keep your hand moving as little as possible.';
     $('#tabNote').textContent = notes.length ? note : '';
     const svg = $('#tab');
     const even = cur.idea.spacing === 'even';
-    const colW = 34, left = 22, top = 30, gap = 16;
+    const colW = 34, left = 22, top = 40, gap = 16;
     const xs = notes.map((n, i) => even ? left + 14 + i * colW : left + 14 + n.start * zoom());
     const w = Math.max(320, (xs.length ? xs[xs.length - 1] : 0) + 40);
     const h = top + gap * 5 + 26;
     const ink = css('--ink'), muted = css('--muted'), card = css('--card'), accent = css('--accent'), line = css('--line');
     let s = '';
-    const labels = ['e', 'B', 'G', 'D', 'A', 'E'];
+    const labels = SC.stringLabels(g.open, g.flats).slice().reverse();
     for (let r = 0; r < 6; r++) {
       const y = top + r * gap;
       s += `<line x1="${left}" y1="${y}" x2="${w - 8}" y2="${y}" stroke="${muted}" stroke-width="1"/>`;
@@ -1558,23 +1817,40 @@
     s += `<rect id="tabHiPlay" x="0" y="4" width="26" height="${h - 8}" rx="5" fill="${accent}" opacity="0.18" visibility="hidden"/>`;
     notes.forEach((n, i) => {
       const x = xs[i], p = frets[i];
-      s += `<text x="${x}" y="17" font-size="10" text-anchor="middle" fill="${muted}">${SC.midiName(n.midi)}</text>`;
+      s += `<text x="${x}" y="28" font-size="10" text-anchor="middle" fill="${muted}">${SC.midiName(n.midi)}</text>`;
       if (p) {
         const y = top + (5 - p.s) * gap;
         s += `<rect x="${x - 9}" y="${y - 8}" width="18" height="16" fill="${card}"/>`;
         s += `<text x="${x}" y="${y + 4}" font-size="13" font-weight="700" text-anchor="middle" fill="${ink}" font-family="ui-monospace,monospace">${p.f}</text>`;
       } else {
+        // out of the guitar's reach at this setting: the column stays, with the pitch the guitar would need
+        const r = SC.noteReach(n.midi, k, g.tuning, g.maxFret);
+        s += `<g class="tab-out"><title>${SC.midiName(n.midi)} would be ${SC.midiName(r.target)} on the guitar: ${r.below ? 'below ' + SC.lowEnd(g, g.flats) : `above the ${SC.MAX_FRET}th fret`}</title>`;
         s += `<text x="${x}" y="${top + 4}" font-size="13" font-weight="700" text-anchor="middle" fill="${css('--rec')}">?</text>`;
+        s += `<text x="${x}" y="${top + gap * 5 + 20}" font-size="10" text-anchor="middle" fill="${css('--rec')}">${SC.midiName(r.target)}</text></g>`;
       }
       s += `<rect data-i="${i}" x="${x - 14}" y="0" width="28" height="${h}" fill="transparent" style="cursor:pointer"/>`;
     });
     s += `<line x1="${left}" y1="${top}" x2="${left}" y2="${top + gap * 5}" stroke="${line}" stroke-width="2"/>`;
+    // the chords suggested below (or chosen there), over the first note of their bar
+    for (const sg of chordSegs) {
+      const i = notes.findIndex((n) => n.start >= sg.start - 0.02 && n.start < sg.end);
+      if (i >= 0) s += `<text class="tab-chord" x="${xs[i] - 6}" y="12" font-size="12" font-weight="700" fill="${accent}">${sg.chord}</text>`;
+    }
     svg.setAttribute('width', w); svg.setAttribute('height', h); svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
     svg.innerHTML = s;
     tabState = { xs, frets };
-    renderFret(frets);
+    renderFret(frets, k, g);
     $('#noteText').textContent = notes.length ? 'Notes: ' + notes.map((n) => SC.midiName(n.midi)).join(' ') : '';
     renderTabFocus();
+  }
+  // Scrolls a strip sideways so x is in view, only when what it should show has changed (so it never
+  // fights the user scrolling it by hand).
+  const shown = {};
+  function keepInView(sc, x, key) {
+    if (!sc || shown[sc.id || sc.className] === key) return;
+    shown[sc.id || sc.className] = key;
+    if (x < sc.scrollLeft + 24 || x > sc.scrollLeft + sc.clientWidth - 24) sc.scrollLeft = Math.max(0, x - sc.clientWidth / 2);
   }
   function renderTabFocus() {
     const notes = cur.idea.notes, { xs } = tabState;
@@ -1583,39 +1859,166 @@
       const i = id ? notes.findIndex((n) => n.id === id) : -1;
       if (i >= 0) { r.setAttribute('x', xs[i] - 13); r.setAttribute('visibility', 'visible'); } else r.setAttribute('visibility', 'hidden');
     }
+    const fi = notes.findIndex((n) => n.id === (play.noteId || cur.sel));
+    if (fi >= 0) keepInView($('#tabScroll'), xs[fi], tabKey + '|' + notes[fi].id);
     renderFretFocus();
   }
-  function renderFret(frets) {
+  /* The fretboard: SC.MAX_FRET frets (the same range the fingering and the out-of-reach checks use),
+     with room on the left and right for a note that would be below the open low E string or above
+     the last fret, so a chosen note never just vanishes. */
+  function renderFret(frets, k, g) {
     const svg = $('#fret');
-    const fw = 46, nut = 34, top = 18, gap = 16, frets_n = 15;
-    const w = nut + fw * frets_n + 10, h = top + gap * 5 + 26;
+    const fw = 42, nut = 58, top = 18, gap = 16, frets_n = SC.MAX_FRET, capo = g.capo;
+    const w = nut + fw * frets_n + 40, h = top + gap * 5 + 26;
     const muted = css('--muted'), ink = css('--ink'), accent = css('--accent'), line = css('--line'), checked = css('--checked');
-    const fx = (f) => (f === 0 ? nut - 14 : nut + (f - 0.5) * fw);
-    let s = `<rect x="${nut}" y="${top - 4}" width="${fw * frets_n}" height="${gap * 5 + 8}" fill="${css('--roll-sharp')}" rx="3"/>`;
-    for (let f = 0; f <= frets_n; f++) s += `<line x1="${nut + f * fw}" y1="${top - 4}" x2="${nut + f * fw}" y2="${top + gap * 5 + 4}" stroke="${f === 0 ? ink : line}" stroke-width="${f === 0 ? 4 : 1.5}"/>`;
-    for (const f of [3, 5, 7, 9, 12, 15]) s += `<text x="${nut + (f - 0.5) * fw}" y="${top + gap * 5 + 20}" font-size="10" text-anchor="middle" fill="${muted}">${f}</text>`;
-    for (let r = 0; r < 6; r++) s += `<line x1="${nut}" y1="${top + r * gap}" x2="${nut + fw * frets_n}" y2="${top + r * gap}" stroke="${muted}" stroke-width="${0.8 + (r * 0.25)}"/>`;
+    // f counts from the capo, as the tab does; the board shows where that is on the neck
+    const capoX = nut + capo * fw - 9;
+    const fx = (f) => (f === 0 ? (capo ? capoX : nut - 14) : nut + (f + capo - 0.5) * fw);
+    // a rosewood neck: bone nut, nickel frets, pearl dots (two at the 12th and 24th), silver strings, the low ones thicker
+    const top0 = top - 7, nh = gap * 5 + 14, neckW = fw * frets_n;
+    let s = '<defs><linearGradient id="fbWood" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#6e4631"/><stop offset=".55" stop-color="#583620"/><stop offset="1" stop-color="#47291a"/></linearGradient>' +
+      '<linearGradient id="fbCapo" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#2a2a2a"/><stop offset=".5" stop-color="#5a5a5a"/><stop offset="1" stop-color="#2a2a2a"/></linearGradient></defs>';
+    s += `<rect class="neck" x="${nut}" y="${top0}" width="${neckW}" height="${nh}" rx="4" fill="url(#fbWood)"/>`;
+    for (const f of [3, 5, 7, 9, 15, 17, 19, 21].filter((x) => x <= frets_n)) s += `<ellipse cx="${nut + (f - 0.5) * fw}" cy="${top + 2.5 * gap}" rx="4.5" ry="4.5" fill="#efe6d2" opacity="0.8"/>`;
+    for (const f of [12, 24].filter((x) => x <= frets_n)) for (const r of [1.5, 3.5]) s += `<ellipse cx="${nut + (f - 0.5) * fw}" cy="${top + r * gap}" rx="4.5" ry="4.5" fill="#efe6d2" opacity="0.8"/>`;
+    for (let f = 1; f <= frets_n; f++) {
+      const x = nut + f * fw;
+      s += `<line x1="${x + 1}" y1="${top0}" x2="${x + 1}" y2="${top0 + nh}" stroke="#2b1a10" stroke-width="1.2" opacity="0.6"/><line x1="${x}" y1="${top0}" x2="${x}" y2="${top0 + nh}" stroke="#d9d4ca" stroke-width="2"/>`;
+    }
+    s += `<rect x="${nut - 5}" y="${top0 - 1}" width="7" height="${nh + 2}" rx="2" fill="#f1ebdd" stroke="#b9ae97" stroke-width="0.8"/>`;
+    if (capo) s += `<rect x="${nut}" y="${top0}" width="${capo * fw - 4}" height="${nh}" fill="#000" opacity="0.38"/>`;
+    for (const f of [3, 5, 7, 9, 12, 15, 17, 19, 21, 24].filter((x) => x <= frets_n)) s += `<text x="${nut + (f - 0.5) * fw}" y="${top + gap * 5 + 20}" font-size="10" text-anchor="middle" fill="${muted}">${f}</text>`;
+    for (let r = 0; r < 6; r++) {
+      const y = top + r * gap, sw = 0.8 + r * 0.32; // the high E string at the top, the low E thickest at the bottom
+      s += `<line x1="${nut}" y1="${y + 1}" x2="${nut + neckW}" y2="${y + 1}" stroke="#1f120a" stroke-width="${sw}" opacity="0.45"/><line x1="${nut - 6}" y1="${y}" x2="${nut + neckW}" y2="${y}" stroke="${r >= 3 ? '#d9c9a3' : '#eceae4'}" stroke-width="${sw}"/>`;
+    }
+    if (capo) s += `<rect class="capo" x="${capoX - 6}" y="${top0 - 5}" width="12" height="${nh + 10}" rx="6" fill="url(#fbCapo)" stroke="#111" stroke-width="0.8"><title>Capo on fret ${capo}</title></rect>`;
     const used = new Set();
     frets.forEach((p) => { if (p) used.add(p.s + ':' + p.f); });
-    for (const k of used) { const [st, f] = k.split(':').map(Number); s += `<circle cx="${fx(f)}" cy="${top + (5 - st) * gap}" r="5" fill="${accent}" opacity="0.28"/>`; }
+    for (const k of used) {
+      const [st, f] = k.split(':').map(Number), cx = fx(f), cy = top + (5 - st) * gap;
+      s += cx < nut ? `<circle cx="${cx}" cy="${cy}" r="5" fill="none" stroke="${accent}" stroke-width="2"/>` : `<circle cx="${cx}" cy="${cy}" r="5.5" fill="#8fdcb8" stroke="#163328" stroke-width="1.2"/>`;
+    }
     s += '<g id="fretFocus"></g>';
     svg.setAttribute('width', w); svg.setAttribute('height', h); svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
     svg.innerHTML = s;
-    fretGeom = { fx, top, gap, checked, accent, frets };
+    fretGeom = { fx, top, gap, checked, accent, frets, k, g, below: 18, above: nut + fw * frets_n + 22, rec: css('--rec') };
+    $('#fretNote').textContent = `Fretboard in ${g.id === 'standard' ? 'standard tuning' : g.label}${capo ? `, capo on fret ${capo} (the tab counts frets from the capo)` : ''}, frets 0–${SC.MAX_FRET} (a full ${SC.MAX_FRET}-fret neck). ` + FRET_BOARD;
   }
   let fretGeom = null;
+  const FRET_BOARD = 'Most acoustic guitars have about 20 frets, and frets past the 14th are hard to reach without a cutaway; if a position is too high for your guitar, choose a lower setting under Guitar plays.';
   function renderFretFocus() {
     const g = $('#fretFocus'); if (!g || !fretGeom) return;
-    const { fx, top, gap, checked, accent, frets } = fretGeom;
+    const { fx, top, gap, checked, accent, frets, k, rec, g: gs } = fretGeom;
     const focusId = play.noteId || cur.sel;
     const idx = cur.idea.notes.findIndex((n) => n.id === focusId);
-    let s = '';
+    let s = '', words = '', x = null, key = '';
     if (idx >= 0 && frets[idx]) {
       const p = frets[idx], n = cur.idea.notes[idx];
-      s += `<circle cx="${fx(p.f)}" cy="${top + (5 - p.s) * gap}" r="9" fill="${n.edited ? checked : accent}"/>`;
-      s += `<text x="${fx(p.f)}" y="${top + (5 - p.s) * gap + 3.5}" font-size="9" font-weight="700" text-anchor="middle" fill="#fff">${SC.pitchClass(n.midi)}</text>`;
+      x = fx(p.f); key = n.id + ':' + p.s + ':' + p.f;
+      s += `<circle cx="${x}" cy="${top + (5 - p.s) * gap}" r="9.5" fill="${n.edited ? checked : accent}" stroke="#fff" stroke-width="1.6"/>`;
+      s += `<text x="${x}" y="${top + (5 - p.s) * gap + 3.5}" font-size="9" font-weight="700" text-anchor="middle" fill="#fff">${SC.pitchClass(n.midi)}</text>`;
+      const where = gs.capo ? (p.f ? `fret ${p.f} above the capo (fret ${p.f + gs.capo} on the neck)` : 'open, at the capo') : (p.f ? 'fret ' + p.f : 'open');
+      words = `${SC.midiName(n.midi)}${k ? ` (played as ${SC.midiName(n.midi + 12 * k)})` : ''}: ${stringName(gs, p.s)} string, ${where}.`;
+      // the other places the same note can be played, as dashed rings in the board's mint (the wood is dark in
+      // both themes); the tab's choice stays the filled dot
+      const alt = SC.positions(n.midi + 12 * k, gs.tuning, gs.maxFret).filter((q) => q.s !== p.s).sort((x, y) => Math.abs(x.f - p.f) - Math.abs(y.f - p.f) || y.s - x.s); // nearest first
+      for (const q of alt) s += `<circle class="alt" cx="${fx(q.f)}" cy="${top + (5 - q.s) * gap}" r="8" fill="#8fdcb8" fill-opacity="0.22" stroke="#8fdcb8" stroke-width="2" stroke-dasharray="3 2"><title>Also: ${stringName(gs, q.s)} string, ${q.f ? 'fret ' + q.f : 'open'}</title></circle>`;
+      if (alt.length) words += ` Also playable on the ${alt.map((q) => `${stringName(gs, q.s)} string, ${q.f ? 'fret ' + q.f : 'open'}`).join('; ')} (the dashed rings).`;
+    } else if (idx >= 0) {
+      // Out of reach at this setting: shown beside the board, at the end it falls off, with the reason.
+      const n = cur.idea.notes[idx], r = SC.noteReach(n.midi, k, gs.tuning, gs.maxFret);
+      x = r.below ? fretGeom.below : fretGeom.above; key = n.id + ':out:' + r.target;
+      const y = top + (r.below ? 5 : 0) * gap;
+      s += `<circle cx="${x}" cy="${y}" r="11" fill="none" stroke="${rec}" stroke-width="2" stroke-dasharray="3 2"/>`;
+      s += `<text x="${x}" y="${y + 3}" font-size="8" font-weight="700" text-anchor="middle" fill="${rec}">${SC.midiName(r.target)}</text>`;
+      words = `${SC.midiName(n.midi)} would be ${SC.midiName(r.target)} on the guitar at this setting (${octLabel(k)}): ${r.below ? `lower than ${SC.lowEnd(gs, gs.flats)} (${SC.midiName(r.low)}), the lowest note ${gs.capo ? 'with this capo' : gs.id === 'standard' ? 'in standard tuning' : 'in this tuning'}` : `higher than ${SC.highEnd(gs, gs.flats)} (${SC.midiName(r.high)})`}. The note itself is kept as it is. ` +
+        (r.settings.length ? `Choosing “${octLabel(r.settings[0]).replace(/^./, (c) => c.toUpperCase())}” under Guitar plays would place it.` : 'No octave setting places it.');
     }
     g.innerHTML = s;
+    const say = $('#fretSay');
+    say.textContent = words; say.hidden = !words; say.classList.toggle('warn', idx >= 0 && !frets[idx]);
+    if (x != null) keepInView($('#fret').parentNode, x, key);
+  }
+
+  /* ================= chords that could go with it ================= */
+  /* Suggestions only (SongLib.suggestChords), worked out again whenever the notes or the choices
+     change; chords the user taps to choose last while this idea is open. To keep them, they go into
+     a song's spare lines. */
+  const CHORD_KEYS = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B', 'Cm', 'C#m', 'Dm', 'Ebm', 'Em', 'Fm', 'F#m', 'Gm', 'G#m', 'Am', 'Bbm', 'Bm'];
+  let chordOpts = { id: null }, chordMemo = { sig: '', r: null };
+  // the choices start afresh for each idea; chords chosen by tapping are dropped when the notes change (the bars move)
+  function ensureChordOpts() {
+    if (chordOpts.id !== cur.idea.id) {
+      const b = validBeat(cur.idea.beat) ? cur.idea.beat : null; // recorded to a beat: its tempo and bar length, bars from its first beat
+      chordOpts = { id: cur.idea.id, key: 'auto', beats: b ? b.beats : 4, per: 'bar', bpm: b ? String(b.bpm) : '', style: 'simple', picks: {}, notesSig: '' };
+    }
+    const ns = cur.idea.notes.map((n) => n.start + ':' + n.end + ':' + n.midi).join(',');
+    if (chordOpts.notesSig !== ns) { chordOpts.notesSig = ns; chordOpts.picks = {}; }
+    return ns;
+  }
+  function chordResult() {
+    const ns = ensureChordOpts();
+    const o = chordOpts, sig = [cur.idea.id, o.key, o.beats, o.per, o.bpm, o.style, ns].join('|');
+    if (chordMemo.sig !== sig) chordMemo = { sig, r: window.SongLib.suggestChords(cur.idea.notes, { key: o.key === 'auto' ? '' : o.key, beatsPerBar: +o.beats, per: o.per, bpm: +o.bpm || 0, style: o.style, origin: sungBeat() ? 0 : null }) };
+    const r = chordMemo.r;
+    const segments = r.segments.map((sg, i) => {
+      const p = o.picks[i], c = p && r.chords.find((x) => x.name === p);
+      return c && p !== sg.chord ? Object.assign({}, sg, { chord: p, pcs: c.pcs, picked: true, suggested: sg.chord }) : sg;
+    });
+    return Object.assign({}, r, { segments });
+  }
+  // the beat this idea was recorded to, while the chord card still uses its tempo and bar length
+  function sungBeat() { const b = validBeat(cur.idea.beat) ? cur.idea.beat : null; return b && +chordOpts.bpm === b.bpm && +chordOpts.beats === b.beats ? b : null; }
+  function chordText(r) {
+    return window.SongLib.chordChartText(r.segments, chordOpts.per === 'half' ? 2 : 1);
+  }
+  function renderChords() {
+    ensureChordOpts();
+    const notes = cur.idea.notes, enough = notes.length >= 4, r = enough ? chordResult() : null;
+    const ks = $('#chKey'), autoLabel = r ? `Automatic (${r.autoKey}${r.keyCandidates.uncertain ? ', a guess' : ''})` : 'Automatic';
+    if (ks.dataset.auto !== autoLabel) {
+      ks.innerHTML = '';
+      ks.appendChild(Object.assign(document.createElement('option'), { value: 'auto', textContent: autoLabel }));
+      for (const k of CHORD_KEYS) ks.appendChild(Object.assign(document.createElement('option'), { value: k, textContent: k.endsWith('m') ? k.slice(0, -1) + ' minor' : k + ' major' }));
+      ks.dataset.auto = autoLabel;
+    }
+    ks.value = chordOpts.key || 'auto';
+    $('#chBeats').value = String(chordOpts.beats || 4); $('#chPer').value = chordOpts.per || 'bar'; $('#chStyle').value = chordOpts.style || 'simple';
+    if (document.activeElement !== $('#chBpm')) $('#chBpm').value = chordOpts.bpm || '';
+    $('#chBpm').placeholder = r && r.bpm ? String(r.bpm) : '';
+    for (const id of ['#chPlayNotes', '#chToSong', '#chCopy']) $(id).disabled = !enough;
+    $('#chPlayRec').disabled = !enough || !cur.audioEl;
+    const strip = $('#chStrip'); strip.innerHTML = '';
+    if (!enough) { $('#chInfo').textContent = 'Chord suggestions need at least four notes.'; return; }
+    const ends = SC.pitchClass(notes[notes.length - 1].midi);
+    $('#chInfo').textContent = `Key ${r.key.endsWith('m') ? r.key.slice(0, -1) + ' minor' : r.key + ' major'}` +
+      (r.keyUncertain ? ` (a guess: ${r.keyCandidates.reason || 'several keys fit'}${r.keyByEnding ? `; chosen because the melody ends on ${ends}` : ''})` : '') + '. ' +
+      (sungBeat() ? `${r.bpm} beats per minute, the beat you sang to, with bars of ${chordOpts.beats} counted from the start of the recording. ` : r.bpm ? `About ${r.bpm} beats per minute${r.bpmUncertain ? ` (a guess${r.tempoReason ? ': ' + r.tempoReason : ''})` : ''}, bars of ${chordOpts.beats} beats from the first note. ` : 'No steady beat found, so a chord every 2 seconds. ') +
+      'Tap a chord to try the next suggestion. These are suggestions, worked out again each time; to keep them, add them to the song.';
+    r.segments.forEach((sg, i) => {
+      const bar = chordOpts.per === 'half' ? `${Math.floor(i / 2) + 1}${i % 2 ? '½' : ''}` : String(i + 1);
+      const b = document.createElement('button');
+      b.className = 'chip' + (sg.picked ? ' picked' : ''); b.dataset.seg = String(i); b.setAttribute('role', 'listitem');
+      b.setAttribute('aria-label', `Bar ${bar}: ${sg.chord}${sg.picked ? ', chosen by you' : ''}`);
+      b.innerHTML = `<b>${sg.chord}</b><small>bar ${bar}${sg.fit != null && !sg.picked ? ' · ' + Math.round(sg.fit * 100) + '%' : ''}</small>`;
+      b.title = sg.picked ? `Chosen by you (suggested: ${sg.suggested})` : `Fits ${Math.round((sg.fit || 0) * 100)}% of the melody in this bar. Other choices: ${sg.alts.join(', ')}`;
+      b.onclick = () => {
+        const base = chordMemo.r.segments[i], list = [base.chord].concat(base.alts), now = list.indexOf(sg.chord), next = list[(now + 1) % list.length];
+        if (next === base.chord) delete chordOpts.picks[i]; else chordOpts.picks[i] = next;
+        renderChords(); renderTab(); drawRoll();
+      };
+      strip.appendChild(b);
+    });
+  }
+  function chordNow(t) {
+    for (const b of document.querySelectorAll('#chStrip .chip')) {
+      const sg = t != null && play.chords && play.chords[+b.dataset.seg];
+      b.classList.toggle('now', !!(sg && t >= sg.start && t < sg.end));
+    }
+  }
+  function chordChange(field) {
+    return (e) => { chordOpts[field] = field === 'bpm' ? (Math.round(+e.target.value) >= 30 && Math.round(+e.target.value) <= 260 ? String(Math.round(+e.target.value)) : '') : e.target.value; chordOpts.picks = {}; renderChords(); renderTab(); drawRoll(); };
   }
 
   /* ================= editing ================= */
@@ -1667,10 +2070,12 @@
       }
       case 'add': cur.addMode = !cur.addMode; cur.sel = null; drawRoll(); renderNoteBar(); break;
       case 'check': edit(() => ns.forEach((x) => (x.edited = true))); break;
-      case 'undo': if (cur.undo.length) { cur.redo.push(snap()); applySnap(cur.undo.pop()); cur.sel = null; changed(); renderAll(); } break;
-      case 'redo': if (cur.redo.length) { cur.undo.push(snap()); applySnap(cur.redo.pop()); cur.sel = null; changed(); renderAll(); } break;
+      case 'undo': if (cur.undo.length) { cur.redo.push(snap()); applySnap(cur.undo.pop()); keepSel(); changed(); renderAll(); } break;
+      case 'redo': if (cur.redo.length) { cur.undo.push(snap()); applySnap(cur.redo.pop()); keepSel(); changed(); renderAll(); } break;
     }
   }
+  // after undo or redo the chosen note stays chosen (and on the tab and fretboard) if it still exists
+  function keepSel() { if (!cur.idea.notes.some((x) => x.id === cur.sel)) cur.sel = null; }
   function addNoteAt(t, midi) {
     const ns = cur.idea.notes;
     if (ns.some((x) => x.start <= t && x.end > t)) { notice('A note is already playing there. Tap a spot where no note is, or shorten that note first.'); return; }
@@ -1839,10 +2244,26 @@
     o1.start(when); o2.start(when); o1.stop(end + 0.08); o2.stop(end + 0.08);
     return [o1, o2];
   }
+  // A soft strummed chord: the root low, the three chord notes above it
+  function chordVoice(c, pcs, when, dur) {
+    const end = when + Math.max(0.12, dur), bus = c.createGain(), lp = c.createBiquadFilter(), out = [];
+    lp.type = 'lowpass'; lp.frequency.value = 1500; bus.connect(lp); lp.connect(c.destination);
+    bus.gain.setValueAtTime(0, when); bus.gain.linearRampToValueAtTime(1, when + 0.03);
+    bus.gain.setValueAtTime(1, Math.max(when + 0.04, end - 0.1)); bus.gain.linearRampToValueAtTime(0, end + 0.03);
+    const tone = (midi, type, gain, at) => {
+      const o = c.createOscillator(), g = c.createGain(); o.type = type; o.frequency.value = 440 * Math.pow(2, (midi - 69) / 12);
+      g.gain.setValueAtTime(0, at); g.gain.linearRampToValueAtTime(gain, at + 0.015); g.gain.exponentialRampToValueAtTime(gain * 0.45, Math.max(at + 0.05, end));
+      o.connect(g); g.connect(bus); o.start(at); o.stop(end + 0.06); out.push(o);
+    };
+    tone(40 + ((pcs[0] - 4 + 12) % 12), 'sine', 0.1, when);
+    pcs.forEach((pc, i) => tone(52 + ((pc - 4 + 12) % 12), 'triangle', 0.045, when + 0.012 * (i + 1)));
+    return out;
+  }
   function blip(midi) { try { if (!Rec.active) audioSession('playback'); const c = ctx(); voiceNote(c, midi, c.currentTime + 0.01, 0.32, 0.2); } catch (e) {} }
 
-  async function startPlayback(mode) {
+  async function startPlayback(mode, opts) {
     if (!cur) return;
+    const chords = opts && opts.chords;
     stopPlayback();
     audioSession('playback');
     const c = ctx();
@@ -1856,7 +2277,7 @@
     const wantOrig = mode !== 'notes' && cur.audioEl;
     const wantNotes = mode !== 'orig';
     const gen = play.gen = (play.gen || 0) + 1; // a newer tap on Play makes this one stand down quietly
-    Object.assign(play, { on: true, mode, from, to, speed, t: from, oscs: [], startCtx: 0 });
+    Object.assign(play, { on: true, mode, from, to, speed, t: from, oscs: [], startCtx: 0, chords: chords || null });
     if (wantOrig) {
       const el = cur.audioEl;
       el.playbackRate = speed; el.volume = mode === 'both' ? 0.75 : 1;
@@ -1883,17 +2304,28 @@
         play.oscs.push(...voiceNote(c, n.midi, Math.max(c.currentTime, when), (e - s) / speed, mode === 'both' ? 0.16 : 0.22));
       }
     } else play.startCtx = c.currentTime;
+    if (chords) {
+      // the chords follow the same clock as the notes (or the recording)
+      const t0 = wantNotes ? play.startCtx : c.currentTime + 0.04 - (wantOrig ? cur.audioEl.currentTime - from : 0) / speed;
+      for (const sg of chords) {
+        if (sg.end <= from || sg.start >= to) continue;
+        const s = Math.max(sg.start, from), e = Math.min(sg.end, to), when = t0 + (s - from) / speed;
+        if (when + (e - s) / speed < c.currentTime) continue;
+        play.oscs.push(...chordVoice(c, sg.pcs, Math.max(c.currentTime, when), (e - s) / speed));
+      }
+    }
     const loopFn = () => {
       if (!play.on) return;
       play.t = wantOrig ? cur.audioEl.currentTime : play.from + (c.currentTime - play.startCtx) * play.speed;
       const n = cur.idea.notes.find((x) => play.t >= x.start && play.t < x.end);
       const nid = n ? n.id : null;
       if (nid !== play.noteId) { play.noteId = nid; renderTab(); }
+      if (play.chords) chordNow(play.t);
       drawRoll(); drawRuler(); updateTimeRead();
       const sc = $('#rollScroll'), x = play.t * zoom();
       if (x > sc.scrollLeft + sc.clientWidth - 40 || x < sc.scrollLeft) sc.scrollLeft = x - 40;
       if (play.t >= play.to - 0.01 || (wantOrig && cur.audioEl.ended)) {
-        if ($('#loop').checked && cur.region) { startPlayback(mode); return; }
+        if ($('#loop').checked && cur.region) { startPlayback(mode, chords ? { chords } : undefined); return; }
         stopPlayback(); return;
       }
       play.raf = requestAnimationFrame(loopFn);
@@ -1906,7 +2338,7 @@
     play.oscs = [];
     if (cur && cur.audioEl) { try { cur.audioEl.pause(); } catch (e) {} }
     const was = play.on;
-    play.on = false; play.noteId = null;
+    play.on = false; play.noteId = null; play.chords = null; chordNow(null);
     if (was && cur) { drawRoll(); drawRuler(); renderTab(); updateTimeRead(); }
   }
 
@@ -1922,9 +2354,139 @@
   }
   function exportTab() {
     if (!cur.idea.notes.length) { notice('There are no notes to export yet.'); return; }
-    const { k, frets } = tabData();
-    const txt = cur.idea.title + '\n' + SC.textTab(cur.idea.notes, frets, k);
+    const { k, frets, g } = tabData();
+    const txt = cur.idea.title + '\n' + SC.textTab(cur.idea.notes, frets, k, g);
     deliver(new Blob([txt], { type: 'text/plain' }), safeName(cur.idea.title) + ' - tab.txt');
+  }
+  /* Sheet music for notation programs: the notes as corrected, the rhythm rounded to sixteenths at
+     the tempo and bar length shown under "Chords that could go with it", with its chords. */
+  function exportXml() {
+    if (!cur.idea.notes.length) { notice('There are no notes to export yet.'); return; }
+    ensureChordOpts();
+    const r = cur.idea.notes.length >= 4 ? chordResult() : null;
+    const x = window.SongLib.musicXML(cur.idea.notes, { title: cur.idea.title, bpm: (r && r.bpm) || (sungBeat() || {}).bpm || +chordOpts.bpm || 100, beatsPerBar: +(chordOpts.beats || 4), key: r ? r.key : '', chords: r ? r.segments : [], origin: sungBeat() ? 0 : null });
+    deliver(new Blob([x.xml], { type: 'application/vnd.recordare.musicxml+xml' }), safeName(cur.idea.title) + '.musicxml',
+      `Sheet music for MuseScore, Finale, Sibelius or Dorico: ${x.measures} bar${x.measures === 1 ? '' : 's'} at ${x.bpm} BPM. The notes are as you corrected them; the rhythm is rounded to sixteenth notes, so check it (set the tempo and bar length under “Chords that could go with it”).`);
+  }
+  /* Joining and keeping part build a new recording from stored ones, and give it its own check value:
+     so first make sure each stored recording is exactly the one its idea was saved with, or a damaged
+     recording would come out looking saved and checked. */
+  async function recordingOk(idea, what) {
+    const st = await storedAudio(idea.id, idea.audioCrc, idea.audioSize, idea.audioSha256);
+    if (st.state === 'ok') return true;
+    notice(`The recording of “${idea.title}” ${st.state === 'missing' ? 'is not on this device' : st.state === 'unreadable' ? 'could not be read on this device' : 'no longer matches the check value it was saved with (it has been damaged on this device; a checked backup can put it back)'}, so ${what}`, true);
+    return false;
+  }
+  /* Joining two ideas (a verse hum and a chorus hum, say): a new idea with this recording, half a
+     second of silence, then the other one, and both sets of notes (corrections, deletions and the sung
+     line moved along with them). Both ideas stay exactly as they are. */
+  async function joinIdeas() {
+    await saveNow();
+    const a = cur.idea, otherId = await core.lib.pickIdea('Join with which idea? It goes after this one.', a.id);
+    if (!otherId) return;
+    const b = await store.get('ideas', otherId);
+    for (const x of [a, b]) if (!(await recordingOk(x, 'they could not be joined. Both are unchanged.'))) return;
+    let da, db;
+    try { da = await decodeAudio(a.id); db = await decodeAudio(b.id); } catch (e) { notice('One of the two recordings could not be read on this device (' + errName(e) + '), so they could not be joined. Both are unchanged.', true); return; }
+    const sr = da.sr, gap = 0.5, offset = da.duration + gap, at = Math.round(offset * sr);
+    const pcm = new Float32Array(at + db.mono.length);
+    pcm.set(da.mono, 0); pcm.set(db.mono, at);
+    const wav = SC.encodeWav(SC.floatToInt16(pcm), sr), crc = SC.crc32(new Uint8Array(wav));
+    if (wav.byteLength > window.SongLib.LIMITS.binaryBytes) { notice('Joined, the two recordings would be over the 128 MB limit a backup can hold, so they were not joined. Both are unchanged.', true); return; }
+    const move = (n, d) => Object.assign({}, n, { id: uid('n'), start: +(n.start + d).toFixed(3), end: +(n.end + d).toFixed(3) }, SC.validSpan(n.span) ? { span: [+(n.span[0] + d).toFixed(3), +(n.span[1] + d).toFixed(3)] } : {});
+    let line = null;
+    if (a.line && b.line && a.line.hop === b.line.hop) { // the sung lines too, when both were measured the same way
+      const m = a.line.m.slice(), start = Math.round((offset + b.line.t0 - a.line.t0) / a.line.hop);
+      while (m.length < start) m.push(null);
+      line = { t0: a.line.t0, hop: a.line.hop, m: m.concat(b.line.m) };
+    }
+    const idea = newIdea({
+      title: `${a.title} + ${b.title}`.slice(0, 80), source: 'join', joinedFrom: [a.id, b.id], audioName: safeName(a.title) + ' + ' + safeName(b.title) + '.wav', audioMime: 'audio/wav',
+      audioSize: wav.byteLength, audioCrc: crc, audioSha256: SC.sha256(new Uint8Array(wav)), duration: pcm.length / sr, notes: a.notes.map((n) => move(n, 0)).concat(b.notes.map((n) => move(n, offset))),
+      cleared: (a.cleared || []).concat((b.cleared || []).map((c) => [+(c[0] + offset).toFixed(3), +(c[1] + offset).toFixed(3)])), line,
+      tuningCents: a.tuningCents, sensitivity: a.sensitivity, octaveMode: a.octaveMode, analyzedAt: Date.now(),
+    });
+    if (a.guitar) idea.guitar = Object.assign({}, a.guitar);
+    if (a.fingering) idea.fingering = a.fingering;
+    try {
+      await txn(['ideas', 'audio'], (t) => { t.objectStore('audio').put({ buf: wav, mime: 'audio/wav', name: idea.audioName }, idea.id); t.objectStore('ideas').put(idea); });
+      const back = await storedAudio(idea.id, crc, wav.byteLength);
+      if (back.state !== 'ok') throw new Error('the saved recording did not match when read back');
+    } catch (e) {
+      try { await txn(['ideas', 'audio'], (t) => { t.objectStore('ideas').delete(idea.id); t.objectStore('audio').delete(idea.id); }); } catch (x) {}
+      notice('The joined idea could not be saved on this device (' + errName(e) + '). Both ideas are unchanged.', true);
+      return;
+    }
+    await openIdea(idea.id);
+    notice(`Joined: “${a.title}”, then “${b.title}” (${fmtClock(da.duration)} + ${fmtClock(db.duration)}), as a new idea with all ${idea.notes.length} notes and your corrections. Both originals are unchanged.`);
+  }
+  /* Keeping part of an idea (the good take in a long voice memo, say): a new idea with just that stretch
+     of the recording and the notes in it (corrections, deletions and the sung line cut to it and moved to
+     the start). This idea stays exactly as it is. */
+  async function keepPart() {
+    await saveNow();
+    const a = cur.idea, dur = a.duration || 0, r = cur.region;
+    const from0 = r ? r.a : Math.min(cur.idea.view.cursor || 0, Math.max(0, dur - 1)), to0 = r ? r.b : dur;
+    const num = (id, v) => Object.assign(document.createElement('input'), { id, value: fmtTime(v), autocomplete: 'off', size: 7 });
+    const secs = (x) => { const m = /^\s*(?:(\d+):)?(\d+(?:[.,]\d*)?)\s*$/.exec(x); return m ? (+(m[1] || 0)) * 60 + +m[2].replace(',', '.') : NaN; }; // 1:05.2 or 65.2
+    const box = document.createElement('div'), f = num('kpFrom', from0), t = num('kpTo', to0);
+    const lab = (txt, inp) => { const l = document.createElement('label'); l.className = 'kp-field'; l.append(txt, inp); return l; };
+    const p = document.createElement('p');
+    p.textContent = `Choose the stretch to keep, as minutes:seconds or just seconds (this recording is ${fmtTime(dur)} long). It becomes a new idea with the notes in it and your corrections; “${a.title}” stays as it is.` + (r ? '' : ' Tip: drag along the time strip above the notes to choose it there first.');
+    box.append(p, lab('From ', f), lab(' to ', t));
+    const go = await core.lib.modal('Keep part as a new idea', box, [{ label: 'Cancel', value: false }, { label: 'Make the new idea', value: true, primary: true }]);
+    if (!go) return;
+    const exact = (inp, v) => inp.value === fmtTime(v) ? v : secs(inp.value); // a time strip selection is used exactly unless retyped
+    const A = Math.max(0, exact(f, from0));
+    let B = Math.min(dur, exact(t, to0));
+    if (!Number.isFinite(A) || !Number.isFinite(B)) { notice('The times could not be read. Write them like 0:12.5 or 12.5. Nothing was made.'); return; }
+    if (!(B - A >= 0.3)) { notice('Choose a part at least a third of a second long (the “to” time after the “from” time). Nothing was made.'); return; }
+    if (!(await recordingOk(a, 'no part was made. It is unchanged.'))) return;
+    let d;
+    try { d = await decodeAudio(a.id); } catch (e) { notice('This recording could not be read on this device (' + errName(e) + '), so no part was made. It is unchanged.', true); return; }
+    B = Math.min(B, d.duration); // (a decoder can give a little less sound than was measured when the idea was made)
+    if (!(B - A >= 0.3)) { notice('That part is past the end of the recording as it plays on this device. Nothing was made.'); return; }
+    const sr = d.sr, i0 = Math.round(A * sr), i1 = Math.min(d.mono.length, Math.round(B * sr));
+    const pcm = d.mono.slice(i0, i1), len = pcm.length / sr;
+    const wav = SC.encodeWav(SC.floatToInt16(pcm), sr), crc = SC.crc32(new Uint8Array(wav));
+    const cut = (x) => +Math.min(len, Math.max(0, x - A)).toFixed(3);
+    const notes = [];
+    const keepClear = []; // where a corrected note left out of the part had protected time inside it
+    for (const n of a.notes) {
+      const s = Math.max(n.start, A), e = Math.min(n.end, B);
+      if (e - s < 0.05 || cut(e) - cut(s) < 0.05) { // outside the part, or only a sliver of it inside
+        if (n.edited) { const ps = SC.protectedSpan(n), x0 = Math.max(ps[0], A), x1 = Math.min(ps[1], B); if (x1 > x0) keepClear.push([cut(x0), cut(x1)]); }
+        continue;
+      }
+      const m = Object.assign({}, n, { id: uid('n'), start: cut(s), end: cut(e) });
+      if (SC.validSpan(n.span)) { const ps = Math.max(n.span[0], A), pe = Math.min(n.span[1], B); m.span = pe > ps ? [cut(Math.min(ps, s)), cut(Math.max(pe, e))] : [cut(s), cut(e)]; }
+      notes.push(m);
+    }
+    const cleared = (a.cleared || []).map((c) => [Math.max(c[0], A), Math.min(c[1], B)]).filter((c) => c[1] > c[0]).map((c) => [cut(c[0]), cut(c[1])]).concat(keepClear.filter((c) => c[1] > c[0]));
+    let line = null;
+    if (a.line && a.line.hop > 0 && Array.isArray(a.line.m)) {
+      const j0 = Math.max(0, Math.ceil((A - a.line.t0) / a.line.hop)), j1 = Math.floor((B - a.line.t0) / a.line.hop);
+      if (j1 >= j0) line = { t0: +(a.line.t0 + j0 * a.line.hop - A).toFixed(4), hop: a.line.hop, m: a.line.m.slice(j0, j1 + 1) };
+    }
+    const span = `${fmtTime(A)}–${fmtTime(B)}`;
+    const idea = newIdea({
+      title: `${a.title} (${span})`.slice(0, 80), source: 'part', partOf: { id: a.id, from: +A.toFixed(3), to: +B.toFixed(3) }, audioName: safeName(a.title) + ' part.wav', audioMime: 'audio/wav',
+      audioSize: wav.byteLength, audioCrc: crc, audioSha256: SC.sha256(new Uint8Array(wav)), duration: len, notes, cleared, line,
+      tuningCents: a.tuningCents, sensitivity: a.sensitivity, octaveMode: a.octaveMode, analyzedAt: Date.now(),
+    });
+    if (a.guitar) idea.guitar = Object.assign({}, a.guitar);
+    if (a.fingering) idea.fingering = a.fingering;
+    try {
+      await txn(['ideas', 'audio'], (tx) => { tx.objectStore('audio').put({ buf: wav, mime: 'audio/wav', name: idea.audioName }, idea.id); tx.objectStore('ideas').put(idea); });
+      const back = await storedAudio(idea.id, crc, wav.byteLength);
+      if (back.state !== 'ok') throw new Error('the saved recording did not match when read back');
+    } catch (e) {
+      try { await txn(['ideas', 'audio'], (tx) => { tx.objectStore('ideas').delete(idea.id); tx.objectStore('audio').delete(idea.id); }); } catch (x) {}
+      notice('The new idea could not be saved on this device (' + errName(e) + '). “' + a.title + '” is unchanged.', true);
+      return;
+    }
+    await openIdea(idea.id);
+    notice(`Kept ${span} of “${a.title}” as a new idea (${fmtTime(len)}, ${plural(notes.length, 'note')} with your corrections). The original is unchanged.`);
   }
   async function deleteIdea() {
     const id = cur.idea.id;
@@ -1962,8 +2524,59 @@
     $('#pStop').onclick = stopPlayback;
     $('#showLine').onchange = () => renderAll();
     $('#zoom').oninput = (e) => { cur.idea.view.zoom = +e.target.value; renderAll(); changed(); };
-    $('#octave').onchange = (e) => { cur.idea.octaveMode = e.target.value; renderTab(); changed(); };
+    $('#octave').onchange = (e) => {
+      const v = e.target.value, ms = cur.idea.notes.map((n) => n.midi);
+      const g = guitar(), f = v === 'auto' ? null : SC.octaveOptions(ms, g.tuning, g.maxFret).options.find((o) => o.k === +v);
+      if (f && !f.available) { // (only if a browser lets a disabled choice through)
+        e.target.value = cur.idea.octaveMode;
+        notice(`${octChoice(+v)} would leave ${plural(ms.length - f.placed, 'note')} without a guitar position, so the tab was not changed.`);
+        return;
+      }
+      cur.idea.octaveMode = v; renderTab(); changed();
+    };
+    // The guitar the tab is for: a tuning and a capo, kept with the idea (only when not standard, no capo)
+    for (const [id, t] of Object.entries(window.SongLib.TUNINGS)) $('#gTuning').appendChild(Object.assign(document.createElement('option'), { value: id, textContent: id === 'standard' ? 'Standard' : t.label.replace(/ \(.*\)$/, ''), title: t.label }));
+    for (let c = 0; c <= 11; c++) $('#gCapo').appendChild(Object.assign(document.createElement('option'), { value: String(c), textContent: c ? 'Capo ' + c : 'No capo' }));
+    const setGuitar = () => {
+      const t = $('#gTuning').value, c = +$('#gCapo').value;
+      if (t === 'standard' && !c) delete cur.idea.guitar; else cur.idea.guitar = { tuning: t, capo: c };
+      renderTab(); changed();
+    };
+    $('#gTuning').onchange = setGuitar; $('#gCapo').onchange = setGuitar;
+    $('#ideaSearch').oninput = filterIdeas;
+    const beatChanged = async () => { $('#recBeatsWrap').hidden = !+$('#recBeat').value; try { await store.put('settings', { key: 'recBeat', value: { bpm: +$('#recBeat').value, beats: +$('#recBeats').value } }); } catch (e) {} };
+    $('#recBeat').onchange = beatChanged; $('#recBeats').onchange = beatChanged;
+    $('#btnJoin').onclick = () => joinIdeas();
+    $('#btnPart').onclick = () => keepPart();
+    $('#showBars').onchange = () => drawRoll();
+    $('#welcomeDone').onclick = async () => { core.showWelcome = false; try { await store.put('settings', { key: 'welcomeSeen', value: Date.now() }); } catch (e) {} await renderHome(); };
+    $('#welcomeAgain').onclick = async () => { core.showWelcome = true; await renderHome(); $('#welcome').scrollIntoView({ block: 'start', behavior: 'smooth' }); };
+    $('#chKey').onchange = chordChange('key'); $('#chBeats').onchange = chordChange('beats'); $('#chPer').onchange = chordChange('per');
+    $('#chStyle').onchange = chordChange('style'); $('#chBpm').onchange = chordChange('bpm');
+    $('#chPlayNotes').onclick = () => startPlayback('notes', { chords: chordResult().segments });
+    $('#chPlayRec').onclick = () => startPlayback('orig', { chords: chordResult().segments });
+    $('#chStop').onclick = () => stopPlayback();
+    const chordLabel = () => { const r = chordResult(); return `Chords suggested for “${cur.idea.title}” (key ${r.key}, ${chordOpts.per === 'half' ? 'two chords' : 'one chord'} a bar of ${chordOpts.beats} beats${r.bpm ? `, about ${r.bpm} BPM` : ''}):\n` + chordText(r); };
+    $('#chToSong').onclick = async () => { await saveNow(); await core.lib.addChordsToSong(cur.idea, chordLabel()); };
+    $('#chCopy').onclick = async () => {
+      const text = chordLabel();
+      try { await navigator.clipboard.writeText(text); notice('Chords copied: paste them wherever you like.'); }
+      catch (e) {
+        const ta = Object.assign(document.createElement('textarea'), { value: text, rows: 6, readOnly: true, className: 'copy-box' });
+        await core.lib.modal('Copy these chords', ta, [{ label: 'Done', value: true }]);
+      }
+    };
+    $('#btnFit').onclick = () => {
+      // one setting for the whole melody, checked before it is applied; the notes themselves never change
+      const ms = cur.idea.notes.map((n) => n.midi), g = guitar(), r = SC.octaveOptions(ms, g.tuning, g.maxFret), to = SC.fitShift(ms, octaveShift(), g.tuning, g.maxFret, g.comfort);
+      const f = r.options.find((o) => o.k === to);
+      if (!f || !f.available) { notice('No setting could be found that places more notes; nothing was changed.'); return; }
+      cur.idea.octaveMode = String(to); renderTab(); changed();
+      notice(r.all ? `Guitar plays is now ${octChoice(to)}: all ${ms.length} notes have a guitar position.`
+        : `Guitar plays is now ${octChoice(to)}: ${f.placed} of ${ms.length} notes have a guitar position, the most any one setting allows. The rest stay ?, and the tab says why.`);
+    };
     $('#spacing').onchange = (e) => { cur.idea.spacing = e.target.value; renderTab(); changed(); };
+    $('#gFinger').onchange = (e) => { if (e.target.value === 'easy') delete cur.idea.fingering; else cur.idea.fingering = e.target.value; renderTab(); changed(); };
     $('#sens').onchange = (e) => { cur.idea.sensitivity = +e.target.value; changed(); };
     $('#btnReanalyze').onclick = () => analyze('keep');
     $('#btnStartOver').onclick = () => {
@@ -1974,6 +2587,7 @@
     $('#xAudio').onclick = exportAudio;
     $('#xMidi').onclick = exportMidi;
     $('#xTab').onclick = exportTab;
+    $('#xXml').onclick = exportXml;
     $('#btnDelete').onclick = deleteIdea;
     for (const b of document.querySelectorAll('#notebar button')) b.onclick = () => act(b.dataset.act);
     document.addEventListener('keydown', (e) => {
@@ -2014,6 +2628,10 @@
         const au = await store.get('audio', i.id);
         if (au) { i.audioCrc = SC.crc32(new Uint8Array(au.buf)); i.audioSize = au.buf.byteLength; dirty = true; }
       }
+      if (!i.audioSha256) {
+        const au=await store.get('audio',i.id);
+        if(au && (i.audioCrc>>>0)===SC.crc32(new Uint8Array(au.buf))) {i.audioSha256=SC.sha256(new Uint8Array(au.buf));dirty=true;}
+      }
       if (SC.ensureSpans(i.notes)) dirty = true; // notes from version 0.1.0
       if ((old.keySchema || 0) < KEY_SCHEMA) { // read from the stored record: new ideas default to the current version
         if (old.lastExportedAt && !i.exportRequestedAt) {
@@ -2022,9 +2640,8 @@
           i.exportRequestedKey = old.exportedVersion === old.updatedAt ? contentKey(i) : '';
         } else {
           // version 0.2.0 marks: keep them only if they matched this idea exactly as it stands
-          const v2 = contentKeyV2(i), now = contentKey(i);
-          i.verifiedKey = i.verifiedKey && i.verifiedKey === v2 ? now : '';
-          i.exportRequestedKey = i.exportRequestedKey && i.exportRequestedKey === v2 ? now : '';
+          i.verifiedKey = ''; i.verifiedAt=0; // legacy CRC marks need a fresh, strong file check
+          i.exportRequestedKey = '';
         }
         i.keySchema = KEY_SCHEMA;
         dirty = true;
@@ -2047,6 +2664,11 @@
       return;
     }
     try { await migrate(); } catch (e) {}
+    try { // the beat to sing to, as last chosen on this device
+      const rb = await store.get('settings', 'recBeat');
+      if (rb && rb.value && validBeat({ bpm: rb.value.bpm, beats: rb.value.beats })) { $('#recBeat').value = String(rb.value.bpm); $('#recBeats').value = String(rb.value.beats); }
+      $('#recBeatsWrap').hidden = !+$('#recBeat').value;
+    } catch (e) {}
     await renderHome();
     show('home');
     for (const f of core.onReady) { try { await f(); } catch (e) { console.error(e); } } // e.g. return to a performance in progress
