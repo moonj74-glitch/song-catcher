@@ -1,7 +1,7 @@
 /* Song Catcher — Stage 1 prototype app. No build step, no dependencies. */
 (() => {
   'use strict';
-  const VERSION = '0.10.0-draft';
+  const VERSION = '0.10.1-draft';
   const $ = (s) => document.querySelector(s);
   /* What the other parts of the app (library.js, perform.js) can use and hook into. */
   const core = {
@@ -742,17 +742,51 @@
      the same. (Only display preferences are left out.) The fingerprint describes the idea; whether
      the recording itself is really stored is always checked separately against the stored bytes. */
   const KEY_SCHEMA = 4;
-  function contentKey(idea, audioCrc, audioSha256) {
-    const a = audioSha256 || idea.audioSha256 || 'unchecked';
-    const gt = guitarKey(idea);
+  // Schema 4 covers the meaningful fields, not their JSON property order. Suite
+  // fingerprints ignore derived status and unknown fields; legacy raw keys remain
+  // accepted for marks written before this canonicalization fix. Vibe Computer Code.
+  function suiteFields(value, fields) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+    const out = {};
+    for (const field of fields) out[field] = value[field];
+    return out;
+  }
+  function canonicalSuiteFingerprint(idea) {
+    if (!idea.suite && !idea.beat) return null;
+    const hasSuiteTempo = idea.suite && Object.prototype.hasOwnProperty.call(idea.suite, 'tempo');
+    const tempo = hasSuiteTempo ? suiteFields(idea.suite.tempo,
+      ['bpm', 'beatsPerBar', 'origin', 'source', 'sourceDetail']) :
+      (idea.beat ? { recordedBeat: suiteFields(idea.beat, ['bpm', 'beats']) } : null);
+    const key = idea.suite ? suiteFields(idea.suite.key || null, ['name', 'source', 'sourceDetail']) : null;
+    const rawChords = idea.suite ? idea.suite.chords || [] : [];
+    const chords = Array.isArray(rawChords) ? rawChords.map((row) =>
+      suiteFields(row, ['start', 'end', 'chord', 'source', 'sourceDetail'])) : rawChords;
+    return [{ tempo, key, chords }];
+  }
+  function rawSuiteFingerprint(idea) {
     const hasSuiteTempo = idea.suite && Object.prototype.hasOwnProperty.call(idea.suite, 'tempo');
     const effectiveSuiteTempo = hasSuiteTempo ? idea.suite.tempo : (idea.beat ? { recordedBeat: idea.beat } : null);
-    const suite = idea.suite || idea.beat ? [{ tempo: effectiveSuiteTempo,
+    return idea.suite || idea.beat ? [{ tempo: effectiveSuiteTempo,
       key: idea.suite ? idea.suite.key || null : null, chords: idea.suite ? idea.suite.chords || [] : [] }] : null;
+  }
+  function contentKeyFromSuite(idea, audioSha256, suite) {
+    const a = audioSha256 || idea.audioSha256 || 'unchecked';
+    const gt = guitarKey(idea);
     const body = JSON.stringify([idea.title, String(idea.octaveMode == null ? 'auto' : idea.octaveMode),
       (idea.notes || []).map((n) => [n.start, n.end, n.midi, !!n.edited, SC.protectedSpan(n)]), idea.cleared || []]
       .concat(gt ? [gt] : [], suite || []));
     return 'k4-' + a + '-' + SC.sha256(new TextEncoder().encode(body));
+  }
+  function contentKey(idea, audioCrc, audioSha256) {
+    return contentKeyFromSuite(idea, audioSha256, canonicalSuiteFingerprint(idea));
+  }
+  function legacyContentKey(idea, audioCrc, audioSha256) {
+    return contentKeyFromSuite(idea, audioSha256, rawSuiteFingerprint(idea));
+  }
+  function contentKeyMatches(idea, expected, audioCrc, audioSha256) {
+    if (!expected) return false;
+    return contentKey(idea, audioCrc, audioSha256) === expected ||
+      legacyContentKey(idea, audioCrc, audioSha256) === expected;
   }
   // The guitar the tab is for (since v0.7.0): absent, or standard tuning with no capo, leaves the
   // fingerprint exactly as before, so existing checked copies stay checked.
@@ -1503,9 +1537,8 @@
 
   function exportStatus(i, hasAudio) {
     if (hasAudio === false) return { ok: false, short: 'Recording missing', long: 'The original recording for this idea is missing from this device, so no complete copy can be made from here. Restore it from a Song Catcher copy or backup.' };
-    const key = contentKey(i);
-    if (i.verifiedKey && i.verifiedKey === key) return { ok: true, short: 'Copy checked', long: `On ${fmtDate(i.verifiedAt)} Song Catcher read back a saved file and confirmed it holds this exact recording and these notes. Song Catcher cannot see where that file is kept now, so keep it somewhere safe.` };
-    if (i.exportRequestedKey && i.exportRequestedKey === key) return { ok: false, short: 'Download requested', long: `A download of this version was requested on ${fmtDate(i.exportRequestedAt)}, but Song Catcher cannot tell whether the file was saved. To confirm it, use \u201cCheck a saved file\u201d on the home screen and choose the downloaded file.` };
+    if (i.verifiedKey && contentKeyMatches(i, i.verifiedKey)) return { ok: true, short: 'Copy checked', long: `On ${fmtDate(i.verifiedAt)} Song Catcher read back a saved file and confirmed it holds this exact recording and these notes. Song Catcher cannot see where that file is kept now, so keep it somewhere safe.` };
+    if (i.exportRequestedKey && contentKeyMatches(i, i.exportRequestedKey)) return { ok: false, short: 'Download requested', long: `A download of this version was requested on ${fmtDate(i.exportRequestedAt)}, but Song Catcher cannot tell whether the file was saved. To confirm it, use \u201cCheck a saved file\u201d on the home screen and choose the downloaded file.` };
     if (i.marksResetAt && !((i.verifiedAt || 0) > i.marksResetAt) && !((i.exportRequestedAt || 0) > i.marksResetAt)) return { ok: false, short: 'Check your copy again', long: 'Song Catcher now checks copies with a stronger fingerprint (since version 0.9.3), so your earlier copy has not been checked that way yet. Nothing here has changed. Use “Check a saved file” on your latest backup or copy, or make a new one.' };
     if (i.verifiedAt || i.exportRequestedAt) return { ok: false, short: 'Changed since your copy', long: 'This idea has changed since your last copy. Download a new copy to keep the latest version outside this browser.' };
     return { ok: false, short: 'On this device only', long: 'Saved on this device only. No copy has been downloaded yet.' };

@@ -190,6 +190,10 @@ const explicitSuite = () => ({ tempo: { bpm: 127, beatsPerBar: 4, origin: null,
   try { Suite.zipBlob([{ name: 'audio/CON.txt', data: encoder.encode('no') }], SC, fixedNow); } catch (e) { reservedPath = /Unsafe/.test(e.message); }
   ok(overlap && badSource && badPath && reservedPath && Suite.safeFileName('../../CON', 'recording.wav') === 'recording.wav',
     'Overlapping chords, unknown provenance, traversal and Windows reserved package names are refused');
+  const trailingDots = Suite.safeFileName('take.wav...', 'recording.wav') === 'take.wav' &&
+    Suite.safeFileName('name.   ', 'recording.wav') === 'name' &&
+    Suite.safeFileName('a'.repeat(179) + '.wav', 'recording.wav') === 'a'.repeat(179);
+  ok(trailingDots, 'Trailing dots/spaces are stripped, including when truncation exposes a final dot');
 
   console.log(`\n${checks} checks, ${fails} failed`);
   console.log(fails ? '\nSOME TESTS FAILED' : '\nALL PASSED');

@@ -100,6 +100,51 @@ async function grab(p, selector, name) {
   ok(storedSuite && storedSuite.tempo.bpm === 120 && storedSuite.tempo.beatsPerBar === 4 && storedSuite.key.name === 'G' &&
     storedSuite.tempo.source === 'USER_ENTERED' && storedSuite.key.source === 'USER_ENTERED', 'Explicit tempo/key and their user provenance are saved with the idea');
 
+  const fingerprintChecks = await p.evaluate(() => {
+    const copy = (x) => JSON.parse(JSON.stringify(x));
+    const original = copy(SongCatcher.cur.idea);
+    original.suite = {
+      tempo: { bpm: 120, beatsPerBar: 4, origin: null, source: 'USER_ENTERED', sourceDetail: '' },
+      key: { name: 'G', source: 'USER_ENTERED', sourceDetail: '' },
+      chords: [{ start: 0, end: 1, chord: 'G', source: 'USER_ENTERED', sourceDetail: '' }]
+    };
+    const reordered = copy(original);
+    reordered.suite = {
+      chords: [{ sourceDetail: '', source: 'USER_ENTERED', chord: 'G', end: 1, start: 0, derived: 'ignored' }],
+      key: { sourceDetail: '', source: 'USER_ENTERED', name: 'G', status: 'DERIVED__IGNORED' },
+      tempo: { sourceDetail: '', source: 'USER_ENTERED', origin: null, beatsPerBar: 4, bpm: 120, status: 'DERIVED__IGNORED' },
+      unknown: 'ignored'
+    };
+    const extra = copy(original);
+    extra.suite.tempo.unknown = 'ignored'; extra.suite.unknown = true; extra.suite.chords[0].status = 'DERIVED__IGNORED';
+    const changedTempo = copy(original); changedTempo.suite.tempo.bpm = 121;
+    const changedChord = copy(original); changedChord.suite.chords[0].chord = 'A';
+    const legacyKey = (idea) => {
+      const g = idea.guitar;
+      const gt = g && ((g.tuning && g.tuning !== 'standard') || +g.capo) ? [g.tuning || 'standard', +g.capo || 0] : null;
+      const hasTempo = idea.suite && Object.prototype.hasOwnProperty.call(idea.suite, 'tempo');
+      const effective = hasTempo ? idea.suite.tempo : (idea.beat ? { recordedBeat: idea.beat } : null);
+      const suite = idea.suite || idea.beat ? [{ tempo: effective,
+        key: idea.suite ? idea.suite.key || null : null, chords: idea.suite ? idea.suite.chords || [] : [] }] : null;
+      const body = JSON.stringify([idea.title, String(idea.octaveMode == null ? 'auto' : idea.octaveMode),
+        (idea.notes || []).map((n) => [n.start, n.end, n.midi, !!n.edited, SC.protectedSpan(n)]), idea.cleared || []]
+        .concat(gt ? [gt] : [], suite || []));
+      return 'k4-' + (idea.audioSha256 || 'unchecked') + '-' + SC.sha256(new TextEncoder().encode(body));
+    };
+    const legacyMarked = copy(original); legacyMarked.verifiedKey = legacyKey(original); legacyMarked.verifiedAt = 1;
+    const legacyChanged = copy(legacyMarked); legacyChanged.suite.tempo.bpm = 121;
+    return {
+      reorderedSame: SongCatcher.contentKey(original) === SongCatcher.contentKey(reordered),
+      extraIgnored: SongCatcher.contentKey(original) === SongCatcher.contentKey(extra),
+      tempoChanges: SongCatcher.contentKey(original) !== SongCatcher.contentKey(changedTempo),
+      chordChanges: SongCatcher.contentKey(original) !== SongCatcher.contentKey(changedChord),
+      legacyAccepted: SongCatcher.exportStatus(legacyMarked, true).ok === true,
+      legacyChangedRejected: SongCatcher.exportStatus(legacyChanged, true).ok === false
+    };
+  });
+  ok(Object.values(fingerprintChecks).every(Boolean),
+    'Suite fingerprints ignore order/derived/unknown fields, retain real edits, and accept only matching legacy marks');
+
   const notation = await grab(p, '#suiteNotation', 'explicit-notation.zip');
   const files = await unzip(notation.file), manifest = json(files.get('notation.json'));
   ok(/Lane 2 notation draft\.zip$/.test(notation.suggested) && manifest.tempo.bpm === 120 && manifest.key.name === 'G' && manifest.notationReview.status === 'DO_NOT_KNOW',

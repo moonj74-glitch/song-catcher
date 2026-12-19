@@ -47,9 +47,11 @@
   function safeFileName(value, fallback) {
     let name = cleanText(value, 180).replace(/\\/g, '/').split('/').pop()
       .replace(/[<>:"|?*]/g, '-').replace(/^\.+/, '').trim();
+    // Strip after truncation too, so a long name cannot end in a dot/space.
+    name = name.slice(0, 180).replace(/[. ]+$/, '');
     if (!name || name === '.' || name === '..' || reservedFileName(name)) name = fallback;
     if (reservedFileName(name)) name = 'recording.wav';
-    return name.slice(0, 180);
+    return name;
   }
 
   function safeTitle(value) {
