@@ -86,9 +86,29 @@ const ready = (p) => p.waitForFunction(() => SongCatcher.cur && SongCatcher.cur.
     ok(t1.bpm === dbl.split(' ')[1] && t1.bars > t0.bars && /^Double-time/.test(t1.on) && /your choice/.test(t1.sum), `Double-time (${t1.bpm} BPM) gives shorter bars (${t0.bars} → ${t1.bars} chords) and the summary says it is your choice`);
   }
   await p.click('#swTempoChips button >> nth=0'); await p.waitForTimeout(150);
-  for (let k = 0; k < 5; k++) { await p.click('#swTap'); await p.waitForTimeout(500); }
-  const tap = await p.evaluate(() => ({ bpm: +document.querySelector('#chBpm').value, label: document.querySelector('#swTap').textContent }));
-  ok(Math.abs(tap.bpm - 120) <= 12 && /Tap tempo: \d+/.test(tap.label), `Tap tempo: five taps half a second apart give about 120 BPM (${tap.bpm})`);
+  // Schedule clicks inside the browser so Playwright's actionability and protocol
+  // delays cannot accumulate on top of each intended half-second interval.
+  const tap = await p.evaluate(async () => {
+    const button = document.querySelector('#swTap');
+    const start = performance.now();
+    const times = [];
+    for (let k = 0; k < 5; k++) {
+      await new Promise((resolve) => setTimeout(resolve, Math.max(0, start + k * 500 - performance.now())));
+      times.push(performance.now());
+      button.click();
+    }
+    const gaps = times.slice(1).map((time, k) => time - times[k]);
+    const sorted = [...gaps].sort((a, b) => a - b);
+    return {
+      bpm: +document.querySelector('#chBpm').value,
+      label: button.textContent,
+      expected: Math.round(60000 / sorted[sorted.length >> 1]),
+      gaps: gaps.map(Math.round)
+    };
+  });
+  ok(Math.abs(tap.expected - 120) <= 12 && Math.abs(tap.bpm - tap.expected) <= 1 &&
+    tap.label === 'Tap tempo: ' + tap.bpm,
+    `Tap tempo: measured gaps ${tap.gaps.join('/')} ms, expected ${tap.expected} BPM, displayed ${tap.bpm} BPM`);
   ok(await p.evaluate((b) => JSON.stringify(SongCatcher.cur.idea.notes) === b, before.notes), 'Changing the tempo changes only the bars and chords, never the notes or their times');
 
   // a chord list chosen in "Choose from" is the Standard arrangement: choosing one leaves the mood
