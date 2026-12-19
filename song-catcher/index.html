@@ -310,6 +310,31 @@
     <p id="ornHint" class="muted small">Quick runs and turns are found either way. "Fast runs and ornaments" also keeps very quick notes and brief jumps to another octave inside one sung sound (which can also be a misreading), and may split a very wide vibrato. Tap Detect again after changing it.</p>
   </section>
 
+  <section class="card" id="suiteCard">
+    <h2>Song Catcher Suite <small class="muted">(lanes 1–2 draft)</small></h2>
+    <p class="muted small">One local project for capture and notation. Nothing is sent anywhere and no paid API is used. Blank tempo or key means <b>pending</b>; the Suite never fills it with the chord card’s automatic guess.</p>
+    <div class="row wrap">
+      <label class="inline">Tempo (BPM; blank = pending)
+        <input id="suiteBpm" inputmode="numeric" size="5" aria-label="Suite tempo in BPM; blank means pending">
+      </label>
+      <label class="inline">Beats per bar
+        <select id="suiteBeats" aria-label="Suite beats per bar"><option value="2">2 beats</option><option value="3">3 beats</option><option value="4">4 beats</option><option value="6">6 beats</option></select>
+      </label>
+      <label class="inline">Key
+        <select id="suiteKey" aria-label="Suite key; blank means pending"><option value="">Pending — do not guess</option></select>
+      </label>
+      <button id="suiteBpmDown" type="button" title="Lower the explicit Suite tempo by 5 BPM; never changes the recording">−5 BPM</button>
+      <button id="suiteBpmUp" type="button" title="Raise the explicit Suite tempo by 5 BPM; never changes the recording">+5 BPM</button>
+    </div>
+    <p id="suiteStatus" class="muted small" aria-live="polite"></p>
+    <div class="buttons">
+      <button id="suiteCapture" class="primary">Download capture package (Lane 1)</button>
+      <button id="suiteNotation">Download notation package (Lane 2)</button>
+      <button id="suiteUseFsChords">Use full-song chord track as draft</button>
+    </div>
+    <p class="muted small">Lane 1 includes the untouched recording and notes/chords JSON. Lane 2 needs explicit tempo and key, then makes a plain chord sheet, lead MusicXML, full single-line MusicXML and melody-only MIDI. Every output is a draft: accuracy is DO NOT KNOW until listening and Penny’s or another human reader’s notation review. This is not a multipart transcription of a dense mix.</p>
+  </section>
+
   <section class="card">
     <h2>Export</h2>
     <div class="buttons">
@@ -537,6 +562,7 @@
 
 <script src="detect.js"></script>
 <script src="songs.js"></script>
+<script src="suite.js"></script>
 <script src="tuner.js"></script>
 <script src="app.js"></script>
 <script src="library.js"></script>

@@ -5,6 +5,17 @@ let fails = 0;
 const ok = (c, m) => { console.log((c ? 'PASS  ' : 'FAIL  ') + m); if (!c) fails++; };
 const names = (r) => r.notes.map((n) => SC.midiName(n.midi)).join(' ');
 const s = (midi, dur, o = {}) => Object.assign({ midi, dur, gap: 0.08 }, o);
+const midiEvents = (mf) => {
+  const out = []; let pos = 22, tick = 0;
+  while (pos < mf.length) {
+    let d = 0, b; do { b = mf[pos++]; d = (d << 7) | (b & 0x7f); } while (b & 0x80);
+    tick += d; const st = mf[pos++];
+    if (st === 0xff) { pos++; const len = mf[pos++]; pos += len; continue; }
+    if ((st & 0xf0) === 0xc0) { pos++; continue; }
+    out.push([tick, st & 0xf0]); pos += 2;
+  }
+  return out;
+};
 
 (async () => {
   const tune = [60, 62, 64, 65, 67, 65, 64, 62, 60, 62, 64, 64, 62, 62, 60, 60]; // 16 notes, about 8 s
@@ -126,6 +137,15 @@ const s = (midi, dur, o = {}) => Object.assign({ midi, dur, gap: 0.08 }, o);
     evs.push([tick, st & 0xf0]); pos += 2;
   }
   ok(JSON.stringify(evs) === JSON.stringify([[0, 0x90], [480, 0x80], [480, 0x90], [960, 0x80]]), 'MIDI: a note ends before the same pitch starts again, so neither is cut short (' + JSON.stringify(evs) + ')');
+  const overlapEvents = midiEvents(SC.midiFile([{ start: 0, end: 10, midi: 60 }, { start: 5, end: 6, midi: 60 }, { start: 7, end: 8, midi: 60 }]));
+  ok(JSON.stringify(overlapEvents) === JSON.stringify([[0, 0x90], [4800, 0x80], [4800, 0x90], [6720, 0x80], [6720, 0x90], [9600, 0x80]]),
+    'MIDI: a three-note same-pitch overlap chain articulates every start without a silent gap (' + JSON.stringify(overlapEvents) + ')');
+  const duplicateEvents = midiEvents(SC.midiFile([{ start: 0, end: 10, midi: 60 }, { start: 0, end: 5, midi: 60 }]));
+  ok(JSON.stringify(duplicateEvents) === JSON.stringify([[0, 0x90], [9600, 0x80]]),
+    'MIDI: exact duplicate pitch/start rows collapse to one note-on and retain the full overlap chain (' + JSON.stringify(duplicateEvents) + ')');
+  const subTickEvents = midiEvents(SC.midiFile([{ start: 0, end: 0.0001, midi: 60 }, { start: 0.0004, end: 0.01, midi: 60 }]));
+  ok(JSON.stringify(subTickEvents) === JSON.stringify([[0, 0x90], [0, 0x90], [1, 0x80], [10, 0x80]]),
+    'MIDI: distinct sub-tick coverage chains keep both note-ons while exact duplicates still collapse (' + JSON.stringify(subTickEvents) + ')');
 
   console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
   process.exit(fails ? 1 : 0);

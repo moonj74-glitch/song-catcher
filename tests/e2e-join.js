@@ -156,15 +156,44 @@ const snap = (p, id) => p.evaluate(async (id) => { const i = await SCCore.store.
     'A recording damaged before the upgrade (no SHA-256 yet) is repaired from a good copy, byte for byte, not added again as a copy');
   // (v0.9.5, from the review) a 23-minute WAV from before the 128 MB limit, imported and never analysed
   const BIG = 'idea_bigwav_test';
-  await p.evaluate(async ([src, id]) => {
-    const n = 68000000, buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf), put = (o, t) => { for (let i = 0; i < 4; i++) v.setUint8(o + i, t.charCodeAt(i)); };
-    put(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); put(8, 'WAVE'); put(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
-    v.setUint32(24, 48000, true); v.setUint32(28, 96000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); put(36, 'data'); v.setUint32(40, n * 2, true);
-    const i = Object.assign({}, await SCCore.store.get('ideas', src), { id, title: 'Long memo (test)', source: 'import', notes: [], cleared: [], line: null, duration: 0, analyzedAt: 0,
-      audioSize: buf.byteLength, audioCrc: SC.crc32(new Uint8Array(buf)), audioName: 'long.wav', audioMime: 'audio/wav', verifiedKey: '', exportRequestedKey: '', verifiedAt: 0, exportRequestedAt: 0 });
-    for (const k of ['audioSha256', 'beat', 'partOf', 'joinedFrom', 'marksResetAt']) delete i[k];
-    await SCCore.store.put('audio', { buf, mime: 'audio/wav', name: 'long.wav' }, id); await SCCore.store.put('ideas', i);
+  // Chrome 159 refuses one IndexedDB value above 133,169,152 bytes, slightly below Song Catcher's
+  // 128 MiB safety limit. Store this legacy fixture in small test-only chunks and reassemble it inside
+  // the browser for this one idea, so the real over-limit cut path is still exercised. No production
+  // code or size constant is changed, and no large value crosses the Playwright protocol.
+  // Harness stabilization: Vibe Computer Code, 2026-12-18.
+  const bigSetup = await p.evaluate(async ([src, id]) => {
+    try {
+      const n = 68000000, buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf), put = (o, t) => { for (let i = 0; i < 4; i++) v.setUint8(o + i, t.charCodeAt(i)); };
+      put(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); put(8, 'WAVE'); put(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+      v.setUint32(24, 48000, true); v.setUint32(28, 96000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); put(36, 'data'); v.setUint32(40, n * 2, true);
+      const i = Object.assign({}, await SCCore.store.get('ideas', src), { id, title: 'Long memo (test)', source: 'import', notes: [], cleared: [], line: null, duration: 0, analyzedAt: 0,
+        audioSize: buf.byteLength, audioCrc: SC.crc32(new Uint8Array(buf)), audioName: 'long.wav', audioMime: 'audio/wav', verifiedKey: '', exportRequestedKey: '', verifiedAt: 0, exportRequestedAt: 0 });
+      for (const k of ['audioSha256', 'beat', 'partOf', 'joinedFrom', 'marksResetAt']) delete i[k];
+      const chunkBytes = 32 * 1024 * 1024, chunks = Math.ceil(buf.byteLength / chunkBytes);
+      for (let at = 0, index = 0; at < buf.byteLength; at += chunkBytes, index++) {
+        const part = buf.slice(at, Math.min(buf.byteLength, at + chunkBytes));
+        await SCCore.store.put('audio', { buf: part, mime: 'audio/wav', name: 'long.wav chunk ' + index }, id + ':chunk:' + index);
+      }
+      await SCCore.store.put('ideas', i);
+      return { ok: true, total: buf.byteLength, chunks };
+    } catch (e) { return { ok: false, name: e.name, message: e.message, stack: e.stack }; }
   }, [verse, BIG]);
+  if (!bigSetup || !bigSetup.ok) throw new Error('Large-WAV setup failed: ' + JSON.stringify(bigSetup));
+  await p.evaluate(({ id, total, chunks }) => {
+    const originalGet = SCCore.store.get;
+    SCCore.store.get = async (store, key) => {
+      if (store !== 'audio' || key !== id) return originalGet(store, key);
+      const joined = new Uint8Array(total); let at = 0;
+      for (let index = 0; index < chunks; index++) {
+        const part = await originalGet(store, id + ':chunk:' + index);
+        if (!part) throw new Error('Missing large-WAV test chunk ' + index);
+        joined.set(new Uint8Array(part.buf), at); at += part.buf.byteLength;
+      }
+      if (at !== total) throw new Error('Large-WAV test chunks do not match the expected length');
+      return { buf: joined.buffer, mime: 'audio/wav', name: 'long.wav' };
+    };
+    return null;
+  }, { id: BIG, total: bigSetup.total, chunks: bigSetup.chunks });
   const openBig = async () => {
     await p.click('#nav [data-tab="capture"]'); await p.waitForFunction(() => SCCore.view === 'home');
     await p.locator('#ideaList li button', { has: p.locator('span.t', { hasText: /^Long memo \(test\)$/ }) }).click(); await p.waitForSelector('#edit:not([hidden])');

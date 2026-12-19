@@ -268,7 +268,13 @@ const showNote = (page, i) => page.evaluate((i) => {
   // (This test browser has no PDF viewer, so what the new window shows cannot be seen here; check
   // instead that it is given the PDF stored on the device, byte for byte.)
   await p.evaluate(() => { window.__opened = []; const o = window.open; window.open = (u, ...a) => { window.__opened.push(u); return o.call(window, u, ...a); }; });
-  await p.click('#stChart button:has-text("full screen")');
+  // Chrome 159 can click while the stage is still settling its scroll layout. Explicitly scroll the
+  // real button into view and let layout settle; do not substitute a synthetic DOM click.
+  // Harness stabilization: Vibe Computer Code, 2026-12-18.
+  const pdfButton = p.locator('#stChart button:has-text("full screen")');
+  await pdfButton.scrollIntoViewIfNeeded(); await p.waitForTimeout(200);
+  await pdfButton.click();
+  await p.waitForFunction(() => window.__opened.length > 0, null, { timeout: 5000 });
   const opened = await p.evaluate(async () => { const u = window.__opened[0]; if (!u) return null; const b = new Uint8Array(await (await fetch(u)).arrayBuffer()); return { u, crc: SC.crc32(b) }; });
   ok(opened && /^blob:/.test(opened.u) && opened.crc === fileCrc, 'The full-screen button opens the PDF stored on the device, byte for byte, so it works offline');
   errorsOk(p, 'PDF');
