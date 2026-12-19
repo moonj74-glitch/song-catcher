@@ -143,6 +143,17 @@ const names = (ms) => ms.map(NAME).join(' ');
     for (let i = 0; i < n; i++) x[i] += (rnd() * 2 - 1) * o.noise;
     const off = await notesOf(x, SR), on = await notesOf(x, SR, { ornaments: true }), want = notes.map((nt) => nt.midi).join();
     ok(off.join() === want && on.join() === want, `A benchmark melody over its repeating background noise gets no false low note after its last note: ${names(off)} / with ornaments ${names(on)}`);
+    // the live line over the same recording, kept as the app keeps it (ten readings a second of the last 8192 samples,
+    // with a ten-second memory of quiet and loud levels): it names the sung notes, and nothing in the 0.1 s gaps or after
+    // the last note (it flashed the buzz there as G#2 before)
+    const lv = [], seen = [], ends = [];
+    for (let end = 8192; end <= x.length; end += Math.round(SR / 10)) {
+      const tail = x.subarray(end - 8192, end), tl = SC.tailLevel ? SC.tailLevel(tail, SR) : 0; lv.push(tl); if (lv.length > 100) lv.shift();
+      const so = lv.slice().sort((p, q) => p - q), lp = SC.livePitch || (() => null), p = lp(tail, SR, lv.length >= 20 ? { background: so[Math.floor(so.length * 0.05)], loud: so[Math.floor(so.length * 0.95)] } : {});
+      if (p) { seen.push(Math.round(p.midi)); ends.push(end / SR); }
+    }
+    const sung = new Set(notes.map((nt) => nt.midi));
+    ok(seen.length > 15 && seen.every((m) => sung.has(m)) && notes.every((nt) => seen.includes(nt.midi)), `The live line over it names the sung notes only, never the buzz (${[...new Set(seen)].map(NAME).join(' ')})`);
   }
   { const sr = 44100, got = [];
     for (const kind of ['sine', 'harmonics']) for (const orn of [false, true]) {

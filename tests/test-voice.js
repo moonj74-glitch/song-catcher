@@ -5,6 +5,17 @@ let fails = 0;
 const ok = (c, m) => { console.log((c ? 'PASS  ' : 'FAIL  ') + m); if (!c) fails++; };
 const names = (r) => r.notes.map((n) => SC.midiName(n.midi)).join(' ');
 const s = (midi, dur, o = {}) => Object.assign({ midi, dur, gap: 0.08 }, o);
+const midiEvents = (mf) => {
+  const out = []; let pos = 22, tick = 0;
+  while (pos < mf.length) {
+    let d = 0, b; do { b = mf[pos++]; d = (d << 7) | (b & 0x7f); } while (b & 0x80);
+    tick += d; const st = mf[pos++];
+    if (st === 0xff) { pos++; const len = mf[pos++]; pos += len; continue; }
+    if ((st & 0xf0) === 0xc0) { pos++; continue; }
+    out.push([tick, st & 0xf0]); pos += 2;
+  }
+  return out;
+};
 
 (async () => {
   const tune = [60, 62, 64, 65, 67, 65, 64, 62, 60, 62, 64, 64, 62, 62, 60, 60]; // 16 notes, about 8 s
@@ -70,6 +81,25 @@ const s = (midi, dur, o = {}) => Object.assign({ midi, dur, gap: 0.08 }, o);
   r = await SC.analyze(contour(1.0, () => 64, dip(0.5)), SR, {});
   ok(names(r) === 'E4 E4', `Repeated notes with a re-attack stay separate (${names(r)})`);
 
+  // 10c. (Polish, Nov 15) The same note sung again after a short silent break ("da da da"; 20 ms of silence, shorter
+  // than one 46 ms analysis frame, whose loudness hardly dips across it) stays separate at 44.1 and 22.05 kHz.
+  // Paired: a held note whose loudness only half-dips for 10 ms, and slow tremolo, stay one note; low notes (below F2,
+  // whose loudness over a short window rises and falls with their own waveform) are left as before.
+  { const reps = (midi, count, dur, sr, o = {}) => { const tot = count * dur, x = new Float32Array(Math.round((tot + 0.4) * sr)), f = 440 * 2 ** ((midi - 69) / 12); let ph = 0;
+      for (let i = 0; i < x.length; i++) { const t = i / sr - 0.2; if (t < 0 || t > tot) continue; const u = t - Math.floor(t / dur) * dur;
+        let env = Math.min(1, t / 0.02, (tot - t) / 0.02);
+        if (o.gap) env = u > dur - o.gap ? 0 : env * Math.min(1, u / 0.008, (dur - o.gap - u) / 0.008);
+        if (o.half) for (let j = 1; j < count; j++) { const z = (t - j * dur) / 0.01; env *= 1 - 0.5 * Math.exp(-z * z); }
+        if (o.trem) env *= 1 - o.trem * (0.5 + 0.5 * Math.sin(2 * Math.PI * 5 * t));
+        ph += 2 * Math.PI * f / sr; x[i] = 0.25 * env * (Math.sin(ph) + 0.5 * Math.sin(2 * ph) + 0.3 * Math.sin(3 * ph)); }
+      return x; };
+    const counts = [];
+    for (const sr of [44100, 22050]) for (const [midi, dur] of [[64, 0.5], [64, 0.2], [69, 0.15], [57, 0.3]]) counts.push((await SC.analyze(reps(midi, 6, dur, sr, { gap: 0.02 }), sr, {})).notes.length);
+    ok(counts.every((c) => c === 6), `The same note sung six times with 20 ms silent breaks gives six notes (E4 at 500 and 200 ms, A4 at 150 ms, A3 at 300 ms, at 44.1 and 22.05 kHz: ${counts.join(' ')}; it was one long note)`);
+    const one = [];
+    for (const o of [{ half: true }, { trem: 0.4 }]) one.push(names(await SC.analyze(reps(64, 3, 0.4, 44100, o), 44100, {})));
+    ok(one.every((n) => n === 'E4'), `A held E4 whose loudness half-dips for 10 ms, or with slow tremolo, stays one note (${one.join(' / ')})`); }
+
   // 11. Octave jumps across a rest are never folded
   r = await SC.analyze(voice([s(60, .4, { gap: .2 }), s(72, .15, { gap: .2 }), s(60, .4)]), SR, {});
   ok(names(r) === 'C4 C5 C4', `A short note an octave away after a rest is kept (${names(r)})`);
@@ -107,6 +137,15 @@ const s = (midi, dur, o = {}) => Object.assign({ midi, dur, gap: 0.08 }, o);
     evs.push([tick, st & 0xf0]); pos += 2;
   }
   ok(JSON.stringify(evs) === JSON.stringify([[0, 0x90], [480, 0x80], [480, 0x90], [960, 0x80]]), 'MIDI: a note ends before the same pitch starts again, so neither is cut short (' + JSON.stringify(evs) + ')');
+  const overlapEvents = midiEvents(SC.midiFile([{ start: 0, end: 10, midi: 60 }, { start: 5, end: 6, midi: 60 }, { start: 7, end: 8, midi: 60 }]));
+  ok(JSON.stringify(overlapEvents) === JSON.stringify([[0, 0x90], [4800, 0x80], [4800, 0x90], [6720, 0x80], [6720, 0x90], [9600, 0x80]]),
+    'MIDI: a three-note same-pitch overlap chain articulates every start without a silent gap (' + JSON.stringify(overlapEvents) + ')');
+  const duplicateEvents = midiEvents(SC.midiFile([{ start: 0, end: 10, midi: 60 }, { start: 0, end: 5, midi: 60 }]));
+  ok(JSON.stringify(duplicateEvents) === JSON.stringify([[0, 0x90], [9600, 0x80]]),
+    'MIDI: exact duplicate pitch/start rows collapse to one note-on and retain the full overlap chain (' + JSON.stringify(duplicateEvents) + ')');
+  const subTickEvents = midiEvents(SC.midiFile([{ start: 0, end: 0.0001, midi: 60 }, { start: 0.0004, end: 0.01, midi: 60 }]));
+  ok(JSON.stringify(subTickEvents) === JSON.stringify([[0, 0x90], [0, 0x90], [1, 0x80], [10, 0x80]]),
+    'MIDI: distinct sub-tick coverage chains keep both note-ons while exact duplicates still collapse (' + JSON.stringify(subTickEvents) + ')');
 
   console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
   process.exit(fails ? 1 : 0);

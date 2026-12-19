@@ -340,6 +340,10 @@ const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
     const before = JSON.stringify(tune(MARY, 100)), notesT = tune(MARY, 100);
     L.moodArrangements(notesT, { bpm: 200 }); L.tempoChoices(notesT); L.suggestChords(notesT, { mood: 'dark', bpm: 50 });
     ok(JSON.stringify(notesT) === before, 'Moods and tempo choices never change the notes they are given');
+    const vr = (ms) => L.vocalRange(ms.map((m) => ({ midi: m })));
+    ok(vr([]) === null && vr([64]).words === 'E4, one note' && vr([60, 67]).words === 'C4 to G4, a 5th (7 semitones)' && vr([40, 52]).words === 'E2 to E3, an octave (12 semitones)' &&
+      vr([28, 57, 96]).words === 'E1 to C7, 5 octaves and a minor 6th (68 semitones)' && vr([96, 28, 57]).low === 28 && vr([24, 108]).words === 'C1 to C8, 7 octaves (84 semitones)',
+      'The range of the notes in plain words, lowest to highest, from C1 to C8: ' + vr([28, 57, 96]).words);
   }
   const chordTones = mary.segments.every((x) => x.pcs.length === 3 && x.fit >= 0 && x.fit <= 1);
   ok(chordTones, 'Each bar says which notes the chord has and how much of the melody in that bar belongs to it');

@@ -140,6 +140,20 @@ const view = (p) => p.evaluate(() => ({ mood: (document.querySelector('#swMoods 
     'A backup restored into an empty library brings back all three takes byte for byte with their notes and corrections, the option only on take one, and the song with its mood chords');
   await fresh.context.close();
 
+  // 7b. a preview of the notes, or of chords, stops when the notes change (an edit, Undo); your own recording playing
+  //     alone keeps playing while you correct
+  {
+    await openTitled(p, 'Take one');
+    await p.evaluate(() => { const n = SongCatcher.cur.idea.notes.find((x) => !x.edited) || SongCatcher.cur.idea.notes[0]; SongCatcher.cur.sel = n.id; });
+    const playingAfter = async (start, action) => { await p.evaluate(start); await p.waitForTimeout(250); const before = await p.evaluate(() => SongCatcher.playing); await p.evaluate(action); await p.waitForTimeout(150); const after = await p.evaluate(() => SongCatcher.playing); await p.evaluate(() => SongCatcher.stopPlayback()); return [before, after]; };
+    const a = await playingAfter(() => SongCatcher.startPlayback('notes'), () => SongCatcher.act('up'));
+    const b2 = await playingAfter(() => SongCatcher.startPlayback('orig'), () => SongCatcher.act('down'));
+    const c = await playingAfter(() => document.querySelector('#swMoods .sw-mood[data-mood="warm"]').click(), () => SongCatcher.act('undo'));
+    const d = await playingAfter(() => document.querySelector('#chPlayRec').click(), () => SongCatcher.act('redo'));
+    ok(a[0] === 'notes' && a[1] === '' && b2[0] === 'orig' && b2[1] === 'orig' && /chords/.test(c[0]) && c[1] === '' && d[0] === 'orig+chords' && d[1] === '',
+      `A preview of the notes or of chords stops when the notes change (edit ${a.join('→') || '-'}, Undo ${c.join('→') || '-'}, Redo ${d.join('→') || '-'}); your recording alone keeps playing through an edit (${b2.join('→')})`);
+  }
+
   // 8. iPhone-sized layout with both features on screen
   await openTitled(p, 'Take one');
   const lay = await p.evaluate(() => ({ wide: document.documentElement.scrollWidth <= document.documentElement.clientWidth,

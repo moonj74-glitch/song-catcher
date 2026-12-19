@@ -1,7 +1,7 @@
 /* Song Catcher — Stage 1 prototype app. No build step, no dependencies. */
 (() => {
   'use strict';
-  const VERSION = '0.9.5';
+  const VERSION = '0.10.1-draft';
   const $ = (s) => document.querySelector(s);
   /* What the other parts of the app (library.js, perform.js) can use and hook into. */
   const core = {
@@ -226,7 +226,7 @@
       active: true, stream, startedAt, sr: c.sampleRate, session, parts: [], partLen: 0, idx: 0,
       captured: 0, saved: 0, held: [], memory: [], failed: false, failError: '', peak: 0, workletFailed: '',
       zeroRun: 0, lastData: performance.now(), writing: Promise.resolve(), level: 0, src: null, node: null, sink: null, wake: null,
-      gaps: 0, interruptTimer: null, tail: new Float32Array(8192), trace: [], live: 0, beat: recBeat(), firstAt: null, beatRaf: 0, samplesIn: 0,
+      gaps: 0, interruptTimer: null, tail: new Float32Array(8192), trace: [], levels: [], live: 0, beat: recBeat(), firstAt: null, beatRaf: 0, samplesIn: 0,
     });
     try {
       const src = c.createMediaStreamSource(stream);
@@ -307,7 +307,12 @@
     try {
       // the same three readings as the analysis of the saved recording (SC.livePitch), so the live line and the notes
       // found afterwards agree from the lowest to the highest notes (it used to stop at 70 and 1500 Hz)
-      const p = SC.livePitch(Rec.tail, Rec.sr);
+      // the recording's quiet and loud levels over the last ten seconds, so that steady background noise is not named
+      // as a low note (the same rule as the analysis of the saved recording)
+      const lv = Rec.levels || (Rec.levels = []);
+      lv.push(SC.tailLevel(Rec.tail, Rec.sr)); if (lv.length > 100) lv.shift();
+      const sorted = lv.slice().sort((a, b) => a - b);
+      const p = SC.livePitch(Rec.tail, Rec.sr, lv.length >= 20 ? { background: sorted[Math.floor(sorted.length * 0.05)], loud: sorted[Math.floor(sorted.length * 0.95)] } : {});
       const now = (Date.now() - Rec.startedAt) / 1000;
       const midi = p ? p.midi : null;
       Rec.trace.push({ t: now, midi });
@@ -732,17 +737,56 @@
     else if (msg) notice(msg, keep);
   }
   /* A fingerprint of everything that matters in an idea: the exact recording bytes, the title,
-     the guitar octave setting, the notes with their protected spans, and the record of deleted
-     notes. Two ideas with the same fingerprint are the same. (Only the tab's spacing and fingering,
-     display preferences, are left out.) The fingerprint describes the idea; whether the recording itself is
-     really stored is always checked separately against the stored bytes. */
+     the guitar octave setting, the notes with their protected spans, the record of deleted
+     notes, and any explicit Suite tempo/key/chord facts. Two ideas with the same fingerprint are
+     the same. (Only display preferences are left out.) The fingerprint describes the idea; whether
+     the recording itself is really stored is always checked separately against the stored bytes. */
   const KEY_SCHEMA = 4;
-  function contentKey(idea, audioCrc, audioSha256) {
+  // Schema 4 covers the meaningful fields, not their JSON property order. Suite
+  // fingerprints ignore derived status and unknown fields; legacy raw keys remain
+  // accepted for marks written before this canonicalization fix. Vibe Computer Code.
+  function suiteFields(value, fields) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+    const out = {};
+    for (const field of fields) out[field] = value[field];
+    return out;
+  }
+  function canonicalSuiteFingerprint(idea) {
+    if (!idea.suite && !idea.beat) return null;
+    const hasSuiteTempo = idea.suite && Object.prototype.hasOwnProperty.call(idea.suite, 'tempo');
+    const tempo = hasSuiteTempo ? suiteFields(idea.suite.tempo,
+      ['bpm', 'beatsPerBar', 'origin', 'source', 'sourceDetail']) :
+      (idea.beat ? { recordedBeat: suiteFields(idea.beat, ['bpm', 'beats']) } : null);
+    const key = idea.suite ? suiteFields(idea.suite.key || null, ['name', 'source', 'sourceDetail']) : null;
+    const rawChords = idea.suite ? idea.suite.chords || [] : [];
+    const chords = Array.isArray(rawChords) ? rawChords.map((row) =>
+      suiteFields(row, ['start', 'end', 'chord', 'source', 'sourceDetail'])) : rawChords;
+    return [{ tempo, key, chords }];
+  }
+  function rawSuiteFingerprint(idea) {
+    const hasSuiteTempo = idea.suite && Object.prototype.hasOwnProperty.call(idea.suite, 'tempo');
+    const effectiveSuiteTempo = hasSuiteTempo ? idea.suite.tempo : (idea.beat ? { recordedBeat: idea.beat } : null);
+    return idea.suite || idea.beat ? [{ tempo: effectiveSuiteTempo,
+      key: idea.suite ? idea.suite.key || null : null, chords: idea.suite ? idea.suite.chords || [] : [] }] : null;
+  }
+  function contentKeyFromSuite(idea, audioSha256, suite) {
     const a = audioSha256 || idea.audioSha256 || 'unchecked';
     const gt = guitarKey(idea);
     const body = JSON.stringify([idea.title, String(idea.octaveMode == null ? 'auto' : idea.octaveMode),
-      (idea.notes || []).map((n) => [n.start, n.end, n.midi, !!n.edited, SC.protectedSpan(n)]), idea.cleared || []].concat(gt ? [gt] : []));
+      (idea.notes || []).map((n) => [n.start, n.end, n.midi, !!n.edited, SC.protectedSpan(n)]), idea.cleared || []]
+      .concat(gt ? [gt] : [], suite || []));
     return 'k4-' + a + '-' + SC.sha256(new TextEncoder().encode(body));
+  }
+  function contentKey(idea, audioCrc, audioSha256) {
+    return contentKeyFromSuite(idea, audioSha256, canonicalSuiteFingerprint(idea));
+  }
+  function legacyContentKey(idea, audioCrc, audioSha256) {
+    return contentKeyFromSuite(idea, audioSha256, rawSuiteFingerprint(idea));
+  }
+  function contentKeyMatches(idea, expected, audioCrc, audioSha256) {
+    if (!expected) return false;
+    return contentKey(idea, audioCrc, audioSha256) === expected ||
+      legacyContentKey(idea, audioCrc, audioSha256) === expected;
   }
   // The guitar the tab is for (since v0.7.0): absent, or standard tuning with no capo, leaves the
   // fingerprint exactly as before, so existing checked copies stay checked.
@@ -1064,6 +1108,12 @@
     if (inc.fingering != null && !(typeof inc.fingering === 'string' && SC.FINGERINGS.includes(inc.fingering))) return bad('its fingering preference is damaged');
     if (inc.ornaments === false) delete inc.ornaments; // (off is stored as absent)
     if (inc.ornaments != null && inc.ornaments !== true) return bad('its detection option is damaged');
+    if (inc.vocalFocus === false) delete inc.vocalFocus;
+    if (inc.vocalFocus != null && inc.vocalFocus !== true) return bad('its detection option is damaged');
+    if (inc.suite != null) {
+      try { window.SongSuite.validateSuite(inc.suite, window.SongLib); }
+      catch (e) { return bad('its Suite tempo, key or chord facts are damaged: ' + e.message); }
+    }
     if (inc.guitar != null && (typeof inc.guitar !== 'object' || (inc.guitar.tuning != null && !isTuning(inc.guitar.tuning)) ||
       (inc.guitar.capo != null && !(Number.isInteger(inc.guitar.capo) && inc.guitar.capo >= 0 && inc.guitar.capo <= 11)))) return bad('its guitar tuning or capo setting is damaged');
     SC.ensureSpans(inc.notes); // copies made by version 0.1.0 have no spans; give them the same ones a migrated library gets
@@ -1487,9 +1537,8 @@
 
   function exportStatus(i, hasAudio) {
     if (hasAudio === false) return { ok: false, short: 'Recording missing', long: 'The original recording for this idea is missing from this device, so no complete copy can be made from here. Restore it from a Song Catcher copy or backup.' };
-    const key = contentKey(i);
-    if (i.verifiedKey && i.verifiedKey === key) return { ok: true, short: 'Copy checked', long: `On ${fmtDate(i.verifiedAt)} Song Catcher read back a saved file and confirmed it holds this exact recording and these notes. Song Catcher cannot see where that file is kept now, so keep it somewhere safe.` };
-    if (i.exportRequestedKey && i.exportRequestedKey === key) return { ok: false, short: 'Download requested', long: `A download of this version was requested on ${fmtDate(i.exportRequestedAt)}, but Song Catcher cannot tell whether the file was saved. To confirm it, use \u201cCheck a saved file\u201d on the home screen and choose the downloaded file.` };
+    if (i.verifiedKey && contentKeyMatches(i, i.verifiedKey)) return { ok: true, short: 'Copy checked', long: `On ${fmtDate(i.verifiedAt)} Song Catcher read back a saved file and confirmed it holds this exact recording and these notes. Song Catcher cannot see where that file is kept now, so keep it somewhere safe.` };
+    if (i.exportRequestedKey && contentKeyMatches(i, i.exportRequestedKey)) return { ok: false, short: 'Download requested', long: `A download of this version was requested on ${fmtDate(i.exportRequestedAt)}, but Song Catcher cannot tell whether the file was saved. To confirm it, use \u201cCheck a saved file\u201d on the home screen and choose the downloaded file.` };
     if (i.marksResetAt && !((i.verifiedAt || 0) > i.marksResetAt) && !((i.exportRequestedAt || 0) > i.marksResetAt)) return { ok: false, short: 'Check your copy again', long: 'Song Catcher now checks copies with a stronger fingerprint (since version 0.9.3), so your earlier copy has not been checked that way yet. Nothing here has changed. Use “Check a saved file” on your latest backup or copy, or make a new one.' };
     if (i.verifiedAt || i.exportRequestedAt) return { ok: false, short: 'Changed since your copy', long: 'This idea has changed since your last copy. Download a new copy to keep the latest version outside this browser.' };
     return { ok: false, short: 'On this device only', long: 'Saved on this device only. No copy has been downloaded yet.' };
@@ -1519,6 +1568,7 @@
     $('#title').value = idea.title;
     $('#sens').value = idea.sensitivity;
     $('#ornaments').checked = idea.ornaments === true;
+    $('#vocalFocus').checked = idea.vocalFocus === true; renderFsTrack(); $('#fsInfo').textContent = '';
     $('#zoom').value = idea.view.zoom;
     $('#spacing').value = idea.spacing;
     $('#gFinger').value = SC.FINGERINGS.includes(idea.fingering) ? idea.fingering : 'easy';
@@ -1546,8 +1596,70 @@
     });
     if(ab.duration>1800 || ab.numberOfChannels>2 || ab.sampleRate>96000 || ab.length*ab.numberOfChannels>60000000) throw new Error('audio-limit');
     const ch = []; for (let i = 0; i < ab.numberOfChannels; i++) ch.push(ab.getChannelData(i));
-    return { mono: SC.mixToMono(ch), sr: ab.sampleRate, duration: ab.duration };
+    return { mono: SC.mixToMono(ch), ch, sr: ab.sampleRate, duration: ab.duration };
   }
+
+  /* Full song (prototype): an isolated vocal, its instrumental and a chord track, all worked out from the stored
+     recording, which is only read. The chord track is editable here and kept by copying it (like the suggestions). */
+  let fsTrack = { id: null, segs: [] }, fsBusy = false;
+  // a long song takes a while: progress in the card, and leaving the idea stops the work (it is only ever worked out again)
+  async function fsSplit(what, part) {
+    const id = cur.idea.id, stale = () => !cur || cur.idea.id !== id, a = await decodeAudio(id);
+    if (a.ch.length < 2) return { mono: true, mix: a.mono, sr: a.sr, stale };
+    const s = await SC.splitCentre(a.ch[0], a.ch[1], a.sr, { part, shouldCancel: stale, onProgress: (p) => { if (!stale()) $('#fsInfo').textContent = `${what}: ${Math.round(p * 100)} %`; } });
+    return Object.assign(s, { sr: a.sr, stale });
+  }
+  // the notes and the full-song work each decode and transform the whole song: never both at once
+  const fsWaitForNotes = () => { if ($('#progress').hidden) return false; notice('Wait until the notes are found, then try again.'); return true; };
+  // one job at a time: the three buttons are off while one runs, so a tap never seems to do nothing
+  function fsWorking(on) { fsBusy = on; for (const b of ['#fsVocal', '#fsInst', '#fsChords']) $(b).disabled = on; }
+  async function fsDownload(part) {
+    if (fsBusy || fsWaitForNotes()) return; fsWorking(true);
+    let s; try { s = await fsSplit(part === 'vocal' ? 'Making the isolated vocal' : 'Making the instrumental', part); }
+    catch (e) { $('#fsInfo').textContent = ''; if (!/cancelled/.test(e && e.message)) notice('This recording could not be read on this device (' + (e && e.message === 'audio-limit' ? 'it is too long to decode here' : errName(e)) + '). It is unchanged.', true); return; }
+    finally { fsWorking(false); }
+    if (s.stale()) return; // another idea is open now: nothing from this one belongs on its screen
+    $('#fsInfo').textContent = '';
+    if (s.mono) { notice('This recording is mono (one channel), so it cannot be split into a vocal and an instrumental. It is unchanged.', true); return; }
+    // deliver: phones also get "Share or Save to Files", a tap of their own (iPhone may drop a download started this late)
+    deliver(new Blob([SC.encodeWav(SC.floatToInt16(s[part]), s.sr)], { type: 'audio/wav' }), `${cur.idea.title || 'Song'} - ${part === 'vocal' ? 'isolated vocal' : 'instrumental'} (prototype).wav`);
+  }
+  const fsStopStale = () => { if (play.on && play.chords && play.chords.fromTrack) stopPlayback(); };
+  function renderFsTrack() {
+    if (fsTrack.id !== cur.idea.id) fsTrack = { id: cur.idea.id, segs: [] };
+    const box = $('#fsTrack'), segs = fsTrack.segs; box.innerHTML = ''; $('#fsCopy').disabled = $('#fsToSong').disabled = !segs.length; $('#fsPlay').disabled = !segs.length || !cur.audioEl; $('#fsPlayChords').disabled = !segs.length;
+    // every edit marks the track as yours and stops the chord track if it is playing (it would no longer match; the
+    // recording or a preview playing alone goes on); a rebuilt row gets the keyboard focus back
+    const edited = (focus, what) => { fsTrack.edited = true; fsStopStale(); renderFsTrack(); if (focus != null) { const r = $('#fsTrack').children[focus], c = r && r.querySelector(what || 'select'); if (c && !c.disabled) c.focus(); } };
+    segs.forEach((sg, i) => {
+      const row = document.createElement('div'); row.className = 'fs-row'; row.setAttribute('role', 'listitem');
+      const sel = document.createElement('select'); sel.setAttribute('aria-label', `Chord ${i + 1}`);
+      for (const k of [...CHORD_KEYS, 'N']) sel.appendChild(Object.assign(document.createElement('option'), { value: k, textContent: k === 'N' ? 'No chord' : k }));
+      sel.value = CHORD_KEYS.includes(sg.chord) ? sg.chord : 'N';
+      sel.onchange = () => { sg.chord = sel.value; fsTrack.edited = true; fsStopStale(); };
+      const st = Object.assign(document.createElement('input'), { type: 'number', step: '0.1', min: '0', value: sg.start.toFixed(1), disabled: i === 0 });
+      st.setAttribute('aria-label', `Chord ${i + 1} starts at (seconds)`);
+      st.onchange = () => { // moving a boundary moves the end of the chord before it; it cannot pass either neighbour
+        if (st.value.trim() === '' || !Number.isFinite(+st.value)) { st.value = sg.start.toFixed(1); return; } // not a time: put it back
+        const p = segs[i - 1], v = Math.min(sg.end - 0.1, Math.max(p.start + 0.1, +st.value));
+        sg.start = p.end = Math.round(v * 10) / 10; edited(i, 'input');
+      };
+      const split = Object.assign(document.createElement('button'), { type: 'button', textContent: 'Split', disabled: sg.end - sg.start < 0.2, title: 'Make this chord two, each half as long, to add a chord change' });
+      split.setAttribute('aria-label', `Split chord ${i + 1} in two`);
+      split.onclick = () => {
+        const mid = Math.min(sg.end - 0.1, Math.max(sg.start + 0.1, Math.round((sg.start + sg.end) * 5) / 10));
+        segs.splice(i + 1, 0, { start: mid, end: sg.end, chord: sg.chord }); sg.end = mid; edited(i + 1);
+      };
+      const del = Object.assign(document.createElement('button'), { type: 'button', textContent: 'Remove', disabled: segs.length < 2, title: 'Remove this chord change; the chord before it (or after it, for the first) takes its time' });
+      del.setAttribute('aria-label', `Remove chord ${i + 1}`);
+      del.onclick = () => { if (i) segs[i - 1].end = sg.end; else segs[1].start = 0; segs.splice(i, 1); edited(Math.max(0, i - 1)); };
+      const end = Object.assign(document.createElement('span'), { className: 'fs-end', textContent: ` s to ${sg.end.toFixed(1)} s` });
+      row.append(sel, ' from ', st, end, split, del);
+      box.appendChild(row);
+    });
+    renderSuite();
+  }
+  const fsText = () => `Chord track of “${cur.idea.title}” (heard in the ${fsTrack.from}; Song Catcher prototype, check it by ear):\n` + fsTrack.segs.map((s) => `${fmtTime(s.start)}–${fmtTime(s.end)}  ${s.chord === 'N' ? '(no chord)' : s.chord}`).join('\n');
 
   /* mode: 'first' (new idea), 'keep' (detect again, protecting corrections), 'fresh' (start over) */
   let analysisSerial = 0;
@@ -1555,6 +1667,7 @@
     const editor = cur; if (!editor) return;
     // Detect again and Start over replace the notes: a preview still playing the old notes and chords would no
     // longer match the screen, so it stops first, as the Stop button would (found when integrating SONG WRITERv1/v3)
+    if ((mode === 'keep' || mode === 'fresh') && fsBusy) { notice('Wait until the full-song work in progress has finished, then detect again.'); return; }
     if ((mode === 'keep' || mode === 'fresh') && play.on) stopPlayback();
     const idea = editor.idea, job = ++analysisSerial;
     const current = () => cur === editor && job === analysisSerial;
@@ -1562,7 +1675,10 @@
     try {
       const a = await decodeAudio(idea.id);
       if (!current()) return;
-      const r = await SC.analyze(a.mono, a.sr, { sensitivity: +idea.sensitivity, ornaments: idea.ornaments === true, shouldCancel:()=>!current() }, (p) => { if (current()) $('#pfill').style.width = Math.round(p * 100) + '%'; });
+      if (idea.vocalFocus === true && a.ch.length < 2) notice('This recording is mono (one channel), so the notes were found in the whole mix: it cannot be split.');
+      const src = idea.vocalFocus === true && a.ch.length === 2 ? await SC.centreFocus(a.ch[0], a.ch[1], { sr: a.sr, shouldCancel: () => !current(), onProgress: (p) => { if (current()) $('#pfill').style.width = Math.round(p * 100) + '%'; } }) : a.mono; // (Full song, prototype; the bar then starts again for the notes)
+      if (!current()) return;
+      const r = await SC.analyze(src, a.sr, { sensitivity: +idea.sensitivity, ornaments: idea.ornaments === true, shouldCancel:()=>!current() }, (p) => { if (current()) $('#pfill').style.width = Math.round(p * 100) + '%'; });
       if (!current()) return; // navigation or a newer detection owns the screen now
       if (mode === 'keep' || mode === 'fresh') pushUndo();
       if (mode === 'keep') idea.notes = SC.mergeKeepingEdits(r.notes, idea.notes, idea.cleared);
@@ -1582,8 +1698,13 @@
   }
 
   const snap = () => JSON.stringify({ n: cur.idea.notes, c: cur.idea.cleared || [] });
-  function applySnap(t) { const o = JSON.parse(t); cur.idea.notes = o.n; cur.idea.cleared = o.c; }
+  // A preview that plays the notes, or chords worked out from them, goes out of date the moment the notes change: it
+  // stops, as the Stop button would. Your own recording playing alone is not out of date and keeps playing, so you can
+  // listen while you correct. (Every change to the notes passes through pushUndo, and Undo/Redo through applySnap.)
+  function stopStalePreview() { if (play.on && (play.mode !== 'orig' || play.chords)) stopPlayback(); }
+  function applySnap(t) { stopStalePreview(); const o = JSON.parse(t); cur.idea.notes = o.n; cur.idea.cleared = o.c; }
   function pushUndo() {
+    stopStalePreview();
     cur.undo.push(snap());
     if (cur.undo.length > 150) cur.undo.shift();
     cur.redo = [];
@@ -1678,7 +1799,7 @@
   function renderAll() {
     renderMsg();
     range = pitchRange();
-    drawRoll(); drawRuler(); renderNoteBar(); renderChords(); renderTab(); renderMelody(); renderSheet(); renderAnaInfo(); updateTimeRead();
+    drawRoll(); drawRuler(); renderNoteBar(); renderChords(); renderTab(); renderMelody(); renderSheet(); renderAnaInfo(); updateTimeRead(); renderSuite();
   }
   /* The melody as note names, large and in order — the fundamental view of what was sung. This is a
      view only: it never changes the notes, the recording or the original detection. Tapping a chip
@@ -2307,6 +2428,8 @@
     $('#swProgLabel').textContent = chordOpts.mood ? `Chords · ${moodLabel(chordOpts.mood)}` : 'Chords';
     const prog = r.segments.map((x) => x.chord), shown = prog.slice(0, 12).join(' ') + (prog.length > 12 ? ' …' : '');
     $('#swProg').textContent = shown;
+    // the range of the notes as they stand, lowest to highest (helps to check that the lowest and highest were caught)
+    const vr = window.SongLib.vocalRange(cur.idea.notes); $('#swRange').textContent = vr ? vr.words : '';
     // what the chosen mood does, and whether the melody leaves it room
     const note = $('#swMoodNote');
     if (chordOpts.mood) {
@@ -2329,6 +2452,15 @@
     }
   }
   function chordNow(t) {
+    // the chord track's row that is sounding now lights up (and is announced as current), kept in view inside the list
+    const box = $('#fsTrack'), live = t != null && play.chords && play.chords.fromTrack;
+    fsTrack.segs.forEach((sg, i) => {
+      const row = box.children[i], on = !!(live && t >= sg.start && t < sg.end);
+      if (!row || row.classList.contains('now') === on) return;
+      row.classList.toggle('now', on);
+      if (on) { row.setAttribute('aria-current', 'true'); if (row.offsetTop < box.scrollTop || row.offsetTop + row.offsetHeight > box.scrollTop + box.clientHeight) box.scrollTop = row.offsetTop - 8; } // the list is positioned, so offsetTop is inside it
+      else row.removeAttribute('aria-current');
+    });
     if (t == null) { swPlaying = null; for (const b of document.querySelectorAll('#swMoods .sw-mood')) b.classList.remove('playing'); }
     for (const b of document.querySelectorAll('#chStrip .chip')) {
       const sg = t != null && play.chords && play.chords[+b.dataset.seg];
@@ -2683,8 +2815,8 @@
     if (from >= dur - 0.05) from = 0;
     const to = r ? r.b : dur;
     const speed = +$('#speed').value;
-    const wantOrig = mode !== 'notes' && cur.audioEl;
-    const wantNotes = mode !== 'orig';
+    const wantOrig = mode !== 'notes' && mode !== 'chords' && cur.audioEl; // 'chords': the chord track alone
+    const wantNotes = mode !== 'orig' && mode !== 'chords';
     const gen = play.gen = (play.gen || 0) + 1; // a newer tap on Play makes this one stand down quietly
     Object.assign(play, { on: true, mode, from, to, speed, t: from, oscs: [], startCtx: 0, chords: chords || null });
     if (wantOrig) {
@@ -2712,7 +2844,7 @@
         if (when + (e - s) / speed < c.currentTime) continue;
         play.oscs.push(...voiceNote(c, n.midi, Math.max(c.currentTime, when), (e - s) / speed, mode === 'both' ? 0.16 : 0.22, instr()));
       }
-    } else play.startCtx = c.currentTime;
+    } else play.startCtx = c.currentTime + 0.04; // the same start the chords get when nothing else plays
     if (chords) {
       // the chords follow the same clock as the notes (or the recording)
       const t0 = wantNotes ? play.startCtx : c.currentTime + 0.04 - (wantOrig ? cur.audioEl.currentTime - from : 0) / speed;
@@ -2749,6 +2881,131 @@
     const was = play.on;
     play.on = false; play.noteId = null; play.chords = null; chordNow(null);
     if (was && cur) { drawRoll(); drawRuler(); renderTab(); renderMelody(); renderSheet(); updateTimeRead(); }
+  }
+
+  /* ================= Suite lanes 1–2 (local capture and draft notation) =================
+     Explicit facts only: this card never reads the chord card's automatic tempo/key/chord guesses.
+     Author: Vibe Computer Code, 2026-12-18. */
+  function suiteState() { return window.SongSuite.normalizeSuite(cur.idea, window.SongLib); }
+  function suiteBusy() { return fsBusy || !$('#progress').hidden; }
+  function renderSuite() {
+    if (!cur || !$('#suiteCard')) return;
+    const bpm = $('#suiteBpm'), beats = $('#suiteBeats'), key = $('#suiteKey');
+    let s;
+    try { s = suiteState(); }
+    catch (e) {
+      $('#suiteStatus').textContent = 'Suite facts are damaged: ' + errName(e) + ' No package was created; restore a checked copy or correct the imported data.';
+      $('#suiteCapture').disabled = $('#suiteNotation').disabled = $('#suiteUseFsChords').disabled = true;
+      $('#suiteBpmDown').disabled = $('#suiteBpmUp').disabled = true;
+      return;
+    }
+    if (!key.dataset.ready) {
+      for (const k of CHORD_KEYS) key.appendChild(Object.assign(document.createElement('option'), { value: k, textContent: k.endsWith('m') ? k.slice(0, -1) + ' minor' : k + ' major' }));
+      key.dataset.ready = '1';
+    }
+    const keyName = s.key.name || '';
+    // A valid imported spelling outside the short chord-card list still gets its own option;
+    // assigning select.value must never silently turn it into a blank/pending key on the next edit.
+    for (const option of Array.from(key.options)) if (option.dataset.importedSpelling === '1') option.remove();
+    if (keyName && !Array.from(key.options).some((o) => o.value === keyName)) {
+      const option = Object.assign(document.createElement('option'), { value: keyName, textContent: keyName + ' (imported spelling)' });
+      option.dataset.importedSpelling = '1'; key.appendChild(option);
+    }
+    if (document.activeElement !== bpm) bpm.value = s.tempo.bpm == null ? '' : String(s.tempo.bpm);
+    if (document.activeElement !== beats) beats.value = String(s.tempo.beatsPerBar || 4);
+    key.value = keyName;
+    const tempo = s.tempo.status === 'PENDING_ANALYSIS' ? 'Tempo: PENDING (not guessed).' : `Tempo: ${s.tempo.bpm} BPM, ${s.tempo.beatsPerBar} beats/bar (${s.tempo.source}).`;
+    const keyWords = s.key.status === 'PENDING_ANALYSIS' ? 'Key: PENDING (not guessed).' : `Key: ${s.key.name} (${s.key.source}).`;
+    const chords = !s.chords.length ? 'Chords: PENDING.' : `Chords: ${s.chords.length} draft row(s); review required.`;
+    $('#suiteStatus').textContent = tempo + ' ' + keyWords + ' ' + chords + ' Accuracy is DO NOT KNOW until listening and human notation review.';
+    $('#suiteUseFsChords').disabled = !(fsTrack.id === cur.idea.id && fsTrack.segs.some((x) => x.chord !== 'N'));
+    $('#suiteBpmDown').disabled = $('#suiteBpmUp').disabled = s.tempo.bpm == null;
+    $('#suiteCapture').disabled = $('#suiteNotation').disabled = suiteBusy();
+  }
+  function saveSuiteInputs(event) {
+    let before;
+    try { before = suiteState(); }
+    catch (e) { notice('Suite facts were not saved because the stored data is damaged: ' + errName(e), true); return; }
+    const field = event && event.target ? event.target.id : 'suiteBpm';
+    const raw = $('#suiteBpm').value.trim(), bpm = raw === '' ? null : Number(raw);
+    const beatsPerBar = Number($('#suiteBeats').value), keyName = $('#suiteKey').value || null;
+    const sameTempo = before.tempo.bpm === bpm && before.tempo.beatsPerBar === beatsPerBar, sameKey = before.key.name === keyName;
+    const tempoSource = sameTempo ? before.tempo.source : (!before.tempo.bpm || before.tempo.source === 'USER_ENTERED' ? 'USER_ENTERED' : 'USER_EDITED');
+    const tempoDetail = sameTempo ? before.tempo.sourceDetail : (before.tempo.bpm == null ? '' :
+      'Edited from ' + before.tempo.source + (before.tempo.sourceDetail ? ': ' + before.tempo.sourceDetail : ''));
+    const keySource = sameKey ? before.key.source : (!before.key.name || before.key.source === 'USER_ENTERED' ? 'USER_ENTERED' : 'USER_EDITED');
+    const keyDetail = sameKey ? before.key.sourceDetail : (before.key.name == null ? '' :
+      'Edited from ' + before.key.source + (before.key.sourceDetail ? ': ' + before.key.sourceDetail : ''));
+    const next = {
+      key: keyName ? { name: keyName, source: keySource, sourceDetail: keyDetail } :
+        { name: null, source: null, sourceDetail: '' },
+      chords: before.chords
+    };
+    const stored = cur.idea.suite && typeof cur.idea.suite === 'object' ? cur.idea.suite : null;
+    const hasStoredTempo = stored && Object.prototype.hasOwnProperty.call(stored, 'tempo');
+    // Editing only the key must not turn an idea.beat fallback into a new stored tempo fact.
+    if (hasStoredTempo || field === 'suiteBpm' || field === 'suiteBeats') next.tempo = bpm == null ?
+      { bpm: null, beatsPerBar: null, origin: null, source: null, sourceDetail: '' } : {
+        bpm, beatsPerBar, origin: sameTempo ? before.tempo.origin : null,
+        source: tempoSource, sourceDetail: tempoDetail };
+    try { window.SongSuite.validateSuite(next, window.SongLib); }
+    catch (e) { notice('Suite facts were not saved: ' + e.message, true); renderSuite(); return; }
+    cur.idea.suite = next; changed(); renderSuite();
+  }
+  function bumpSuiteTempo(delta) {
+    let s;
+    try { s = suiteState(); }
+    catch (e) { notice('Suite tempo was not changed because the stored data is damaged: ' + errName(e), true); return; }
+    if (s.tempo.bpm == null) { notice('Enter an explicit tempo first. The Suite will not choose one for you.'); return; }
+    $('#suiteBpm').value = String(Math.max(30, Math.min(260, s.tempo.bpm + delta)));
+    saveSuiteInputs();
+  }
+  function useFsChordsForSuite() {
+    if (fsTrack.id !== cur.idea.id || !fsTrack.segs.some((x) => x.chord !== 'N')) { notice('Find the full-song chord track first.'); return; }
+    let before;
+    try { before = suiteState(); }
+    catch (e) { notice('The chord track was not copied because the stored Suite data is damaged: ' + errName(e), true); return; }
+    const chords = fsTrack.segs.filter((x) => x.chord !== 'N').map((x) => ({ start: x.start, end: x.end, chord: x.chord,
+      source: fsTrack.edited ? 'USER_EDITED' : 'LOCAL_DETECTION_DRAFT', sourceDetail: 'Full-song prototype chord track; not a trained transcription' }));
+    const next = { key: { name: before.key.name, source: before.key.source, sourceDetail: before.key.sourceDetail }, chords };
+    const stored = cur.idea.suite && typeof cur.idea.suite === 'object' ? cur.idea.suite : null;
+    if (stored && Object.prototype.hasOwnProperty.call(stored, 'tempo')) next.tempo = { bpm: before.tempo.bpm, beatsPerBar: before.tempo.beatsPerBar,
+      origin: before.tempo.origin, source: before.tempo.source, sourceDetail: before.tempo.sourceDetail };
+    try { window.SongSuite.validateSuite(next, window.SongLib); }
+    catch (e) { notice('The chord track could not be copied into the Suite: ' + e.message, true); return; }
+    cur.idea.suite = next; changed(); renderSuite();
+    notice('Copied ' + chords.length + ' chord row(s) into this idea as a draft. The full-song track and recording are unchanged; review the chords before using them.');
+  }
+  async function exportSuiteCapture() {
+    if (suiteBusy()) { notice('Wait until the current analysis finishes, then make the Suite package.'); return; }
+    await saveNow();
+    try {
+      if (!(await recordingOk(cur.idea, 'the Suite capture package was not created'))) return;
+      const st = await storedAudio(cur.idea.id, cur.idea.audioCrc, cur.idea.audioSize, cur.idea.audioSha256);
+      const au = await store.get('audio', cur.idea.id);
+      if (!au || !au.buf) throw new Error('the original recording is missing');
+      const pkg = window.SongSuite.capturePackage({ idea: cur.idea, audio: { buf: au.buf, name: au.name, mime: au.mime },
+        expectedSha256: st.sha, suite: suiteState(), sc: SC, lib: window.SongLib, now: Date.now(), appVersion: VERSION });
+      const pending = pkg.manifest.pendingAnalysis.join(', ') || 'none';
+      deliver(pkg.blob, safeName(cur.idea.title) + ' - Lane 1 capture.zip',
+        'Capture package download requested. Original audio is byte-for-byte; pending fields: ' + pending + '. Accuracy is DO NOT KNOW until review.', true);
+    } catch (e) { notice('Capture package was not created: ' + errName(e), true); }
+  }
+  async function exportSuiteNotation() {
+    if (suiteBusy()) { notice('Wait until the current analysis finishes, then make the Suite package.'); return; }
+    await saveNow();
+    try {
+      if (!(await recordingOk(cur.idea, 'the Suite notation package was not created'))) return;
+      const st = await storedAudio(cur.idea.id, cur.idea.audioCrc, cur.idea.audioSize, cur.idea.audioSha256), au = await store.get('audio', cur.idea.id);
+      if (!au || !au.buf) throw new Error('the original recording is missing');
+      const pkg = window.SongSuite.notationPackage({ idea: cur.idea, suite: suiteState(), sc: SC, lib: window.SongLib,
+        audioSha256: st.sha, audioName: au.name, audioBytes: au.buf.byteLength, now: Date.now(), appVersion: VERSION,
+        program: INSTRUMENTS[instr()].gm });
+      deliver(pkg.blob, safeName(cur.idea.title) + ' - Lane 2 notation draft.zip',
+        'Notation draft download requested: chord sheet, lead and full single-line MusicXML, and melody-only MIDI. Accuracy is DO NOT KNOW until listening and Penny’s or another human reader’s review.', true);
+    } catch (e) {
+      notice(e instanceof window.SongSuite.PendingAnalysisError ? e.message + ' Enter them in the Suite card; automatic chord-card guesses are not used.' : 'Notation package was not created: ' + errName(e), true);
+    }
   }
 
   /* ================= exports ================= */
@@ -2813,7 +3070,7 @@
       title: `${a.title} + ${b.title}`.slice(0, 80), source: 'join', joinedFrom: [a.id, b.id], audioName: safeName(a.title) + ' + ' + safeName(b.title) + '.wav', audioMime: 'audio/wav',
       audioSize: wav.byteLength, audioCrc: crc, audioSha256: SC.sha256(new Uint8Array(wav)), duration: pcm.length / sr, notes: a.notes.map((n) => move(n, 0)).concat(b.notes.map((n) => move(n, offset))),
       cleared: (a.cleared || []).concat((b.cleared || []).map((c) => [+(c[0] + offset).toFixed(3), +(c[1] + offset).toFixed(3)])), line,
-      tuningCents: a.tuningCents, sensitivity: a.sensitivity, octaveMode: a.octaveMode, ...(a.ornaments === true ? { ornaments: true } : {}), analyzedAt: a.analyzedAt && b.analyzedAt ? Date.now() : 0,
+      tuningCents: a.tuningCents, sensitivity: a.sensitivity, octaveMode: a.octaveMode, ...(a.ornaments === true ? { ornaments: true } : {}), ...(a.vocalFocus === true ? { vocalFocus: true } : {}), analyzedAt: a.analyzedAt && b.analyzedAt ? Date.now() : 0,
     });
     if (a.guitar) idea.guitar = Object.assign({}, a.guitar);
     if (a.fingering) idea.fingering = a.fingering;
@@ -2895,7 +3152,7 @@
     const idea = newIdea({
       title: `${a.title} (${span})`.slice(0, 80), source: 'part', partOf: { id: a.id, from: +A.toFixed(3), to: +B.toFixed(3) }, audioName: safeName(a.title) + ' part.wav', audioMime: 'audio/wav',
       audioSize: wav.byteLength, audioCrc: crc, audioSha256: SC.sha256(new Uint8Array(wav)), duration: len, notes, cleared, line,
-      tuningCents: a.tuningCents, sensitivity: a.sensitivity, octaveMode: a.octaveMode, ...(a.ornaments === true ? { ornaments: true } : {}), analyzedAt: a.analyzedAt ? Date.now() : 0, // (never analysed, e.g. too long: the part is analysed when it opens)
+      tuningCents: a.tuningCents, sensitivity: a.sensitivity, octaveMode: a.octaveMode, ...(a.ornaments === true ? { ornaments: true } : {}), ...(a.vocalFocus === true ? { vocalFocus: true } : {}), analyzedAt: a.analyzedAt ? Date.now() : 0, // (never analysed, e.g. too long: the part is analysed when it opens)
     });
     if (a.guitar) idea.guitar = Object.assign({}, a.guitar);
     if (a.fingering) idea.fingering = a.fingering;
@@ -3026,11 +3283,54 @@
     $('#sens').onchange = (e) => { cur.idea.sensitivity = +e.target.value; changed(); };
     // a detection setting like the slider: used the next time the notes are detected (absent = off)
     $('#ornaments').onchange = (e) => { if (e.target.checked) cur.idea.ornaments = true; else delete cur.idea.ornaments; changed(); };
+    $('#vocalFocus').onchange = (e) => { if (e.target.checked) cur.idea.vocalFocus = true; else delete cur.idea.vocalFocus; changed(); notice('Tap Detect again to find the notes ' + (e.target.checked ? 'in the isolated vocal.' : 'in the whole mix.')); };
+    $('#fsVocal').onclick = () => fsDownload('vocal');
+    $('#fsInst').onclick = () => fsDownload('instrumental');
+    $('#fsChords').onclick = async () => {
+      if (fsBusy || fsWaitForNotes()) return;
+      if (fsTrack.edited && fsTrack.id === cur.idea.id && fsTrack.segs.length && !confirm('Find the chords again? This replaces the chord track and your changes to it. Add it to the song or copy it first to keep them.')) return;
+      fsWorking(true);
+      const id = cur.idea.id, stale = () => !cur || cur.idea.id !== id; $('#fsInfo').textContent = 'Listening for chords…';
+      let s, segs;
+      try {
+        s = await fsSplit('Finding the instrumental', 'instrumental');
+        if (stale()) return;
+        segs = await SC.chordTrack(s.mono ? s.mix : s.instrumental, s.sr, { shouldCancel: stale, onProgress: (p) => { $('#fsInfo').textContent = `Listening for chords: ${Math.round(p * 100)} %`; } });
+      } catch (e) { if (!stale()) $('#fsInfo').textContent = /cancelled/.test(e && e.message) ? '' : 'This recording could not be read on this device (' + (e && e.message === 'audio-limit' ? 'it is too long to decode here' : errName(e)) + '). It is unchanged.'; return; }
+      finally { fsWorking(false); }
+      if (stale()) return;
+      fsTrack = { id, segs, from: s.mono ? 'whole mix' : 'instrumental' };
+      $('#fsInfo').textContent = `${fsTrack.segs.filter((x) => x.chord !== 'N').length} chords, heard in the ${s.mono ? 'whole mix (a mono file cannot be split)' : 'instrumental'}. Major and minor chords only. Change a chord, move where it starts, split one to add a change or remove one; the track is not saved with the idea, so add it to the song or copy it to keep it.`;
+      renderFsTrack();
+    };
+    // triads only (as heard), from the cursor or the chosen stretch: with the recording, or the chords alone
+    const fsPlayTrack = (mode) => {
+      const chords = fsTrack.segs.filter((s) => s.chord !== 'N').map((s) => { const q = window.SongLib.parseChord(s.chord); return Object.assign({}, s, { pcs: [0, q.quality === 'm' ? 3 : 4, 7].map((x) => (q.root + x) % 12) }); });
+      chords.fromTrack = true; // so an edit stops this, and only this; and its rows light up as they sound
+      startPlayback(mode, { chords });
+    };
+    $('#fsPlay').onclick = () => fsPlayTrack('orig');
+    $('#fsPlayChords').onclick = () => fsPlayTrack('chords');
+    $('#fsStop').onclick = () => stopPlayback();
+    $('#fsToSong').onclick = async () => { await saveNow(); await core.lib.addChordsToSong(cur.idea, fsText(), 'The chord track heard in'); };
+    $('#fsCopy').onclick = async () => {
+      const text = fsText();
+      try { await navigator.clipboard.writeText(text); notice('Chord track copied.'); }
+      catch (e) { await core.lib.modal('Copy the chord track', Object.assign(document.createElement('textarea'), { value: text, rows: 8, readOnly: true, className: 'copy-box' }), [{ label: 'Done', value: true }]); }
+    };
     $('#btnReanalyze').onclick = () => analyze('keep');
     $('#btnStartOver').onclick = () => {
       if (confirm('Start over? This detects the notes from scratch and discards every correction you made to this idea\u2019s notes. Your recording is not touched, and Undo can bring your corrections back.')) analyze('fresh');
     };
     $('#fileCheck').onchange = (e) => { checkFile(e.target.files[0]); e.target.value = ''; };
+    $('#suiteBpm').onchange = saveSuiteInputs;
+    $('#suiteBeats').onchange = saveSuiteInputs;
+    $('#suiteKey').onchange = saveSuiteInputs;
+    $('#suiteBpmDown').onclick = () => bumpSuiteTempo(-5);
+    $('#suiteBpmUp').onclick = () => bumpSuiteTempo(5);
+    $('#suiteUseFsChords').onclick = useFsChordsForSuite;
+    $('#suiteCapture').onclick = exportSuiteCapture;
+    $('#suiteNotation').onclick = exportSuiteNotation;
     $('#xCopy').onclick = exportCopy;
     $('#xAudio').onclick = exportAudio;
     $('#xMidi').onclick = exportMidi;
@@ -3168,7 +3468,7 @@
     get updateReady() { return updateReady; }, showUpdate,
   }));
   window.SongCatcher = {
-    get cur() { return cur; }, get rec() { return Rec; }, get rescues() { return rescues; }, get audio() { return actx; }, get rowHeight() { return ROW; }, act, startPlayback, stopPlayback, contentKey, exportStatus, voiceNote,
+    get cur() { return cur; }, get rec() { return Rec; }, get playing() { return play.on ? play.mode + (play.chords && play.mode !== 'chords' ? '+chords' : '') : ''; }, get rescues() { return rescues; }, get audio() { return actx; }, get rowHeight() { return ROW; }, act, startPlayback, stopPlayback, contentKey, exportStatus, voiceNote,
     // where a note sits on screen (used by automated tests)
     noteBox(i) { const n = cur.idea.notes[i]; const s = $('#rollSpace').getBoundingClientRect(), r = $('#roll').getBoundingClientRect(); return { x0: s.left + n.start * zoom(), x1: s.left + n.end * zoom(), y: r.top + yOf(n.midi) }; },
   };

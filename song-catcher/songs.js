@@ -1248,6 +1248,20 @@
      one; otherwise the measured guess, with how steady the notes were. Half-time and double-time are offered when
      they stay between 30 and 260 BPM. Choosing one changes only the bars and chord timing, never the audio or
      the notes. */
+  /* The range a melody covers, from its lowest to its highest note, in plain words: "E1 to C7, 5 octaves and a minor
+     7th (70 semitones)". Every note counts as it stands (the notes are the singer's, corrected or not); nothing is
+     moved. Null for no notes. */
+  const RANGE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+  const INTERVALS = ['unison', 'minor 2nd', 'major 2nd', 'minor 3rd', 'major 3rd', '4th', 'tritone', '5th', 'minor 6th', 'major 6th', 'minor 7th', 'major 7th'];
+  L.vocalRange = function (notes) {
+    const ms = (notes || []).map((n) => Math.round(n.midi)).filter(Number.isFinite);
+    if (!ms.length) return null;
+    const low = Math.min(...ms), high = Math.max(...ms), span = high - low;
+    const name = (m) => RANGE_NAMES[((m % 12) + 12) % 12] + (Math.floor(m / 12) - 1);
+    const oct = Math.floor(span / 12), rest = span % 12;
+    const size = span === 0 ? 'one note' : oct === 0 ? `a ${INTERVALS[rest]}` : `${oct === 1 ? 'an octave' : oct + ' octaves'}${rest ? ` and a ${INTERVALS[rest]}` : ''}`;
+    return { low, high, span, lowName: name(low), highName: name(high), words: span === 0 ? `${name(low)}, ${size}` : `${name(low)} to ${name(high)}, ${size} (${span} semitones)` };
+  };
   L.tempoChoices = function (notes, recorded) {
     const est = L.estimateTempo(notes || []);
     const base = recorded && recorded.bpm ? recorded.bpm : est.bpm;
@@ -1283,6 +1297,27 @@
     dim: 'diminished', '°': 'diminished', dim7: 'diminished-seventh', m7b5: 'half-diminished', 'ø': 'half-diminished', aug: 'augmented', '+': 'augmented', sus4: 'suspended-fourth', sus: 'suspended-fourth', sus2: 'suspended-second',
     6: 'major-sixth', m6: 'minor-sixth', 9: 'dominant-ninth', maj9: 'major-ninth', m9: 'minor-ninth', 5: 'power' };
   const DUR = [[16, 'whole', 0], [12, 'half', 1], [8, 'half', 0], [6, 'quarter', 1], [4, 'quarter', 0], [3, 'eighth', 1], [2, 'eighth', 0], [1, '16th', 0]];
+  /* Spelling-aware key signature. A minor key's relative major is a minor third above, with the
+     letter two steps above; pitch class alone would turn Ebm into F# major instead of Gb major.
+     Theoretical/double-accidental signatures outside the usual fifteen are DO NOT KNOW, not an
+     enharmonic substitution. Returns { fifths, minor, majorName, flats } or null. */
+  L.keySignature = function (key) {
+    const k = key && typeof key === 'object' ? key : L.parseKey(key);
+    if (!k || !Number.isFinite(k.root) || typeof k.name !== 'string') return null;
+    let majorName = k.name;
+    if (k.minor) {
+      const m = /^([A-G])([#b]?)/.exec(k.name);
+      if (!m) return null;
+      const letters = ['C', 'D', 'E', 'F', 'G', 'A', 'B'];
+      const majorLetter = letters[(letters.indexOf(m[1]) + 2) % 7], target = (k.root + 3) % 12;
+      let accidental = (target - NAT[majorLetter] + 12) % 12;
+      if (accidental > 6) accidental -= 12;
+      if (Math.abs(accidental) > 1) return null;
+      majorName = majorLetter + (accidental === 1 ? '#' : accidental === -1 ? 'b' : '');
+    }
+    const fifths = FIFTHS[majorName];
+    return fifths == null ? null : { fifths, minor: k.minor === true, majorName, flats: fifths < 0 };
+  };
   L.musicXML = function (notes, opts) {
     opts = opts || {};
     notes = (notes || []).filter((n) => Number.isFinite(n.midi) && n.end > n.start).slice().sort((a, b) => a.start - b.start);
@@ -1290,9 +1325,12 @@
     const P = 60 / bpm, step = P / D, perBar = beats * D;
     // the first bar starts at the first note, or on the known beat's bar line before it (a pickup then starts with rests)
     const t0 = !notes.length ? 0 : opts.origin != null ? opts.origin + Math.floor((notes[0].start - opts.origin + 1e-6) / (beats * P)) * beats * P : notes[0].start;
-    const k = L.parseKey(opts.key || '') || { root: 0, minor: false, name: 'C' };
-    const major = k.minor ? (k.root + 3) % 12 : k.root, majName = MAJOR_NAMES[major];
-    const fifths = FIFTHS[majName] != null ? FIFTHS[majName] : 0, flats = fifths < 0;
+    const rawKey = opts.key || '', parsedKey = L.parseKey(rawKey);
+    if (rawKey && !parsedKey) throw new Error('Key signature is DO NOT KNOW for ' + rawKey + '; MusicXML refused');
+    const k = parsedKey || { root: 0, minor: false, name: 'C' };
+    const signature = L.keySignature(k);
+    if (!signature) throw new Error('Key signature is DO NOT KNOW for ' + k.name + '; MusicXML refused');
+    const fifths = signature.fifths, flats = signature.flats;
     // onto the sixteenth grid: each note from its rounded start to its rounded end (at least one step, never past the next note)
     const ev = [];
     notes.forEach((n, i) => {

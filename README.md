@@ -4,7 +4,7 @@ Hum it. See it. Play it. Keep it.
 
 Sing, hum or whistle a melody into your phone or computer, or import a voice memo. Song Catcher finds the notes, lets you fix them, and shows where to play them on guitar. It also keeps your songs together: lyrics and chords, versions, arrangements (key, capo, tuning, harmonica), recordings, attachments and history; setlists frozen for a show; a full-screen performance mode; and a guitar tuner. Everything runs in your browser, and your recordings and lyrics stay on your device.
 
-**Version:** 0.9.5 (release candidate: capture, song library, performance mode and tuner; not yet tested on a real iPhone)
+**Version:** 0.10.1-draft (local Suite lanes 1–2 draft; not deployed, not a release candidate, and not human-reviewed for notation accuracy)
 
 ## Put it online (Netlify)
 
@@ -17,6 +17,25 @@ To try it on a PC without Netlify, open `song-catcher/index.html` in Chrome or E
 ## For Claude Code
 
 Read `CLAUDE.md` first. It has the current status, the rules the code must keep, how to run the tests, and how to deliver a new version.
+
+## Suite lanes 1–2 draft — Vibe Computer Code, 2026-12-18
+
+The idea editor now has one **Song Catcher Suite** card; this is not a separate app and nothing is sent to a server or paid API.
+
+- **Lane 1 — capture package.** Downloads a ZIP with the original recording byte for byte, `capture.json`, underlying `analysis/notes-and-chords.json`, file hashes, and an honesty README. Tempo, key, chords and structure remain `PENDING_ANALYSIS` unless explicitly supplied. A user-selected recording beat travels as `RECORDED_BEAT_USER_SELECTED`, not as an estimate.
+- **Explicit musical facts.** The Suite tempo/key controls start blank. The ±5 BPM buttons work only after a tempo is entered; they never alter the recording. Automatic chord-card guesses are not read by the Suite. Explicit facts are saved with the idea and included in its copy fingerprint; the recorded-beat fallback is fingerprinted even before an `idea.suite` object exists. The full-song chord track is copied only when Jason taps **Use full-song chord track as draft**.
+- **Provenance stays honest.** Missing provenance is `DO_NOT_KNOW`, never fabricated as `USER_ENTERED`. It may travel in a Lane 1 capture, but it cannot unlock Lane 2. Editing a documented fact records `USER_EDITED` and retains the prior source in `sourceDetail`. Invalid or theoretical key signatures that notation cannot render are refused rather than silently replaced.
+- **Lane 2 — notation draft.** Explicit tempo and key with usable provenance are required; pending facts refuse the download. Outputs are a plain chord sheet for Jason, lead MusicXML, full **single-line** MusicXML with optional draft chords, melody-only MIDI with explicit tempo/key metadata, and the underlying notes-and-chords JSON. This is not a multipart or note-perfect transcription of a dense mix. MusicXML rhythm is rounded to sixteenth notes.
+- **Review state.** Every package says accuracy is **DO NOT KNOW** until listening and Penny’s or another human notation reader’s review. Download requested is not represented as saved or verified.
+- **Review hardening.** Enharmonic key spelling, custom-key restore/edit behavior, render-failure refusal, three-byte MIDI tempo, same-pitch overlap chains, exact-duplicate note-on collapse, distinct sub-tick coverage chains, ZIP traversal/reserved-name refusal, dropdown-option accumulation, beats-per-bar provenance, and Suite export error handling were reviewed and regression-tested. Exact duplicates within one coverage chain collapse to one MIDI note-on; distinct chains keep their own note-ons. The full-song chord-copy button and its Lane 2 output have real browser coverage.
+- **Integration boundary.** Automatic Dropbox, Google Drive, Suno, RCC, lyric-timer and video-pipeline writes are **not built**. Packages contain local handoff data and `NOT_RUN_BY_SUITE` related-tool metadata only; Jason chooses any later handoff separately.
+- **0.10.1 local hardening.** Suite copy fingerprints now compare meaningful tempo/key/chord/provenance fields independent of object property order, derived status and unknown extra fields; recorded-beat fallback and real edits remain fingerprinted, and matching legacy checked-copy marks remain accepted. Package filenames also strip trailing dots/spaces after truncation. These changes do not alter notation, analysis, recordings or musical-accuracy claims.
+
+Verification on 0.10.1-draft: **412 unit checks and 781 browser/local-file checks passed (1,193 total; zero failures)** with `node tests/run-all.js` on desktop Google Chrome 159.0.8154.112. The Suite browser workflow passed 33 checks and the Suite unit file passed 69. Independent read-only review found no blocking findings and reproduced another **58 synthetic fingerprint/damaged-data edge checks**. Legacy marks were verified synthetically, not with a genuine old backup file. This is not Safari, a real-iPhone test, listening, Penny/human notation review, or musical-accuracy verification; those remain **DO NOT KNOW**.
+
+Verification on the previous 0.10.0-draft: **411 unit checks and 780 browser/local-file checks passed (1,191 total)** in four fresh browser batches (277 + 148 + 204 + 151) plus the unit run. Browser testing used installed **Google Chrome 159.0.8154.112** through Playwright 1.56.1 and `SC_BROWSER_EXECUTABLE`; the pinned Chromium shell installation was incomplete. This is not Safari or a real-iPhone test. The Suite browser workflow passed 32 checks. The final independent read-only review found no blocking findings; its provenance, export-error, MIDI-chain and chord-copy coverage points were fixed and retested. Two legacy harnesses were stabilized without changing production behavior: the stage PDF test explicitly lets scroll layout settle before a real pointer click, and the large-WAV join test stores its fixture in test-only chunks because Chrome 159’s IndexedDB value limit is slightly below the app’s 128 MiB safety limit.
+
+Final local real-material evidence is in scratch folder `song-suite-real-gZGrPq`, not in this repository. A 2.958 s vocal slice produced five draft notes, retained pending tempo/key, and correctly refused notation. The full 272.953 s “Where Is Your Heart” mix produced 298 draft notes and 156 chord rows using documented about-127-BPM/G-major provenance. Independent Python read-back passed **13 file-integrity checks**: ZIP CRCs, manifest SHA-256 rows, byte-identical Lane 1 audio, source hashes, XML parsing, 141 measures in each MusicXML output, 156 full-score harmony elements, and 298 MIDI note-ons/offs at 127 BPM in G major. The full-mix result is visibly rough and **not player-ready**. File integrity is not musical accuracy: no listening or Penny/human notation review occurred, so accuracy remains **DO NOT KNOW**. Real audio and real-mix outputs remain in local scratch and must not be committed or filed publicly.
 
 ## Changes in v0.9.5
 
@@ -122,4 +141,4 @@ The project guide includes the continuation notes and remaining roadmap. Real iP
 
 ## Tests on Windows, macOS or Linux
 
-With Node.js and npm installed, run `npm ci`, then `npx playwright install chromium --only-shell`, then `npm test`. The app itself needs none of these tools or dependencies. Tests use fictional songs and synthetic audio. `npm run test:unit` runs without a browser.
+With Node.js and npm installed, run `npm ci`, then `npx playwright install chromium --only-shell`, then `npm test`. If the pinned shell is unavailable, `SC_BROWSER_EXECUTABLE` may point to an installed Chrome/Chromium binary; the final Windows run used that override with Chrome 159.0.8154.112 (Vibe Computer Code, 2026-12-18). The app itself needs none of these tools or dependencies. Tests use fictional songs and synthetic audio. `npm run test:unit` runs without a browser.

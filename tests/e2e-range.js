@@ -57,6 +57,10 @@ const WAV = path.join(require('os').tmpdir(), 'sc-range-low-high.wav');
   const s0 = await st();
   ok([28, 57, 96].every((m) => s0.midis.includes(m)) && s0.midis.every((m) => [28, 57, 96].includes(m)), `The saved notes are E1, A3 and C7, nothing transposed or dropped (${s0.midis.map((m) => SC.midiName(m)).join(' ')})`);
 
+  // 2b. the summary under the notes says the range: lowest to highest, as found
+  const rangeText = await p.textContent('#swRange');
+  ok(/^E1 to C7, 5 octaves/.test(rangeText), `The summary under the notes gives the range: "${rangeText}"`);
+
   // 3. the guitar tab marks the E1 as out of reach but keeps the note (it is never moved to fit the guitar)
   const tab = await p.evaluate(() => document.querySelector('#tabWrap') ? document.querySelector('#tabWrap').textContent : document.body.textContent);
   ok(/\?/.test(tab) && (await st()).midis.includes(28), 'The tab shows the E1, below a guitar\'s low E, as "?" and the note itself stays E1');

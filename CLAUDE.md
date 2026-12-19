@@ -11,6 +11,7 @@ Tagline: "Hum it. See it. Play it. Keep it."  ("Song Catcher" is a working name.
 | `song-catcher/` | The app. Plain HTML/CSS/JS, no dependencies, no build step. This folder is what gets deployed. |
 | `song-catcher/detect.js` | Music engine, testable in Node: YIN pitch tracking, note segmentation, fingering, octave choice, Detect-again merge (`protectedSpan`, `validSpan`, `ensureSpans`, `mergeKeepingEdits`), `pitchFrame` (one frame, for the tuner), CRC-32, MIDI / WAV / text-tab writers. |
 | `song-catcher/songs.js` | Song library logic, testable in Node (`SongLib`): song and arrangement records, chords and keys (transpose, capo shapes), ChordPro charts, chords-above-words conversion, version comparison, search, CSV/XLSX reading, song-list import planning, setlists, show snapshots, fingerprints, key and harmonica suggestions. |
+| `song-catcher/suite.js` | Suite lanes 1–2 (Vibe Computer Code, 2026-12-18): local capture/notation ZIP packages, explicit tempo/key/chord provenance, pending-analysis refusal, underlying notes/chords data and honesty labels. No network and no tempo/key estimation. Testable in Node (`SongSuite`). |
 | `song-catcher/tuner.js` | Tuner logic, testable in Node (`SCTuner`): reading a frame, octave folding toward a chosen string, a stabiliser for a steady "in tune". |
 | `song-catcher/app.js` | Capture and the core: IndexedDB storage (version 2), recorder, note editor, playback, backup / song copy / check / restore, rescue panel, data migration, navigation. Shares itself with the other screens as `window.SCCore`. |
 | `song-catcher/library.js` | Songs and Write screens: library list and search, one song's chart, versions, arrangements, credits, recordings, attachments, history, private notes, printing, chart layout, song-list import. |
@@ -45,6 +46,17 @@ Tagline: "Hum it. See it. Play it. Keep it."  ("Song Catcher" is a working name.
 - GPT/Codex read the supplied March 2025 Master Song List (307 rows) and the separate 2026 list (104 numbered rows). Neither is in this workspace, and neither was inserted into the app or its test fixtures. Do not assume the shorter collection supersedes the longer one, and do not certify songwriter ownership from a list's Author or Style column. A private, reviewed CSV import and Jason's real chart approval remain unfinished; do not ask him to re-upload material already available in the current conversation. `e2e-v8` uses 307 explicitly fictional rows to check that every row is reviewable.
 - The chart layout is provisional until Jason approves it on a real chart (the layout dialog says so).
 - New features stay frozen for this release; the five-stage roadmap is not complete.
+
+## Suite lanes 1–2 draft (Vibe Computer Code, 2026-12-18; version 0.10.0-draft)
+
+- The current `claude/polish-v1` worktree adds one Suite card to the existing idea editor; it does not replace the app or the earlier full-song prototype. `suite.js` is included in `index.html` and the `0.10.0-draft` service-worker cache. Nothing is deployed.
+- Lane 1 writes a stored-ZIP package with original audio byte for byte, `capture.json`, `analysis/notes-and-chords.json`, SHA-256 file rows and an honesty README. Blank tempo/key/chords/structure stay `PENDING_ANALYSIS`; `SongSuite` never calls `estimateTempo`, `keyCandidates` or `suggestChords`. A recorded beat is explicit user provenance. Notation refuses pending tempo/key with `PendingAnalysisError`.
+- Lane 2 requires explicit tempo and key and writes plain chord text, lead MusicXML, full single-line MusicXML with optional chords, melody-only MIDI and underlying JSON. `SC.midiFile` accepts optional `{ bpm, title, keySignature }`; its old callers keep the exact 120 BPM default. Full notation is explicitly **not** a multipart dense-mix score. All outputs say human review is required and accuracy is DO NOT KNOW.
+- Suite facts are optional `idea.suite` data, validated on restore and included in `contentKey` when present. The recorded-beat fallback is also fingerprinted when no `idea.suite` exists. The full-song chord track is copied only by Jason's explicit **Use full-song chord track as draft** button; it is not silently persisted. Automatic chord-card guesses never feed the Suite. Missing provenance stays `DO_NOT_KNOW`: it may travel in capture JSON but cannot unlock notation. Editing a documented fact records `USER_EDITED` and keeps the prior source in `sourceDetail`; it never fabricates `USER_ENTERED`.
+- Review hardening is regression-tested: spelling-aware enharmonic signatures; invalid/theoretical keys refused by validation and direct MusicXML calls; custom dropdown values preserved without accumulating duplicate options; fallback tempo not materialized by a key-only edit; beats-per-bar-only edits record `USER_EDITED` with prior provenance and clear the old origin; Suite verification/audio reads and packaging share an error handler; draft-label/render failures refused; three-byte MIDI tempo and explicit key metadata; same-pitch overlap coverage chains; exact duplicates within one chain collapsed to one note-on while distinct sub-tick chains keep both note-ons; ZIP traversal and Windows reserved device names refused. The full-song chord-copy button, local/edited provenance and actual Lane 2 download have browser coverage. `tests/e2e-v7.js` now lets the real stage PDF button's scroll layout settle before a pointer click. `tests/e2e-join.js` uses test-only chunks for its 136 MB logical WAV because Chrome 159's IndexedDB value limit (133,169,152 bytes) is slightly below the app's 128 MiB limit; production limits and behavior are unchanged.
+- Final tests on the exact draft code: **411 unit checks + 780 browser/local-file checks = 1,191 passed, 0 failed suites**. Fresh browser batches: 277 + 148 + 204 + 151. `test-suite.js` has 68 checks and `e2e-suite.js` 32. The final independent read-only review found no blocking findings and independently reproduced 410/410 before the last small fixes; all 411 unit and 780 browser/local-file checks were then rerun on the final code. Runs used Playwright 1.56.1 with `SC_BROWSER_EXECUTABLE='C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'`, installed **Google Chrome 159.0.8154.112**; the pinned Chromium shell installation was incomplete and was not retried a third time. These are desktop Chrome checks with synthetic audio/fake microphone and phone-sized viewports, not Safari or real-iPhone acceptance.
+- Final real-local-material evidence is in new scratch folder `C:\\Users\\jason\\.vibe\\scratch\\5af1f46e-4ca5-46ea-bee8-a9aebd026693\\song-suite-real-gZGrPq` (not in the repo): short vocal slice 2.958 s / five draft notes / pending notation refusal; full “Where Is Your Heart” mono mix 272.953 s / 298 notes / 156 chord rows with documented Master Catalog about-127-BPM/G-major provenance. `real-test-report.json` records the run; `real-test-readback.json` records 13 independent Python-standard-library checks covering ZIP CRCs, manifest hashes, byte-identical Lane 1 audio, unchanged source SHA-256 values, XML parsing, 141 measures per MusicXML output, 156 full-score harmony elements, and 298 MIDI note-ons/offs at 127 BPM in G major. The reproducible reader is beside the run scripts at `C:\\Users\\jason\\.vibe\\scratch\\5af1f46e-4ca5-46ea-bee8-a9aebd026693\\verify_song_suite_readback.py`. The full-mix output is visibly rough (repeated very low notes and out-of-context chords), not player-ready; no listening or Penny/human notation review occurred. File-integrity PASS is not musical accuracy; accuracy remains DO NOT KNOW. Do not file the real audio or real-mix packages to a public repo.
+- Integration boundary: automatic Dropbox, Google Drive, Suno, RCC, lyric-timer and video-pipeline writes are **not built**. `relatedTools` is handoff metadata marked `NOT_RUN_BY_SUITE`, not an integration claim. Residual low from final review: `contentKey` stringifies raw Suite objects, so hand-edited/foreign JSON with semantically identical facts but different property order or extra fields can fingerprint as different and cause a false difference/restored copy; in-app writers use fixed order and this is not data loss. Open: real iPhone/Safari and human listening/notation review. Lane 2 must not be called done until Penny or another human reader checks actual outputs against Jason's material. Nothing is deployed.
 
 ## Rules the code must keep (from the reviews)
 
@@ -235,6 +247,78 @@ reading searches up to 400 Hz; a clear main reading under 2 kHz is kept). Known 
 hum at a varying loudness, or a pitched background louder than a third of the singing, can still read as a note; the live line can show a wrong name for a moment as a note starts (seen once: A2 for A3); quick low notes are
 tested at 150 ms (A1) and 250 ms (E1), not faster; analysis takes about 5-20 % longer (4 minutes at 48 kHz: about
 10 s instead of 9-9.7 s in this container). Not established: a real voice, a real iPhone, Safari.
+
+## Polish (Nov 15, Jason: "if you can improve this in any way, please do now"; branch `claude/polish-v1` from `88e459b`, draft PR into `claude/vocal-range-v1`)
+
+- A preview that plays the notes, or chords, stops when the notes change (`stopStalePreview` in `pushUndo` and
+  `applySnap`: every edit, Undo, Redo); your own recording playing alone keeps playing. Deferred Vibe finding (PR #7).
+- The live line: readings must be as clear as the old live line asked (0.15), and a pitch only the low reading found
+  must stand three times above the recording's background so far (`SC.tailLevel`; the app keeps a ten-second memory of
+  levels in `Rec.levels`). It no longer flashes a steady buzz in the gaps or after the last note. The live-line
+  change does not touch the saved analysis.
+- The summary under the notes gives the range (`SongLib.vocalRange`, `#swRange`): "E1 to C7, 5 octaves and a minor 6th
+  (68 semitones)", from the notes as they stand. Read only; for checking that the lowest and highest notes were caught.
+- Repeated notes after a short silent break: the same note sung again after about 20 ms of silence ("da da da") came
+  out as one long note at every length tried (up to 500 ms a note), because the 46 ms analysis frame's loudness hardly
+  dips across so short a break. `SC.measure` now also keeps the loudness of the 12 ms at each frame's centre
+  (`meas.fine`), and steps 4 and 8 of `SC.segment` treat a fall below a quarter of both sides as a re-attack
+  (`gapAt`), only for notes above about F2 (a lower note's loudness over 12 ms rises and falls with its own waveform;
+  without that limit the weak-fundamental C1-A#1 sweeps in test-range split). Below F2, and for breaks of about 10 ms,
+  repeats can still merge. Check in test-voice (10c, fails on `1534ace`), paired with a half-dip and slow tremolo that
+  must stay one note. Benchmark against `1534ace` (`N=120`): identical on all eight styles for both `SEED=777` and
+  `SEED=4242`.
+- Test hook `SongCatcher.playing` (read only). Checks: e2e-integration (previews), test-range (live line over the noisy
+  melody), test-songs and e2e-range (range). Version 0.9.5; nothing deployed.
+
+## Full songs: centre focus (Nov 21, Jason's direction: full-song import, a voice/accompaniment splitter, editable time-aligned chords; branch `claude/polish-v1`, local only)
+
+- First engine step, no screen yet: `SC.centreFocus(L, R)` keeps what both channels of a stereo file share in phase
+  (2048-sample pieces, sqrt-Hann, mask `max(0, 2·Re(L·R*)/(|L|²+|R|²))^4` on the mid), so a centred lead voice can be
+  analysed over wide accompaniment. Returns new audio; the stored original is never touched. Limits: centred bass, kick
+  and any pitch both sides double stay in; a mono file gives back the mix. Checks in `tests/test-split.js` (synthetic
+  stereo: mono mix finds A2, centre focus finds C4 D4 E4 F4 G4 E4 C4). The piece length follows the sample rate
+  (2048 at 22,050 Hz, 4096 above 32 kHz, about 90 ms): browsers decode at 48 kHz, where 2048 let low chord notes into
+  the vocal. `centreFocus`, `splitCentre` and `chordTrack` are async like `SC.analyze`: they pause whenever 40 ms of work have passed,
+  report progress and stop on `shouldCancel` (the app passes "this idea is still open"). Centre focus takes both
+  channels in one transform (left real, right imaginary). Before this (Nov 22) a 10-minute 48 kHz split ran 336 s in
+  one go on a busy PC and froze the page throughout; results are unchanged.
+- **Full song card (prototype, `#fullSongCard`), first end-to-end path.** Import is the existing audio import
+  (`#fileAudio`; the file is stored byte for byte; `decodeAudio` now also returns the channels).
+  - "Find the notes in the isolated vocal" (`idea.vocalFocus === true`, absent = off, like `ornaments`; restore
+    refuses any other value; join and keep-part carry it): Detect again / Start over analyse `SC.centreFocus` of the two
+    channels. A mono file is analysed as the mix, and says so.
+  - "Download isolated vocal" / "Download instrumental": `SC.splitCentre` (vocal + instrumental = the mono mix
+    exactly), derived on demand, written as mono 16-bit WAV, never stored. Vocal reduction (Dec 5, Jason: "vocal reduction preserving bass/drums"):
+    in a split only the voice band can count as centre (`voiceBand`: a smooth ramp in from 90-180 Hz, out from 8-11 kHz),
+    so a centred bass, kick and the hi-hat's top stay in the instrumental (test-split: 100 % kept against 7 % before;
+    melody and chords unchanged); a centred snare or anything else in the voice's range still goes with the vocal.
+    "Find the notes in the isolated vocal" still uses the full band (unchanged). Only the part asked for is built (`opts.part`; the instrumental in the
+    vocal's own buffer), because a 10-minute 48 kHz song is about 115 MB a buffer. Phones also get "Share or Save to
+    Files" (`deliver`), since iPhone may drop a download that starts long after the tap. One job at a time: the three
+    buttons are off while one runs, and neither they nor Detect again start while the other is working.
+  - "Find the chords in the song": `SC.chordTrack` on the instrumental (the mix for a mono file): note-class strengths
+    in ~0.19 s pieces, the 24 major and minor triads, a path that changes chord only when the sound clearly does, 'N'
+    for quiet, pieces under 0.4 s join a neighbour; a change is placed halfway between the two pieces' centres. Each chord
+    can be changed and its start moved (it cannot pass either neighbour; an empty time is put back), Split makes one
+    chord two at its middle (to add a missed change) and Remove takes one out (its neighbour takes the time); finding
+    the chords again asks first once the track has been edited; "Your recording + chord track" plays it with the recording and "Chord track only" plays the chords alone (mode
+    `chords`; triads, the same `chordVoice` as the suggestions; any edit stops either); the row sounding now is lit
+    (`.now`, `aria-current`) and kept in view inside the list, which scrolls on its own past about 26 rows' height; "Add chord track to the song" puts it in the linked song's spare lines through
+    `core.lib.addChordsToSong` (the suggestions' path, lyrics untouched), and "Copy chord track as text" copies it.
+    The track survives leaving the idea and coming back while the page stays open. **Not saved with the idea** (a saved, editable chord track
+    would be a new stored field: Jason's decision first).
+  - Save format: the only addition is the optional `vocalFocus: true`; older files load unchanged. An older app
+    version restoring a newer backup ignores the field.
+  - Prototype limits, said in the card: not a trained separator; centre-panned bass, kick and any pitch both sides play
+    stay in the vocal; a mono file cannot be split; triads only (sevenths and slash chords read as their triad);
+    boundaries snap to ~0.09 s; no beat grid; tested on synthetic stereo only, never a real song.
+  - Checks: `tests/test-split.js` (22; chord changes within 0.25 s of where they were played, here within 0.03 s;
+    the same at 48 kHz; the original channels unchanged) and `tests/e2e-fullsong.js` (23; import, vocal notes, chord
+    track, editing, Split and Remove with the keyboard focus kept, the confirm before replacing an edited track, playback stopping on an edit, instrumental download, fit at 320 and 390 points with every control at least 40×24, back from Write, into
+    the song's spare lines, nothing new stored with the idea, stored original byte-identical). The rest of the 26 browser groups were not
+    re-run for this change. Version still 0.9.5 (the offline cache name was not bumped; nothing deployed).
+- `tests/run-all.js` recreates a suite's log folder before writing, and a lost log no longer stops the run (a Temp
+  cleanup deleted it mid-run on Nov 21).
 
 ## Review history
 

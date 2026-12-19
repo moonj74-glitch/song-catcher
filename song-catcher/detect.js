@@ -61,6 +61,125 @@
     return out;
   };
 
+  /* Centre focus: the first step toward splitting a full song's voice from its accompaniment. A lead voice is usually
+     mixed to the centre (the same in both channels); wide guitars, keys and reverb are not. Each 2048-sample piece is
+     taken apart by frequency and only what both channels share in phase is kept, from the mid (L+R)/2. Returns new
+     audio; the channels passed in are never changed. shortcut: centre-panned accompaniment (bass, kick) stays in, and
+     a mono file gives back the mix itself; upgrade to a trained separator if Jason's real songs need it. */
+  // Async, like SC.analyze: it pauses whenever 40 ms of work have passed so the page stays usable (a 10-minute song is ~14,000 pieces),
+  // reports progress (0-1) and stops when opts.shouldCancel() says so.
+  SC.centreFocus = async function (L, R, opts) {
+    opts = opts || {};
+    const sr = opts.sr || 22050, N = sr > 32000 ? 4096 : 2048, H = N / 2, n = L.length, out = new Float32Array(n); // ~90 ms pieces at any rate: shorter ones blur low notes together
+    const w = new Float64Array(N); for (let i = 0; i < N; i++) w[i] = Math.sqrt(0.5 - 0.5 * Math.cos(2 * Math.PI * i / N)); // sqrt-Hann in and out: sums to 1 at 50% overlap
+    const zr = new Float64Array(N), zi = new Float64Array(N), yr = new Float64Array(N), yi = new Float64Array(N);
+    // opts.voiceBand: only the voice's frequencies can be taken as centre; below about 90-180 Hz (bass, kick) and above
+    // about 8-11 kHz (cymbals) everything stays in the rest, so a split's instrumental keeps them
+    const ramp = (f, a, b) => f <= a ? 0 : f >= b ? 1 : 0.5 - 0.5 * Math.cos(Math.PI * (f - a) / (b - a));
+    const band = new Float64Array(H + 1); for (let b = 0; b <= H; b++) { const f = b * sr / N; band[b] = opts.voiceBand ? ramp(f, 90, 180) * (1 - ramp(f, 8000, 11000)) : 1; }
+    const pieces = Math.ceil((n + H) / H); let lastPause = performance.now();
+    for (let s = -H, p = 0; s < n; s += H, p++) {
+      if (performance.now() - lastPause > 40) { if (opts.shouldCancel && opts.shouldCancel()) throw new Error('Analysis cancelled'); if (opts.onProgress) opts.onProgress(p / pieces); await tick(); lastPause = performance.now(); }
+      // both channels in one transform: left as the real part, right as the imaginary part
+      for (let i = 0; i < N; i++) { const k = s + i, ok = k >= 0 && k < n; zr[i] = ok ? L[k] * w[i] : 0; zi[i] = ok ? R[k] * w[i] : 0; }
+      fft(zr, zi, false);
+      for (let b = 0; b <= H; b++) {
+        const j = (N - b) % N, lr = (zr[b] + zr[j]) / 2, li = (zi[b] - zi[j]) / 2, rr = (zi[b] + zi[j]) / 2, ri = (zr[j] - zr[b]) / 2;
+        const pl = lr * lr + li * li, pr = rr * rr + ri * ri, c = pl + pr > 1e-20 ? Math.max(0, 2 * (lr * rr + li * ri) / (pl + pr)) : 0;
+        const m = 0.5 * band[b] * (c * c) * (c * c); // 1 when both channels agree, 0 when one side only or opposite (to the 4th power), times the mid's 1/2
+        yr[b] = m * (lr + rr); yi[b] = m * (li + ri);
+        if (j !== b) { yr[j] = yr[b]; yi[j] = -yi[b]; } // a real signal's spectrum is mirrored
+      }
+      fft(yr, yi, true);
+      for (let i = 0; i < N; i++) { const k = s + i; if (k >= 0 && k < n) out[k] += yr[i] * w[i]; }
+    }
+    return out;
+  };
+  /* The isolated vocal and its instrumental: what centre focus keeps, and the rest of the mid (L+R)/2, so the two add up
+     to the mono mix exactly. Prototype, not a trained separator. Vocal reduction keeps the low end (bass, kick) and the
+     top (cymbals) in the instrumental (voiceBand); a snare or anything else centred in the voice's range goes with the vocal. */
+  // opts.part 'vocal' or 'instrumental' makes only that one (the instrumental in the vocal's own buffer): a
+  // 10-minute 48 kHz song is about 115 MB a buffer, and a phone may close a page that holds too many
+  SC.splitCentre = async function (L, R, sr, opts) {
+    opts = opts || {};
+    const vocal = await SC.centreFocus(L, R, Object.assign({}, opts, { sr, voiceBand: true }));
+    if (opts.part === 'vocal') return { vocal };
+    const instrumental = opts.part === 'instrumental' ? vocal : new Float32Array(L.length);
+    for (let i = 0; i < L.length; i++) instrumental[i] = (L[i] + R[i]) / 2 - vocal[i];
+    return opts.part === 'instrumental' ? { instrumental } : { vocal, instrumental };
+  };
+
+  /* Chords heard in the audio itself (for a full song, its instrumental), with start and end times: about 0.19 s
+     pieces become 12 note-class strengths, each piece is compared with the 24 major and minor triads, and a path
+     that changes chord only when the sound clearly does (cost `change`) picks one chord per piece; quiet pieces are
+     'N' (no chord). shortcut: triads only (sevenths and slash chords read as their triad), times snap to ~0.09 s;
+     upgrade with a beat grid and richer chords once real songs show what is missed. */
+  const CHORD_ROOTS = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
+  SC.chordTrack = async function (x, sr, opts) { // async like centreFocus: pauses every 40 ms of work, progress, cancel
+    opts = opts || {};
+    const N = sr > 32000 ? 8192 : 4096, H = N / 2, change = opts.change || 0.35, minDur = opts.minDur || 0.4, pieces = Math.max(1, Math.floor((x.length - N) / H) + 1);
+    const w = new Float64Array(N); for (let i = 0; i < N; i++) w[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / N);
+    const pcOf = new Int8Array(N / 2).fill(-1);
+    for (let b = 1; b < N / 2; b++) { const f = b * sr / N; if (f >= 60 && f <= 2000) pcOf[b] = ((Math.round(12 * Math.log2(f / 440) + 69) % 12) + 12) % 12; }
+    const names = [], tpl = [];
+    for (let r = 0; r < 12; r++) for (const [q, third] of [['', 4], ['m', 3]]) { names.push(CHORD_ROOTS[r] + q); const t = new Float64Array(12); t[r] = t[(r + third) % 12] = t[(r + 7) % 12] = 1 / Math.sqrt(3); tpl.push(t); }
+    const re = new Float64Array(N), im = new Float64Array(N), frames = [];
+    let loud = 0, lastPause = performance.now();
+    for (let s = 0, p = 0; s + N <= Math.max(N, x.length); s += H, p++) {
+      if (performance.now() - lastPause > 40) { if (opts.shouldCancel && opts.shouldCancel()) throw new Error('Analysis cancelled'); if (opts.onProgress) opts.onProgress(p / pieces); await tick(); lastPause = performance.now(); }
+      for (let i = 0; i < N; i++) { re[i] = (x[s + i] || 0) * w[i]; im[i] = 0; }
+      fft(re, im, false);
+      const c = new Float64Array(12); let e = 0;
+      for (let b = 1; b < N / 2; b++) if (pcOf[b] >= 0) { const q = re[b] * re[b] + im[b] * im[b]; c[pcOf[b]] += Math.sqrt(q); e += q; }
+      frames.push({ c, e }); loud = Math.max(loud, e);
+    }
+    // score of each chord in each piece (cosine with the triad), and N for quiet pieces
+    const S = names.length + 1, score = frames.map(({ c, e }) => {
+      const n = Math.hypot(...c), out = new Float64Array(S);
+      for (let k = 0; k < names.length; k++) { let d = 0; for (let p = 0; p < 12; p++) d += c[p] * tpl[k][p]; out[k] = n ? d / n : 0; }
+      out[S - 1] = e <= loud * 1e-3 ? 1 : 0;
+      return out;
+    });
+    const back = [], cost = new Float64Array(S); let prev = new Float64Array(S);
+    score.forEach((sc, t) => {
+      const best = prev.indexOf(Math.min(...prev)), from = new Int16Array(S);
+      for (let k = 0; k < S; k++) { const stay = prev[k], hop = prev[best] + change; from[k] = t && hop < stay ? best : k; cost[k] = Math.min(stay, t ? hop : stay) + 1 - sc[k]; }
+      back.push(from); prev = Float64Array.from(cost);
+    });
+    const path = new Array(score.length); let k = prev.indexOf(Math.min(...prev));
+    for (let t = score.length - 1; t >= 0; t--) { path[t] = k; k = back[t][k]; }
+    const at = (t) => Math.min(x.length / sr, (t * H + (N - H) / 2) / sr), segs = []; // halfway between piece centres
+    path.forEach((p, t) => { const chord = p === S - 1 ? 'N' : names[p]; if (segs.length && segs[segs.length - 1].chord === chord) segs[segs.length - 1].end = at(t + 1); else segs.push({ start: t ? at(t) : 0, end: at(t + 1), chord }); });
+    if (segs.length) segs[segs.length - 1].end = x.length / sr;
+    // a piece shorter than minDur joins its longer neighbour (passing notes, a strum's attack)
+    for (let i = 0; i < segs.length && segs.length > 1;) {
+      if (segs[i].end - segs[i].start >= minDur) { i++; continue; }
+      const L = segs[i - 1], R = segs[i + 1], into = !L ? R : !R ? L : (L.end - L.start >= R.end - R.start ? L : R);
+      if (into === L) L.end = segs[i].end; else R.start = segs[i].start;
+      segs.splice(i, 1);
+      if (i > 0 && i < segs.length && segs[i - 1].chord === segs[i].chord) { segs[i - 1].end = segs[i].end; segs.splice(i, 1); }
+      i = Math.max(0, i - 1);
+    }
+    return segs;
+  };
+
+  function fft(re, im, inverse) { // in place, length a power of two
+    const n = re.length;
+    for (let i = 1, j = 0; i < n; i++) { let bit = n >> 1; for (; j & bit; bit >>= 1) j ^= bit; j ^= bit; if (i < j) { let t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; } }
+    for (let len = 2; len <= n; len <<= 1) {
+      const a = (inverse ? 2 : -2) * Math.PI / len, wr = Math.cos(a), wi = Math.sin(a);
+      for (let i = 0; i < n; i += len) {
+        let cr = 1, ci = 0;
+        for (let k = 0; k < len / 2; k++) {
+          const p = i + k, q = p + len / 2, tr = re[q] * cr - im[q] * ci, ti = re[q] * ci + im[q] * cr;
+          re[q] = re[p] - tr; im[q] = im[p] - ti; re[p] += tr; im[p] += ti;
+          const t = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = t;
+        }
+      }
+    }
+    if (inverse) for (let i = 0; i < n; i++) { re[i] /= n; im[i] /= n; }
+  }
+
   /* ---------- pitch measurement (YIN) ---------- */
   function yinFrame(buf, off, N, tauMin, tauMax, d, thresh) {
     const W = N - tauMax;
@@ -229,6 +348,9 @@
     const nFrames = Math.max(0, Math.floor((x.length - N) / hop) + 1);
     const t = new Float32Array(nFrames), m = new Float32Array(nFrames).fill(NaN);
     const rms = new Float32Array(nFrames), ap = new Float32Array(nFrames).fill(1);
+    // loudness over just the hop at the frame's centre (about 12 ms): a short silent break between two notes on the
+    // same pitch ("da da") is narrower than a whole frame, whose loudness hardly dips across it
+    const fine = new Float32Array(nFrames);
     for (let i = 0; i < nFrames; i++) {
       if(i%150===0) { if(opts.shouldCancel && opts.shouldCancel()) throw new Error('Analysis cancelled'); await tick(); }
       const off = i * hop;
@@ -240,6 +362,10 @@
       let s = 0;
       for (let j = 0; j < N; j++) { const v = x[off + j] - mu; s += v * v; }
       rms[i] = Math.sqrt(s / N);
+      const c0 = off + ((N - hop) >> 1);
+      let f2 = 0;
+      for (let j = c0; j < c0 + hop; j++) { const v = x[j] - mu; f2 += v * v; }
+      fine[i] = Math.sqrt(f2 / hop);
       t[i] = (off + N / 2) / sr;
     }
     const sorted = Array.from(rms).sort((a, b) => a - b);
@@ -298,15 +424,22 @@
       const md = median(v);
       if (v.length >= 0.8 * nFrames && md < 69 + 12 * Math.log2(130 / 440) && v.every((x) => Math.abs(x - md) < 0.1)) m.fill(NaN);
     }
-    return { t, m, rms, ap, hop: hop / sr, frameLen: N / sr, gate };
+    return { t, m, rms, ap, fine, hop: hop / sr, frameLen: N / sr, gate };
   };
 
   /* The live pitch line while recording: the same three readings as the analysis, on the last moment of sound
      (tail: the newest samples at the microphone's rate sr; at least about 120 ms). Returns { midi, ap } or null. */
+  // The live line shows every reading as it comes, with no note-making after it to smooth a doubtful one away, so a
+  // reading must be as clear as the old live line asked (0.15, CLEAR), not the analysis's 0.3: in the short gaps
+  // between notes a steady buzz otherwise flashed up as a low note.
+  // opts.background / opts.loud: the recording's quiet and loud levels so far (the app keeps them while recording);
+  // with them, a pitch only the low reading found must stand three times above the background, as in the analysis.
+  // The result also gives the moment's loudness (rms), for the app to keep those levels.
   SC.livePitch = function (tail, sr, opts) {
     opts = opts || {};
     let s = 0; for (let i = 0; i < tail.length; i++) { const v = tail[i]; if (v === v) s += v * v; }
-    if (Math.sqrt(s / Math.max(1, tail.length)) < (opts.minRms || 0.004)) return null;
+    const level = Math.sqrt(s / Math.max(1, tail.length));
+    if (level < (opts.minRms || 0.004)) return null;
     const q = Math.max(1, Math.round(sr / SC.ANALYSIS_RATE)), x = q > 1 ? SC.decimate(tail, q) : tail, msr = sr / q;
     const bands = SC.voiceBands(x, msr, { x: tail, sr });
     const tc = Math.min(x.length / msr - LOW_BAND.win / 2 - 0.002, x.length / msr - 0.0233); // the newest moment every reading can see
@@ -315,8 +448,16 @@
     const tauMax = Math.min(N - 64, Math.ceil(msr / 60)), d = new Float32Array(tauMax + 1);
     const r = yinFrame(x, off, N, Math.max(2, Math.floor(msr / 3400)), tauMax, d, 0.15);
     const f0 = r.tau > 0 ? msr / r.tau : NaN;
-    const c = voiceChoice(bands, tc, { f: f0 >= 60 && f0 <= 3400 ? f0 : NaN, ap: r.ap }, opts.voicing || 0.3, false, new Float32Array(bands.low.tauMax + 2), new Float32Array(bands.high.tauMax + 2));
-    return c ? { midi: 69 + 12 * Math.log2(c.f / 440), ap: c.ap } : null;
+    const c = voiceChoice(bands, tc, { f: f0 >= 60 && f0 <= 3400 ? f0 : NaN, ap: r.ap }, opts.voicing || CLEAR, false, new Float32Array(bands.low.tauMax + 2), new Float32Array(bands.high.tauMax + 2));
+    // (judged on the stretch the low reading listened to: the last 104 ms, which in a gap between notes is background)
+    if (c && c.low && opts.background > 0 && opts.loud > 0 && opts.background <= 0.25 * opts.loud && SC.tailLevel(tail, sr, LOW_BAND.win) < 3 * opts.background) return null;
+    return c ? { midi: 69 + 12 * Math.log2(c.f / 440), ap: c.ap, rms: level } : null;
+  };
+  // The loudness of the newest part of a tail (the last 46 ms unless told), for keeping a recording's levels.
+  SC.tailLevel = function (tail, sr, seconds) {
+    const n = Math.min(tail.length, Math.round((seconds || 0.046) * sr)); let s = 0;
+    for (let i = tail.length - n; i < tail.length; i++) { const v = tail[i]; if (v === v) s += v * v; }
+    return Math.sqrt(s / Math.max(1, n));
   };
 
   /* ---------- turning pitch readings into notes ---------- */
@@ -365,6 +506,21 @@
       for (let j = k + 1; j <= Math.min(hi, k + span); j++) ma = Math.max(ma, sm[j]);
       const r = Math.min(mb, ma);
       return r > 0 && sm[k] < 0.55 * r ? 1 - sm[k] / r : 0;
+    };
+    // A short break in the sound (well under a frame) at frame k, between frames lo and hi: the centre loudness falls
+    // below a quarter of the loudest moments on both sides. Only for step 4 (repeated notes) and step 8. Only for notes
+    // whose period fits in that short window (above about F2): a lower note's loudness over 12 ms rises and falls with
+    // its own waveform, which would look like breaks.
+    const fine = meas.fine, gapMinMidi = 1 + 69 + 12 * Math.log2(1 / hop / 440);
+    const gapAt = (k, lo, hi) => {
+      if (!fine || k <= lo || k >= hi || !(fine[k] <= fine[k - 1] && fine[k] <= fine[k + 1])) return false;
+      let lowest = Infinity;
+      for (let j = Math.max(lo, k - span); j <= Math.min(hi, k + span); j++) if (!isNaN(mf[j])) lowest = Math.min(lowest, mf[j]);
+      if (!(lowest >= gapMinMidi)) return false;
+      let mb = 0, ma = 0;
+      for (let j = Math.max(lo, k - span); j < k - 1; j++) mb = Math.max(mb, fine[j]);
+      for (let j = k + 2; j <= Math.min(hi, k + span); j++) ma = Math.max(ma, fine[j]);
+      return Math.min(mb, ma) > 0 && fine[k] < 0.25 * Math.min(mb, ma);
     };
     let segs = [];
     for (const [a, b] of runs) {
@@ -638,7 +794,7 @@
       let cur = sg.a;
       for (let k = sg.a + minFrames; k <= sg.b - minFrames; k++) {
         if (k - cur < minFrames) continue;
-        if (dipDepth(k, cur, sg.b) > 0) {
+        if (dipDepth(k, cur, sg.b) > 0 || gapAt(k, cur, sg.b)) {
           split2.push({ a: cur, b: k - 1, why: 'artic' });
           cur = k + 1;
         }
@@ -740,7 +896,9 @@
       for (let j = k - 2; j <= k + 2; j++) if (j >= 0 && j < n) lo = Math.min(lo, sm[j]);
       for (let j = k - 13; j <= k - 4; j++) if (j >= 0 && j < n) before = Math.max(before, sm[j]);
       for (let j = k + 4; j <= k + 13; j++) if (j >= 0 && j < n) after = Math.max(after, sm[j]);
-      return isFinite(lo) && before > 0 && after > 0 && lo < 0.55 * Math.min(before, after);
+      if (isFinite(lo) && before > 0 && after > 0 && lo < 0.55 * Math.min(before, after)) return true;
+      for (let j = Math.max(1, k - 2); j <= Math.min(n - 2, k + 2); j++) if (gapAt(j, Math.max(0, k - 13), Math.min(n - 1, k + 13))) return true;
+      return false;
     };
     const out = [];
     for (const nt of notes) {
@@ -1199,31 +1357,63 @@
   };
 
   /* program: General MIDI instrument for the track (default 25 = acoustic guitar, steel), so an
-     exported file can carry the instrument chosen in the app (piano 0, guitar 24, trumpet 56, flute 73) */
-  SC.midiFile = function (notes, octaveShift, program) {
-    const tps = 960; // 120 bpm, 480 ticks per quarter -> 960 ticks per second
+     exported file can carry the instrument chosen in the app (piano 0, guitar 24, trumpet 56, flute 73).
+     opts is optional: { bpm, title, keySignature: { fifths, minor } }. The legacy default remains
+     exactly 120 BPM; Suite lane 2 always supplies Jason's explicit tempo instead of assuming it. */
+  SC.midiFile = function (notes, octaveShift, program, opts) {
+    opts = opts || {};
+    const bpm = opts.bpm == null ? 120 : +opts.bpm;
+    if (!Number.isFinite(bpm) || bpm <= 0 || bpm > 1000) throw new Error('MIDI tempo must be positive and at most 1000 BPM');
+    const tps = 480 * bpm / 60; // 480 ticks per quarter; explicit tempo, never a Suite guess
     const ev = [];
     const sorted = notes.slice().sort((a, b) => a.start - b.start);
+    const pitches = sorted.map((nt) => Math.max(0, Math.min(127, nt.midi + 12 * (octaveShift || 0))));
+    // Group overlapping same-pitch notes into coverage chains. Each written note still starts on
+    // its own row (so a repeat articulates), while the chain's final note carries the union's end;
+    // a short note inside a longer held note can no longer leave a silent gap behind it.
+    const groups = new Map(), coverage = new Array(sorted.length), chainOf = new Array(sorted.length), nextSame = new Array(sorted.length).fill(-1);
+    sorted.forEach((nt, i) => { const p = pitches[i]; if (!groups.has(p)) groups.set(p, []); groups.get(p).push(i); });
+    for (const indices of groups.values()) {
+      let chain = -1, end = -Infinity; const ends = [];
+      indices.forEach((idx, k) => {
+        const nt = sorted[idx];
+        if (k === 0 || nt.start >= end) { chain++; end = nt.end; ends[chain] = end; }
+        else { end = Math.max(end, nt.end); ends[chain] = end; }
+        coverage[idx] = chain; chainOf[idx] = chain;
+        if (k) nextSame[indices[k - 1]] = idx;
+      });
+      for (const idx of indices) coverage[idx] = ends[coverage[idx]];
+    }
+    // Corrupt/imported rows can start the same pitch at the same tick. Within one coverage chain,
+    // keep one note-on (the last row, which shares the chain's full coverage) instead of emitting an
+    // off one tick later that would cut the longer note in many players. Distinct chains still get
+    // their own note-ons even when sub-tick rounding gives them the same start. JSON retains every row.
+    const lastOn = new Map();
+    sorted.forEach((nt, k) => lastOn.set(pitches[k] + ':' + Math.round(nt.start * tps) + ':' + chainOf[k], k));
     sorted.forEach((nt, k) => {
-      const p = Math.max(0, Math.min(127, nt.midi + 12 * (octaveShift || 0)));
-      const on = Math.round(nt.start * tps);
-      let off = Math.max(on + 1, Math.round(nt.end * tps));
-      // The same pitch again before this one ends (possible in an imported file): end this one first,
-      // or the player would cut the next one short and leave a note-off with nothing to end.
-      for (let j = k + 1; j < sorted.length; j++) {
-        const q = sorted[j], pq = Math.max(0, Math.min(127, q.midi + 12 * (octaveShift || 0)));
-        const qOn = Math.round(q.start * tps);
-        if (qOn >= off) break;
-        if (pq === p) { off = Math.max(on + 1, qOn); break; }
-      }
+      const p = pitches[k], on = Math.round(nt.start * tps);
+      if (lastOn.get(p + ':' + on + ':' + chainOf[k]) !== k) return;
+      let off = Math.max(on + 1, Math.round(coverage[k] * tps));
+      const next = nextSame[k];
+      if (next >= 0) { const qOn = Math.round(sorted[next].start * tps); if (qOn < off) off = qOn; }
+      off = Math.max(on + 1, off); // note-off precedes note-on at the same tick
       ev.push({ t: on, o: 1, b: [0x90, p, 90] });
       ev.push({ t: off, o: 0, b: [0x80, p, 0] });
     });
     ev.sort((a, b) => a.t - b.t || a.o - b.o);
     const vlq = (n) => { const out = [n & 0x7f]; while ((n >>= 7)) out.unshift((n & 0x7f) | 0x80); return out; };
-    const name = Array.from('Song Catcher melody').map((c) => c.charCodeAt(0));
+    const trackName = String(opts.title || 'Song Catcher melody').normalize('NFKD').replace(/[^\x20-\x7e]/g, '-').slice(0, 127);
+    const name = Array.from(trackName).map((c) => c.charCodeAt(0));
     let data = [0, 0xff, 0x03, name.length].concat(name);
-    data = data.concat([0, 0xff, 0x51, 3, 0x07, 0xa1, 0x20, 0, 0xc0, program == null ? 25 : Math.max(0, Math.min(127, program | 0))]);
+    const microseconds = Math.round(60000000 / bpm);
+    if (microseconds < 1 || microseconds > 0xffffff) throw new Error('MIDI tempo does not fit the three-byte tempo meta field');
+    data = data.concat([0, 0xff, 0x51, 3, (microseconds >>> 16) & 255, (microseconds >>> 8) & 255, microseconds & 255]);
+    if (opts.keySignature != null) {
+      const ks = opts.keySignature, fifths = Math.round(+ks.fifths), minor = ks.minor === true ? 1 : 0;
+      if (!Number.isInteger(fifths) || fifths < -7 || fifths > 7) throw new Error('MIDI key signature must be from -7 to +7 fifths');
+      data = data.concat([0, 0xff, 0x59, 2, fifths & 255, minor]);
+    }
+    data = data.concat([0, 0xc0, program == null ? 25 : Math.max(0, Math.min(127, program | 0))]);
     let last = 0;
     for (const e of ev) { data = data.concat(vlq(e.t - last), e.b); last = e.t; }
     data = data.concat([0, 0xff, 0x2f, 0]);

@@ -135,7 +135,7 @@ const savedNow = (p) => p.waitForFunction(() => /Saved on this device/.test(docu
   // 5. keeping them: copied, or added to a song's spare lines (never its lyrics)
   await p.click('#chCopy');
   await p.waitForTimeout(200);
-  const clip = await p.evaluate(() => navigator.clipboard.readText().catch(() => ''));
+  const clip = (await p.evaluate(() => navigator.clipboard.readText().catch(() => ''))).replace(/\r\n/g, '\n'); // the Windows clipboard gives lines back as CRLF
   ok(/^Chords suggested for “.+” \(key C, one chord a bar of 4 beats, about 100 BPM\):\n\| C \| .+ \|\n\| .+ \| C \|$/.test(clip), `Copy as text: "${clip.replace(/\n/g, ' / ')}"`);
   await p.click('#chToSong');
   await p.waitForTimeout(200);
