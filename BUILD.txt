@@ -1,0 +1,4 @@
+Song Catcher 0.10.3-draft
+Source: 57e04f063534edbf03f3f7aee36847897e3f6526
+Whole-song transpose with immediate full-melody playback.
+46 passing synthetic Chromium E2E checks, touch emulated; original audio remains intact.
